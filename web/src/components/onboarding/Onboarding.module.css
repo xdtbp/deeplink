@@ -1,0 +1,337 @@
+/* 首次引导：全屏覆盖，内容居中 */
+.overlay {
+  position: fixed;
+  z-index: 1000;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: 24px;
+  background: var(--dsw-alias-bg-base);
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 360px;
+}
+
+.logo {
+  align-self: center;
+  width: 88px;
+  height: 88px;
+  object-fit: contain;
+  margin-bottom: 4px;
+}
+
+.title {
+  margin: 0;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+  text-align: center;
+  color: var(--dsw-alias-label-primary);
+}
+
+.desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 21px;
+  text-align: center;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.actionsEnd {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+
+.skip {
+  padding: 8px 4px;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+.skip:active {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.signedIn {
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-2);
+  font-size: 13px;
+  line-height: 20px;
+  text-align: center;
+  color: var(--dsw-alias-brand-text);
+}
+
+.apiKeyRow {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.apiKeyInput {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.apiKeyInput:focus {
+  border-color: var(--dsw-alias-brand-primary);
+}
+
+.features {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.features li {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-2);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.dots {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.dot,
+.dotActive {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--dsw-alias-border-l2);
+  transition:
+    width var(--ds-transition-duration) var(--ds-ease-in-out),
+    background-color var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.dot {
+  width: 6px;
+}
+
+.dotActive {
+  width: 18px;
+  background: var(--dsw-alias-brand-primary);
+}
+
+/* 底部右侧操作区：跳过 + 主按钮 */
+.actionsRight {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 导入提示 / 状态文案 */
+.hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.hintError {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/* 免责声明页：内容可滚动，底部按钮固定 */
+.disclaimerCard {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 400px;
+  max-height: 100%;
+  min-height: 0;
+}
+
+.disclaimerLogo {
+  align-self: center;
+  width: 64px;
+  height: 64px;
+  object-fit: contain;
+}
+
+.disclaimerBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 2px;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sectionTitle {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.descLeft {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: left;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.link {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-brand-text);
+  text-decoration: none;
+  word-break: break-all;
+}
+
+/* 开源地址两行：Gitee 在前（国内优先），GitHub 在后 */
+.links {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.disclaimerFooter {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+
+/* 引导按钮贴屏幕边角：跳过右上、上一步左下、主按钮右下 */
+.skipCorner {
+  position: fixed;
+  z-index: 1002;
+  top: 16px;
+  right: 20px;
+  padding: 8px 4px;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+.bottomBar {
+  position: fixed;
+  z-index: 1002;
+  right: 20px;
+  bottom: 24px;
+  left: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.backButton {
+  padding: 8px 4px;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+/* 权限申请列表 */
+.permList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.permRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.permText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.permTitle {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.permDesc {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.permGranted {
+  flex-shrink: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-brand-text);
+  white-space: nowrap;
+}

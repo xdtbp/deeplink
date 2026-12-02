@@ -1,0 +1,112 @@
+.container {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  /* 只把纵向手势交给浏览器，横向留给侧边栏跟手 */
+  touch-action: pan-y;
+  /* 滚动完全由 JS 控制，关掉浏览器自动锚定，避免流式输出时与贴底逻辑互相拉扯 */
+  overflow-anchor: none;
+  scrollbar-gutter: stable both-edges;
+  scrollbar-color: var(--scroll-color) transparent;
+}
+
+.scroll {
+  display: contents;
+}
+
+@media not all and (min-width: 768px) {
+  .container {
+    overflow: hidden;
+    scrollbar-gutter: auto;
+  }
+
+  .scroll {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    overflow-anchor: none;
+    touch-action: pan-y;
+    scrollbar-color: var(--scroll-color) transparent;
+  }
+}
+
+.column {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  width: calc(var(--message-list-max-width) - 2 * var(--message-list-padding-horizontal));
+  max-width: calc(100% - 38px);
+  margin: 0 auto;
+  padding-bottom: 24px;
+
+  > * {
+    animation: messageIn 0.32s var(--ds-ease-in-out) both;
+    /* 长对话减速核心：屏幕外的消息跳过布局与绘制，滚动时再补 */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 160px;
+  }
+}
+
+/* 移动端消息间距更宽松 */
+@media not all and (min-width: 768px) {
+  .column {
+    gap: 22px;
+    max-width: calc(100% - 27px);
+    padding-bottom: 16px;
+  }
+}
+
+.scrollButton {
+  position: absolute;
+  right: 16px;
+  bottom: 112px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 50%;
+  background: var(--dsw-alias-bg-layer-3);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+  cursor: pointer;
+  animation: scrollButtonIn 0.2s var(--ds-ease-in-out);
+  transition: transform var(--ds-transition-duration) var(--ds-ease-in-out);
+
+  &:active {
+    transform: scale(0.92);
+  }
+}
+
+@keyframes messageIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes scrollButtonIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

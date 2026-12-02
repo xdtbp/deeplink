@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>文案编辑器 · 大肥鱼 v0.8.30</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+       background:#f7f8fa;color:#1f2329;padding-bottom:88px}
+  header{position:sticky;top:0;z-index:10;background:rgba(255,255,255,.94);
+         backdrop-filter:blur(12px);border-bottom:1px solid #e5e6eb;padding:10px 16px}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  h1{font-size:15px;font-weight:600;margin-right:auto;white-space:nowrap}
+  h1 small{font-weight:400;color:#86909c;font-size:12px}
+  .stat{font-size:12px;color:#86909c;white-space:nowrap}
+  .stat b{color:#0e7a5f}
+  .save{font-size:12px;color:#0e7a5f;white-space:nowrap}
+  .save.err{color:#cb2634}
+  input[type=search]{flex:1;min-width:160px;height:32px;padding:0 12px;border:1px solid #e5e6eb;
+        border-radius:8px;background:#fff;font-size:13px;outline:none}
+  input[type=search]:focus{border-color:#0e7a5f;box-shadow:0 0 0 3px rgba(14,122,95,.1)}
+  select{height:32px;padding:0 8px;border:1px solid #e5e6eb;border-radius:8px;background:#fff;font-size:13px}
+  button{height:32px;padding:0 12px;border:1px solid #e5e6eb;border-radius:8px;background:#fff;
+        font-size:13px;cursor:pointer;color:#1f2329}
+  button:hover{border-color:#c9cdd4}
+  button.primary{background:#0e7a5f;border-color:#0e7a5f;color:#fff}
+  button.primary:hover{background:#0b6349}
+  button.warn{color:#cb2634}
+  main{max-width:1080px;margin:0 auto;padding:16px}
+  .group{margin:22px 0 8px;font-size:12px;font-weight:600;color:#86909c;letter-spacing:.02em;
+         position:sticky;top:60px;background:#f7f8fa;padding:6px 0;z-index:5}
+  .item{display:grid;grid-template-columns:220px 1fr;gap:12px;align-items:start;
+        padding:8px 10px;border-radius:8px;background:#fff;margin-bottom:6px;border:1px solid #eef0f3}
+  .item.dirty{border-color:#ffd591;background:#fffdf7}
+  .item.hide{display:none}
+  .key{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#86909c;
+       padding-top:8px;word-break:break-all}
+  .key .tag{display:inline-block;font-size:10px;color:#0e7a5f;border:1px solid #a6d8c8;
+       border-radius:4px;padding:0 4px;margin-left:4px;vertical-align:1px}
+  .key .tag.dirty{color:#cb2634;border-color:#fbaca3}
+  textarea{width:100%;min-height:36px;resize:vertical;border:1px solid transparent;border-radius:6px;
+       padding:7px 9px;font:13px/1.6 inherit;background:#f7f8fa;outline:none;color:#1f2329}
+  textarea:focus{background:#fff;border-color:#0e7a5f;box-shadow:0 0 0 3px rgba(14,122,95,.08)}
+  footer{position:fixed;left:0;right:0;bottom:0;background:rgba(255,255,255,.94);
+          backdrop-filter:blur(12px);border-top:1px solid #e5e6eb;padding:10px 16px}
+  footer .inner{max-width:1080px;margin:0 auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .hint{font-size:12px;color:#86909c}
+  .empty{text-align:center;color:#86909c;padding:60px 0;display:none}
+  @media(max-width:720px){
+    .item{grid-template-columns:1fr;gap:4px}
+    .key{padding-top:0}
+    .group{top:92px}
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <h1>文案编辑器 <small>v0.8.30 · 416 条</small></h1>
+    <span class="stat">已改 <b id="dirtyCount">0</b></span>
+    <span class="save" id="saveState">读取中…</span>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <input type="search" id="search" placeholder="搜索 key 或文案…">
+    <select id="filter">
+      <option value="all">全部</option>
+      <option value="tip">提示气泡</option>
+      <option value="desc">设置描述</option>
+      <option value="input">输入占位</option>
+      <option value="dirty">只看改动</option>
+    </select>
+    <button id="btnReset" class="warn">重置</button>
+    <button id="btnExport" class="primary">导出</button>
+  </div>
+</header>
+<main id="list"></main>
+<div class="empty" id="empty">没有匹配的文案</div>
+<footer>
+  <div class="inner">
+    <span class="hint" id="modeHint">改动会自动保存到本机文件，无需导出。</span>
+    <span style="flex:1"></span>
+    <button id="btnJSON">复制 JSON</button>
+  </div>
+</footer>
+<script>
+const DATA = [{"group": "基础", "key": "contentCaveat", "value": "内容由 AI 生成，请仔细甄别", "tag": ""}, {"group": "基础", "key": "expandSiderbarButton", "value": "打开侧边栏", "tag": ""}, {"group": "基础", "key": "collapseSiderbarButton", "value": "收起侧边栏", "tag": ""}, {"group": "基础", "key": "newChat", "value": "开启新对话", "tag": ""}, {"group": "基础", "key": "untitledChat", "value": "新对话", "tag": ""}, {"group": "基础", "key": "sessionJumpToMessage", "value": "跳转到消息", "tag": ""}, {"group": "基础", "key": "sessionLoading", "value": "正在加载对话...", "tag": ""}, {"group": "基础", "key": "sessionListLoadFailed", "value": "对话列表加载失败，请重试", "tag": ""}, {"group": "基础", "key": "sessionLoadFailed", "value": "对话加载失败，请重试", "tag": ""}, {"group": "基础", "key": "sessionSaveFailed", "value": "对话或附件尚未保存到本机，关闭页面可能丢失，请重试", "tag": ""}, {"group": "基础", "key": "sessionDeleteFailed", "value": "删除对话失败，请重试", "tag": ""}, {"group": "基础", "key": "siderLocateActive", "value": "定位当前对话", "tag": ""}, {"group": "基础", "key": "settings", "value": "设置", "tag": ""}, {"group": "基础", "key": "appName", "value": "DeepSeek", "tag": ""}, {"group": "基础", "key": "deleteSessionModalContentTitle", "value": "永久删除对话", "tag": ""}, {"group": "基础", "key": "deleteSessionWithFilesDescription", "value": "删除后，该对话及其中上传的文件将不可恢复。确认删除吗？", "tag": ""}, {"group": "基础", "key": "cancel", "value": "取消", "tag": ""}, {"group": "基础", "key": "delete", "value": "删除", "tag": ""}, {"group": "基础", "key": "sessionItemMenuRenameOption", "value": "重命名", "tag": ""}, {"group": "基础", "key": "sessionMenuMultiSelect", "value": "多选", "tag": ""}, {"group": "基础", "key": "sessionMenuPin", "value": "置顶", "tag": ""}, {"group": "基础", "key": "sessionMenuUnpin", "value": "取消置顶", "tag": ""}, {"group": "基础", "key": "sessionPinnedGroup", "value": "置顶", "tag": ""}, {"group": "基础", "key": "sessionSelectedCount", "value": "已选 {count} 项", "tag": ""}, {"group": "基础", "key": "more", "value": "更多", "tag": ""}, {"group": "基础", "key": "close", "value": "关闭", "tag": ""}, {"group": "基础", "key": "sessionHistoryTimelineLabelToday", "value": "今天", "tag": ""}, {"group": "基础", "key": "sessionHistoryTimelineLabelYesterday", "value": "昨天", "tag": ""}, {"group": "基础", "key": "sessionHistoryTimelineLabel7days", "value": "7 天内", "tag": ""}, {"group": "基础", "key": "sessionHistoryTimelineLabel30days", "value": "30 天内", "tag": ""}, {"group": "基础", "key": "copy", "value": "复制", "tag": ""}, {"group": "基础", "key": "copied", "value": "已复制", "tag": ""}, {"group": "基础", "key": "copyFailed", "value": "复制失败，请长按或选中文本后复制", "tag": ""}, {"group": "基础", "key": "send", "value": "发送", "tag": ""}, {"group": "基础", "key": "editMessage", "value": "编辑消息", "tag": ""}, {"group": "基础", "key": "regenerate", "value": "重新生成", "tag": ""}, {"group": "基础", "key": "continueGenerating", "value": "继续生成", "tag": ""}, {"group": "基础", "key": "changeApiKey", "value": "更换 API Key", "tag": ""}, {"group": "基础", "key": "topUp", "value": "前往充值", "tag": ""}, {"group": "基础", "key": "settingsTopUp", "value": "余额充值", "tag": ""}, {"group": "基础", "key": "settingsImageCompress", "value": "压缩图片", "tag": ""}, {"group": "基础", "key": "settingsImageCompressDesc", "value": "上传前的默认压缩参数", "tag": "desc"}, {"group": "基础", "key": "settingsChatCompress", "value": "聊天图片压缩", "tag": ""}, {"group": "基础", "key": "settingsChatCompressDesc", "value": "批量压缩本地已保存的聊天图片", "tag": "desc"}, {"group": "基础", "key": "compressPageDesc", "value": "新照片上传前按这里的设置处理；已经存下来的图片请用「聊天图片压缩」批量处理。", "tag": "desc"}, {"group": "基础", "key": "compressLossless", "value": "无损", "tag": ""}, {"group": "基础", "key": "compressLosslessDesc", "value": "不进行压缩，保持原图", "tag": "desc"}, {"group": "基础", "key": "compressBalanced", "value": "均衡", "tag": ""}, {"group": "基础", "key": "compressBalancedDesc", "value": "适合绝大多数日常使用", "tag": "desc"}, {"group": "基础", "key": "compressExtreme", "value": "极限压缩", "tag": ""}, {"group": "基础", "key": "compressExtremeDesc", "value": "以最小体积为目标", "tag": "desc"}, {"group": "基础", "key": "compressExtremeHint", "value": "以 WebP 上传图片，可能会增加压缩时间和造成手机发热", "tag": "tip"}, {"group": "基础", "key": "compressCustom", "value": "自定义", "tag": ""}, {"group": "基础", "key": "compressCustomDesc", "value": "手动调整格式、分辨率与质量", "tag": "desc"}, {"group": "基础", "key": "compressFormat", "value": "图片格式", "tag": ""}, {"group": "基础", "key": "compressFormatFollow", "value": "跟随图片", "tag": ""}, {"group": "基础", "key": "compressScale", "value": "图片分辨率", "tag": ""}, {"group": "基础", "key": "compressQuality", "value": "质量", "tag": ""}, {"group": "基础", "key": "compressPngLevel", "value": "PNG 压缩级别", "tag": ""}, {"group": "基础", "key": "compressPngQuantize", "value": "有损 PNG 量化", "tag": ""}, {"group": "基础", "key": "compressSkipDone", "value": "跳过已压缩的图片", "tag": ""}, {"group": "基础", "key": "compressSkipDoneHint", "value": "开启后跳过已被压缩的图片", "tag": "tip"}, {"group": "基础", "key": "compressThreshold", "value": "图片大小阈值", "tag": ""}, {"group": "基础", "key": "compressThresholdHint", "value": "大于此大小的图片将会被压缩", "tag": "tip"}, {"group": "基础", "key": "compressMode", "value": "压缩方式", "tag": ""}, {"group": "基础", "key": "compressAction", "value": "压缩", "tag": ""}, {"group": "基础", "key": "compressConfirmTitle", "value": "确认压缩", "tag": ""}, {"group": "基础", "key": "compressConfirmBody", "value": "此操作不可逆，请先做好备份，备份方式为：设置-数据设置-导出所有历史对话", "tag": ""}, {"group": "基础", "key": "compressRunning", "value": "正在压缩…", "tag": ""}, {"group": "基础", "key": "compressProgress", "value": "正在压缩 {done}/{total}", "tag": ""}, {"group": "基础", "key": "compressDone", "value": "已压缩 {count} 张，节省 {size} MB", "tag": ""}, {"group": "基础", "key": "compressNothing", "value": "没有超过阈值的图片", "tag": ""}, {"group": "基础", "key": "compressFailed", "value": "压缩失败，请重试", "tag": ""}, {"group": "基础", "key": "settingsModelConfig", "value": "模型配置", "tag": ""}, {"group": "基础", "key": "settingsModelConfigDesc", "value": "推理强度、最大输出长度", "tag": "desc"}, {"group": "基础", "key": "settingsInterface", "value": "界面设置", "tag": ""}, {"group": "基础", "key": "settingsInterfaceDesc", "value": "字体大小、深色模式、语言、思考过程、朗读音色", "tag": "desc"}, {"group": "基础", "key": "profileSource", "value": "显示来源", "tag": ""}, {"group": "基础", "key": "profileSourceDesc", "value": "侧边栏头像与昵称来自哪里", "tag": "desc"}, {"group": "基础", "key": "profileLocal", "value": "本地账号", "tag": ""}, {"group": "基础", "key": "profileLocalDefault", "value": "本地用户", "tag": ""}, {"group": "基础", "key": "profileNickname", "value": "昵称", "tag": ""}, {"group": "基础", "key": "profileNicknamePlaceholder", "value": "给自己起个名字", "tag": "input"}, {"group": "基础", "key": "profileAvatarChange", "value": "更换头像", "tag": ""}, {"group": "基础", "key": "profileAvatarSaved", "value": "头像已更新", "tag": ""}, {"group": "基础", "key": "relaySectionTitle", "value": "中继服务器", "tag": ""}, {"group": "基础", "key": "relaySectionDesc", "value": "连接自建服务层，转发接口并同步会话", "tag": "desc"}, {"group": "基础", "key": "relayRoutesTitle", "value": "接口设置", "tag": ""}, {"group": "基础", "key": "relayFollowModel", "value": "自动跟随模型接口设置", "tag": ""}, {"group": "基础", "key": "relayFollowModelHint", "value": "以下接口默认出口与模型出口一致", "tag": "tip"}, {"group": "基础", "key": "relayRoutesDesc", "value": "网页搜索、文件解析、语音服务分别选择出口", "tag": "desc"}, {"group": "基础", "key": "relayIdentityTitle", "value": "用户信息", "tag": ""}, {"group": "基础", "key": "relayIdentityDesc", "value": "侧边栏头像与昵称的来源", "tag": "desc"}, {"group": "基础", "key": "relayBack", "value": "返回", "tag": ""}, {"group": "基础", "key": "relayAddTitle", "value": "新增中继", "tag": ""}, {"group": "基础", "key": "relayEditTitle", "value": "编辑中继", "tag": ""}, {"group": "基础", "key": "relayName", "value": "名称", "tag": ""}, {"group": "基础", "key": "relayNamePlaceholder", "value": "例如：家庭NAS", "tag": "input"}, {"group": "基础", "key": "relayUrl", "value": "地址", "tag": ""}, {"group": "基础", "key": "relayKey", "value": "密钥", "tag": ""}, {"group": "基础", "key": "relayKeyHint", "value": "在服务端 WebUI 的「账号令牌」里创建", "tag": "tip"}, {"group": "基础", "key": "relayUsername", "value": "用户名", "tag": ""}, {"group": "基础", "key": "relayPassword", "value": "密码", "tag": ""}, {"group": "基础", "key": "relayPasswordHint", "value": "账号密码只保存在本机，用于自动重新登录", "tag": "tip"}, {"group": "基础", "key": "relayTest", "value": "测试连接", "tag": ""}, {"group": "基础", "key": "relayTesting", "value": "测试中…", "tag": ""}, {"group": "基础", "key": "relaySave", "value": "保存", "tag": ""}, {"group": "基础", "key": "relayEdit", "value": "编辑", "tag": ""}, {"group": "基础", "key": "relayDelete", "value": "删除", "tag": ""}, {"group": "基础", "key": "relayConfirmDelete", "value": "确认删除", "tag": ""}, {"group": "基础", "key": "relayDeleted", "value": "已删除中继", "tag": ""}, {"group": "基础", "key": "relaySaved", "value": "中继已保存", "tag": ""}, {"group": "基础", "key": "relayEmpty", "value": "还没有中继服务器，点右上角的 + 添加", "tag": ""}, {"group": "基础", "key": "relayFillAll", "value": "请填写地址、用户名和密码", "tag": ""}, {"group": "基础", "key": "relayStatusOk", "value": "连接正常", "tag": ""}, {"group": "基础", "key": "relayStatusError", "value": "连接失败", "tag": ""}, {"group": "基础", "key": "relayKindChat", "value": "对话调用", "tag": ""}, {"group": "基础", "key": "relayKindSearch", "value": "网页搜索", "tag": ""}, {"group": "基础", "key": "relayKindSearchHint", "value": "包括 Search API 与 Fetch API", "tag": "tip"}, {"group": "基础", "key": "relayKindParse", "value": "文件解析", "tag": ""}, {"group": "基础", "key": "relayKindParseHint", "value": "包括文件解析与 OCR", "tag": "tip"}, {"group": "基础", "key": "relayKindSpeech", "value": "语音服务", "tag": ""}, {"group": "基础", "key": "relayKindSpeechHint", "value": "包括语音合成（TTS）与语音识别（ASR）", "tag": "tip"}, {"group": "基础", "key": "relayTargetAccount", "value": "账号", "tag": ""}, {"group": "基础", "key": "relayTargetDisabled", "value": "禁用", "tag": ""}, {"group": "基础", "key": "relayTargetApikey", "value": "API", "tag": ""}, {"group": "基础", "key": "relayRoutesEmpty", "value": "还没有可用的出口，请登录账号、填写 API Key 或添加中继服务器", "tag": ""}, {"group": "基础", "key": "relayRoutesNoServer", "value": "还没有中继服务器，先在「中继服务器」里添加", "tag": ""}, {"group": "基础", "key": "relayPullSync", "value": "下拉同步", "tag": ""}, {"group": "基础", "key": "relayPullRelease", "value": "松开同步", "tag": ""}, {"group": "基础", "key": "relaySyncAlways", "value": "始终同步最新消息", "tag": ""}, {"group": "基础", "key": "relaySyncAlwaysDesc", "value": "打开后启动即自动同步；关闭则启动时先询问", "tag": "desc"}, {"group": "基础", "key": "settingsSyncServer", "value": "同步服务器", "tag": ""}, {"group": "基础", "key": "settingsSyncServerDesc", "value": "聊天数据同步到哪台中继；默认最先配置的那台，也可选「禁用」关闭同步", "tag": "desc"}, {"group": "基础", "key": "syncOfflinePending", "value": "暂时无法连接同步服务器，当前仅标记为删除，下次同步时将会上报服务器", "tag": "tip"}, {"group": "基础", "key": "sessionMenuUndoDelete", "value": "撤销删除", "tag": ""}, {"group": "基础", "key": "relaySyncing", "value": "正在同步…", "tag": ""}, {"group": "基础", "key": "relaySynced", "value": "已同步 {pulled} 条，上传 {pushed} 条", "tag": ""}, {"group": "基础", "key": "relaySyncFailed", "value": "同步失败：{message}", "tag": ""}, {"group": "基础", "key": "relaySyncAskTitle", "value": "同步最新消息？", "tag": ""}, {"group": "基础", "key": "relaySyncAskBody", "value": "{name} 上有比本机更新的会话，是否现在同步？", "tag": ""}, {"group": "基础", "key": "relaySyncNow", "value": "同步", "tag": ""}, {"group": "基础", "key": "relaySyncLater", "value": "稍后", "tag": ""}, {"group": "基础", "key": "messageSearchSummary", "value": "1 个网页", "tag": ""}, {"group": "基础", "key": "messageSearchSummaries", "value": "{count} 个网页", "tag": ""}, {"group": "基础", "key": "messageVersions", "value": "消息版本", "tag": ""}, {"group": "基础", "key": "previousVersion", "value": "上一个版本", "tag": ""}, {"group": "基础", "key": "nextVersion", "value": "下一个版本", "tag": ""}, {"group": "基础", "key": "searchResult", "value": "搜索结果", "tag": ""}, {"group": "基础", "key": "mermaidDiagram", "value": "图表", "tag": ""}, {"group": "基础", "key": "mermaidCode", "value": "代码", "tag": ""}, {"group": "基础", "key": "mermaidEmpty", "value": "图表为空", "tag": ""}, {"group": "基础", "key": "mermaidLoading", "value": "图表生成中...", "tag": ""}, {"group": "基础", "key": "mermaidRenderFail", "value": "渲染失败", "tag": ""}, {"group": "基础", "key": "mermaidSwitchLabel", "value": "Mermaid 图表与代码切换", "tag": ""}, {"group": "基础", "key": "toolSearchIntro", "value": "搜索", "tag": ""}, {"group": "基础", "key": "messageSearching", "value": "搜索中...", "tag": ""}, {"group": "基础", "key": "imageSearching", "value": "图像搜索中...", "tag": ""}, {"group": "基础", "key": "searchStopped", "value": "搜索已停止", "tag": ""}, {"group": "基础", "key": "toolSearchFail", "value": "联网搜索暂不可用", "tag": ""}, {"group": "基础", "key": "toolSearchNoResult", "value": "未搜索到合适内容", "tag": ""}, {"group": "基础", "key": "messageSearchNoResult", "value": "未搜索到相关内容", "tag": ""}, {"group": "基础", "key": "toolSearch1Result", "value": "搜索到 1 个网页", "tag": ""}, {"group": "基础", "key": "toolSearchResults", "value": "搜索到 {count} 个网页", "tag": ""}, {"group": "基础", "key": "messageSearchResult", "value": "已阅读 1 个网页", "tag": ""}, {"group": "基础", "key": "messageSearchResults", "value": "已阅读 {count} 个网页", "tag": ""}, {"group": "基础", "key": "toolOpenOneIntro", "value": "浏览 1 个页面", "tag": ""}, {"group": "基础", "key": "toolOpensIntro", "value": "浏览 {count} 个页面", "tag": ""}, {"group": "基础", "key": "toolOpenFail", "value": "浏览页面失败", "tag": ""}, {"group": "基础", "key": "toolOpenFailTooltip", "value": "浏览失败", "tag": "tip"}, {"group": "基础", "key": "toolOpenViewAll", "value": "查看全部", "tag": ""}, {"group": "基础", "key": "toolFindFail", "value": "查找失败", "tag": ""}, {"group": "基础", "key": "toolFindIntro", "value": "查找关键词", "tag": ""}, {"group": "基础", "key": "toolFindFailTooltip", "value": "未查找到相关内容", "tag": "tip"}, {"group": "基础", "key": "readingLink", "value": "正在阅读", "tag": ""}, {"group": "基础", "key": "commonNetworkErrorToast", "value": "网络异常，请检查你的网络状况", "tag": ""}, {"group": "基础", "key": "replyInvalidApiKey", "value": "API Key 无效或已被删除，请更换后重试", "tag": ""}, {"group": "基础", "key": "replyInsufficientBalance", "value": "账户余额不足，请充值后重试", "tag": ""}, {"group": "基础", "key": "replyRateLimited", "value": "请求过于频繁，请稍后再试", "tag": ""}, {"group": "基础", "key": "completionServerBusyToast", "value": "服务器繁忙，请稍后再试", "tag": ""}, {"group": "基础", "key": "replyRefused", "value": "你好，这个问题我暂时无法回答，让我们换个话题再聊聊吧", "tag": ""}, {"group": "基础", "key": "messageThinkDuration", "value": "已思考（用时 {count} 秒）", "tag": ""}, {"group": "基础", "key": "messageThinkDurationPlural", "value": "已思考（用时 {count} 秒）", "tag": ""}, {"group": "基础", "key": "messageThinkStopped", "value": "已停止", "tag": ""}, {"group": "基础", "key": "deepSearchSearching", "value": "正在搜索", "tag": ""}, {"group": "基础", "key": "groupTitleToolOpen", "value": "正在浏览网页", "tag": ""}, {"group": "基础", "key": "messageThinking", "value": "正在思考", "tag": ""}, {"group": "基础", "key": "backupInvalidJson", "value": "文件不是有效的 JSON", "tag": ""}, {"group": "基础", "key": "backupUnrecognized", "value": "无法识别该文件，请选择 DeepSeek 导出的历史对话 ZIP 文件", "tag": ""}, {"group": "基础", "key": "backupNewerVersion", "value": "文件版本过新，请升级后再导入", "tag": ""}, {"group": "基础", "key": "backupInvalidVersion", "value": "文件版本无效，无法导入", "tag": ""}, {"group": "基础", "key": "backupIncomplete", "value": "文件内容不完整，无法导入", "tag": ""}, {"group": "基础", "key": "backupInvalidBranches", "value": "文件中的消息分支已损坏，无法导入", "tag": ""}, {"group": "基础", "key": "backupInvalidFiles", "value": "文件中的附件数据已损坏，无法导入", "tag": ""}, {"group": "基础", "key": "settingsLocalePreference", "value": "语言", "tag": ""}, {"group": "基础", "key": "settingsTtsVoice", "value": "朗读音色", "tag": ""}, {"group": "基础", "key": "settingsTtsVoiceStella", "value": "海星（女声）", "tag": ""}, {"group": "基础", "key": "settingsTtsVoiceTide", "value": "暗潮（男声）", "tag": ""}, {"group": "基础", "key": "settingsLocation", "value": "位置信息", "tag": ""}, {"group": "基础", "key": "settingsLocationProvince", "value": "请选择省份/地区", "tag": ""}, {"group": "基础", "key": "settingsLocationCity", "value": "请选择市", "tag": ""}, {"group": "基础", "key": "settingsLocationRegion", "value": "请选择国家或地区", "tag": ""}, {"group": "基础", "key": "settingDialogAsideGeneralOptionLabel", "value": "通用设置", "tag": ""}, {"group": "基础", "key": "settingDialogAsideDataOptionLabel", "value": "数据管理", "tag": ""}, {"group": "基础", "key": "avatarMenuSettingsDialogThemeSelectLightOption", "value": "浅色", "tag": ""}, {"group": "基础", "key": "avatarMenuSettingsDialogThemeSelectDarkOption", "value": "深色", "tag": ""}, {"group": "基础", "key": "avatarMenuSettingsDialogThemeSelectSystemOption", "value": "跟随系统", "tag": ""}, {"group": "基础", "key": "apiKeyStart", "value": "输入 API Key 开始使用", "tag": ""}, {"group": "基础", "key": "apiKeyClear", "value": "清除并删除 API Key", "tag": ""}, {"group": "基础", "key": "apiKeyRemoved", "value": "已删除 API Key", "tag": ""}, {"group": "基础", "key": "apiKeyEdit", "value": "修改 API Key", "tag": ""}, {"group": "基础", "key": "apiKeyPlaceholder", "value": "请输入 API Key", "tag": "input"}, {"group": "基础", "key": "apiKeyVerifying", "value": "正在验证...", "tag": ""}, {"group": "基础", "key": "confirm", "value": "确定", "tag": ""}, {"group": "基础", "key": "apiKeyInvalid", "value": "API Key 无效，请检查后重试", "tag": ""}, {"group": "基础", "key": "apiKeyVerificationFailed", "value": "校验失败：{message}", "tag": ""}, {"group": "基础", "key": "historyImport", "value": "导入历史对话", "tag": ""}, {"group": "基础", "key": "historyImportConfirm", "value": "确认导入", "tag": ""}, {"group": "基础", "key": "historyImportConfirmTitle", "value": "确认导入历史对话？", "tag": ""}, {"group": "基础", "key": "historyImportConfirmDescription", "value": "上传的历史对话会覆盖当前所有对话记录，是否确认导入？", "tag": ""}, {"group": "基础", "key": "historyImportDescription", "value": "导入历史对话会覆盖全部本地对话和附件，支持 DeepSeek 导出的 ZIP 文件", "tag": ""}, {"group": "基础", "key": "historyImportedOne", "value": "已导入 1 个对话", "tag": ""}, {"group": "基础", "key": "historyImported", "value": "已导入 {count} 个对话", "tag": ""}, {"group": "基础", "key": "historyImportFailed", "value": "文件导入失败，可能是文件格式错误或使用了旧版的对话导出 ZIP 文件，请前往 DeepSeek 重新导出历史对话文件后再次导入", "tag": ""}, {"group": "基础", "key": "historyExportFailed", "value": "导出失败：{message}", "tag": ""}, {"group": "基础", "key": "exportAllLabel", "value": "导出所有历史对话", "tag": ""}, {"group": "基础", "key": "historyExportDescription", "value": "包含所有历史对话及本地图片原件；其他附件仅保留文件信息，不包含 API Key", "tag": ""}, {"group": "基础", "key": "exportAllDownload", "value": "下载", "tag": ""}, {"group": "基础", "key": "deleteAllSessions", "value": "删除所有对话", "tag": ""}, {"group": "基础", "key": "deleteAllSessionsModalTitle", "value": "删除后，所有对话都将被清空且无法找回", "tag": ""}, {"group": "基础", "key": "deleteAllSessionsModalDescription", "value": "本地保存的附件及未发送的草稿也将被删除", "tag": ""}, {"group": "基础", "key": "historyDeleting", "value": "删除中...", "tag": ""}, {"group": "基础", "key": "historyDeleted", "value": "删除成功", "tag": ""}, {"group": "基础", "key": "historyDeleteFailed", "value": "删除失败，请重试", "tag": ""}, {"group": "基础", "key": "upload", "value": "上传", "tag": ""}, {"group": "基础", "key": "uploadUnsupportedFormat", "value": "上传的文件包含暂未支持的文件格式，请转换文件格式后重试。支持 PDF、DOC、XLSX、PPT、图片、文本、代码等", "tag": ""}, {"group": "基础", "key": "uploadFileStatusFailed", "value": "上传失败", "tag": ""}, {"group": "基础", "key": "uploadRetry", "value": "{message}，点击重试", "tag": ""}, {"group": "基础", "key": "chatInputPlaceholderChat", "value": "请输入消息", "tag": ""}, {"group": "基础", "key": "deactivatedThinkTooltip", "value": "先思考后回答，解决推理问题", "tag": "tip"}, {"group": "基础", "key": "thinkingSwitch", "value": "深度思考", "tag": ""}, {"group": "基础", "key": "deactivatedSearchTooltip", "value": "按需搜索网页", "tag": "tip"}, {"group": "基础", "key": "searchDisabledTip", "value": "联网搜索接口已禁用", "tag": "tip"}, {"group": "基础", "key": "search", "value": "智能搜索", "tag": ""}, {"group": "基础", "key": "uploadFile", "value": "上传文件", "tag": ""}, {"group": "基础", "key": "chatInputStopButtonTooltip", "value": "停止生成", "tag": "tip"}, {"group": "基础", "key": "uploadMaxMBSize", "value": "单个文件大小超过限制（{size}MB），请调整后重试", "tag": ""}, {"group": "基础", "key": "uploadMaxFiles", "value": "上传文件最多支持 {count} 个", "tag": ""}, {"group": "基础", "key": "uploadFileStatusUploading", "value": "上传中...", "tag": ""}, {"group": "基础", "key": "uploadServerBusy", "value": "服务器繁忙", "tag": ""}, {"group": "基础", "key": "uploadParseFailed", "value": "解析失败", "tag": ""}, {"group": "基础", "key": "uploadFileCountLimit", "value": "已上传文件数达到上限（{limit} 个），可 ", "tag": ""}, {"group": "基础", "key": "uploadStorageLimit", "value": "已上传文件占用空间达到上限（{limit}GB），可 ", "tag": ""}, {"group": "基础", "key": "uploadDeleteFiles", "value": "删除文件", "tag": ""}, {"group": "基础", "key": "dragFileToUpload", "value": "文件拖动到此处即可上传", "tag": ""}, {"group": "基础", "key": "dragFileDesc", "value": "最多 {count} 个，每个 {size}MB", "tag": "desc"}, {"group": "基础", "key": "voiceInput", "value": "语音输入", "tag": ""}, {"group": "基础", "key": "voiceInputTimer", "value": "录音中 {seconds}s", "tag": ""}, {"group": "基础", "key": "voiceInputCancel", "value": "正在转写，点击取消", "tag": ""}, {"group": "基础", "key": "voiceInputPermissionDenied", "value": "无法使用麦克风，请在浏览器设置中允许访问", "tag": ""}, {"group": "基础", "key": "voiceInputNoDevice", "value": "未检测到麦克风", "tag": ""}, {"group": "基础", "key": "voiceInputFailed", "value": "语音识别失败，请稍后再试", "tag": ""}, {"group": "基础", "key": "photoReadFailed", "value": "这张照片已无法读取，请换一张", "tag": ""}, {"group": "基础", "key": "voiceInputDeviceBusy", "value": "麦克风被占用或暂不可用，请检查系统权限后重试", "tag": ""}, {"group": "基础", "key": "voiceInputEmpty", "value": "未识别到语音内容", "tag": ""}, {"group": "基础", "key": "voiceInputLimitReached", "value": "已达到单次录音时长上限", "tag": ""}, {"group": "基础", "key": "voiceInputRequiresHttps", "value": "非 HTTPS 页面无法使用语音输入", "tag": ""}, {"group": "基础", "key": "apiKeyInvalidRetry", "value": "API Key 无效，请更换后重试", "tag": ""}, {"group": "基础", "key": "insufficientBalance", "value": "账户余额不足", "tag": ""}, {"group": "基础", "key": "rateLimited", "value": "操作过于频繁，请稍后再试", "tag": ""}, {"group": "基础", "key": "ttsPlay", "value": "朗读", "tag": ""}, {"group": "基础", "key": "ttsStop", "value": "停止朗读", "tag": ""}, {"group": "基础", "key": "ttsUnavailable", "value": "这条回答暂时无法朗读", "tag": ""}, {"group": "基础", "key": "ttsFailed", "value": "朗读失败，请稍后再试", "tag": ""}, {"group": "基础", "key": "retry", "value": "重试", "tag": ""}, {"group": "基础", "key": "latestReminderLanguage", "value": "中文", "tag": ""}, {"group": "基础", "key": "settingsLocaleZhCN", "value": "简体中文", "tag": ""}, {"group": "基础", "key": "settingsLocaleEnUS", "value": "English", "tag": ""}, {"group": "基础", "key": "balanceLabel", "value": "账户余额", "tag": ""}, {"group": "基础", "key": "balanceApiLabel", "value": "API 余额", "tag": ""}, {"group": "基础", "key": "balanceTotal", "value": "总余额", "tag": ""}, {"group": "基础", "key": "balanceToppedUp", "value": "充值", "tag": ""}, {"group": "基础", "key": "balanceGranted", "value": "赠送", "tag": ""}, {"group": "基础", "key": "balanceRefresh", "value": "刷新", "tag": ""}, {"group": "基础", "key": "balanceLoading", "value": "查询中...", "tag": ""}, {"group": "基础", "key": "balanceNotAvailable", "value": "未查询到余额", "tag": ""}, {"group": "基础", "key": "balanceAccountSignedOut", "value": "未登录 DeepSeek 账号", "tag": ""}, {"group": "基础", "key": "balanceApiNotConfigured", "value": "未配置 API Key", "tag": ""}, {"group": "基础", "key": "balanceFetchFailed", "value": "获取失败", "tag": ""}, {"group": "基础", "key": "searchHistoryPlaceholder", "value": "搜索历史记录", "tag": "input"}, {"group": "基础", "key": "searchHistorySearching", "value": "搜索中...", "tag": ""}, {"group": "基础", "key": "searchHistoryNoResult", "value": "未找到相关记录", "tag": ""}, {"group": "基础", "key": "searchHistoryRoleUser", "value": "我", "tag": ""}, {"group": "基础", "key": "searchHistoryRoleAi", "value": "AI", "tag": ""}, {"group": "基础", "key": "settingsReasoningEffort", "value": "推理强度", "tag": ""}, {"group": "基础", "key": "reasoningLow", "value": "低", "tag": ""}, {"group": "基础", "key": "reasoningHigh", "value": "高", "tag": ""}, {"group": "基础", "key": "reasoningMax", "value": "最高", "tag": ""}, {"group": "基础", "key": "settingsMaxTokens", "value": "最大输出长度", "tag": ""}, {"group": "基础", "key": "maxTokensDefault", "value": "默认", "tag": ""}, {"group": "基础", "key": "attachCamera", "value": "拍照", "tag": ""}, {"group": "基础", "key": "attachGallery", "value": "相册", "tag": ""}, {"group": "基础", "key": "attachFile", "value": "文件", "tag": ""}, {"group": "基础", "key": "settingsFontSize", "value": "字体大小", "tag": ""}, {"group": "基础", "key": "fontSizeSmall", "value": "小", "tag": ""}, {"group": "基础", "key": "fontSizeStandard", "value": "标准", "tag": ""}, {"group": "基础", "key": "fontSizeLarge", "value": "大", "tag": ""}, {"group": "基础", "key": "fontSizeXLarge", "value": "特大", "tag": ""}, {"group": "基础", "key": "scrollToBottom", "value": "滚动到底部", "tag": ""}, {"group": "基础", "key": "accountSignIn", "value": "登录 DeepSeek 账号", "tag": ""}, {"group": "基础", "key": "accountSignedOutTitle", "value": "未登录", "tag": ""}, {"group": "基础", "key": "accountSignInShort", "value": "登录", "tag": ""}, {"group": "基础", "key": "accountSignInHint", "value": "登录后在侧边栏查看余额", "tag": "tip"}, {"group": "基础", "key": "accountAuthorizing", "value": "等待授权…", "tag": ""}, {"group": "基础", "key": "accountUnnamed", "value": "DeepSeek 用户", "tag": ""}, {"group": "基础", "key": "accountBalance", "value": "余额", "tag": ""}, {"group": "基础", "key": "accountBalanceValue", "value": "余额 {amount}", "tag": ""}, {"group": "基础", "key": "accountLineAccount", "value": "账号 {amount}", "tag": ""}, {"group": "基础", "key": "accountLineApi", "value": "API {amount}", "tag": ""}, {"group": "基础", "key": "accountTapToSignIn", "value": "点击此处登录账号", "tag": ""}, {"group": "基础", "key": "accountBalanceUnknown", "value": "余额获取中", "tag": ""}, {"group": "基础", "key": "accountRefreshing", "value": "刷新中…", "tag": ""}, {"group": "基础", "key": "accountSignOut", "value": "退出", "tag": ""}, {"group": "基础", "key": "accountTapToRefresh", "value": "点击刷新余额", "tag": ""}, {"group": "基础", "key": "importPartial", "value": "已导入 {count} 个会话，跳过 {skipped} 个不兼容条目", "tag": ""}, {"group": "基础", "key": "importReading", "value": "正在读取文件…", "tag": ""}, {"group": "基础", "key": "settingsModel", "value": "模型", "tag": ""}, {"group": "基础", "key": "modelSourceApikey", "value": "API Key", "tag": ""}, {"group": "基础", "key": "modelSourceAccount", "value": "账号", "tag": ""}, {"group": "基础", "key": "editorConfirm", "value": "确认", "tag": ""}, {"group": "基础", "key": "previewImage", "value": "预览", "tag": ""}, {"group": "基础", "key": "editImage", "value": "编辑", "tag": ""}, {"group": "基础", "key": "editorUndo", "value": "撤销", "tag": ""}, {"group": "基础", "key": "editorRedo", "value": "恢复", "tag": ""}, {"group": "基础", "key": "editorCrop", "value": "裁切", "tag": ""}, {"group": "基础", "key": "editorCropApply", "value": "应用裁切", "tag": ""}, {"group": "基础", "key": "editorCropHint", "value": "拖动四角调整范围", "tag": "tip"}, {"group": "基础", "key": "done", "value": "完成", "tag": ""}, {"group": "主题切换", "key": "welcomeMessageOfficial", "value": "你好，我能帮什么忙吗？", "tag": ""}, {"group": "主题切换", "key": "settingsDarkMode", "value": "深色设置", "tag": ""}, {"group": "语音输入（长按 / 上滑取消）", "key": "voiceHoldToRecord", "value": "长按录音，松手结束", "tag": ""}, {"group": "语音输入（长按 / 上滑取消）", "key": "voiceReleaseToFinish", "value": "松手结束，上滑取消", "tag": ""}, {"group": "语音输入（长按 / 上滑取消）", "key": "voiceCancelled", "value": "已取消语音输入", "tag": ""}, {"group": "语音输入（长按 / 上滑取消）", "key": "voiceSlideToCancel", "value": "上滑取消", "tag": ""}, {"group": "思考过程展示", "key": "settingsThinkingDisplay", "value": "思考过程展示", "tag": ""}, {"group": "思考过程展示", "key": "thinkingDisplayCollapsed", "value": "折叠", "tag": ""}, {"group": "思考过程展示", "key": "thinkingDisplayFull", "value": "展示", "tag": ""}, {"group": "思考过程展示", "key": "thinkingDisplayLatest", "value": "仅展示最新部分", "tag": ""}, {"group": "消耗统计", "key": "usageTokensCost", "value": "输入 {input} · 输出 {output} · 金额 ¥{cost}", "tag": ""}, {"group": "关于软件", "key": "settingsAbout", "value": "关于软件", "tag": ""}, {"group": "关于软件", "key": "about", "value": "关于", "tag": ""}, {"group": "关于软件", "key": "aboutDeveloperName", "value": "开发者：xdtbp", "tag": ""}, {"group": "关于软件", "key": "aboutProject", "value": "项目：DaFeiYu", "tag": ""}, {"group": "关于软件", "key": "aboutVersion", "value": "版本：{version}", "tag": ""}, {"group": "关于软件", "key": "aboutDisclaimer", "value": "本软件为第三方开源项目，与 DeepSeek 官方无关，未获得官方背书。", "tag": ""}, {"group": "关于软件", "key": "aboutCheckUpdate", "value": "检查更新", "tag": ""}, {"group": "关于软件", "key": "aboutChecking", "value": "正在检查更新…", "tag": ""}, {"group": "关于软件", "key": "aboutExportLog", "value": "导出日志", "tag": ""}, {"group": "关于软件", "key": "aboutExportLogHint", "value": "包含最近的运行过程与错误信息，不含聊天内容、密钥与账号信息。", "tag": "tip"}, {"group": "关于软件", "key": "logExportFailed", "value": "导出日志失败，请重试", "tag": ""}, {"group": "关于软件", "key": "aboutLatest", "value": "已是最新版本（线上 v{version}）", "tag": ""}, {"group": "关于软件", "key": "aboutAvailable", "value": "发现新版本 v{version}，点击前往下载", "tag": ""}, {"group": "关于软件", "key": "aboutCheckFailed", "value": "检查更新失败，请稍后再试", "tag": ""}, {"group": "首次使用引导", "key": "onboardingWelcomeTitle", "value": "欢迎使用 DeepSeek", "tag": ""}, {"group": "首次使用引导", "key": "onboardingWelcomeDesc", "value": "登录账号或配置 API Key 即可开始对话。", "tag": "desc"}, {"group": "首次使用引导", "key": "onboardingStart", "value": "开始", "tag": ""}, {"group": "首次使用引导", "key": "onboardingSkip", "value": "跳过", "tag": ""}, {"group": "首次使用引导", "key": "onboardingNext", "value": "下一步", "tag": ""}, {"group": "首次使用引导", "key": "onboardingBack", "value": "上一步", "tag": ""}, {"group": "首次使用引导", "key": "onboardingAccountTitle", "value": "选择使用方式", "tag": ""}, {"group": "首次使用引导", "key": "onboardingAccountDesc", "value": "登录 DeepSeek 账号，或使用 API Key", "tag": "desc"}, {"group": "首次使用引导", "key": "onboardingSignIn", "value": "登录 DeepSeek 账号", "tag": ""}, {"group": "首次使用引导", "key": "onboardingSignedIn", "value": "已登录账号", "tag": ""}, {"group": "首次使用引导", "key": "onboardingApiKeyPlaceholder", "value": "粘贴 API Key（可选）", "tag": "input"}, {"group": "首次使用引导", "key": "onboardingSaveKey", "value": "保存并继续", "tag": ""}, {"group": "首次使用引导", "key": "onboardingDataTitle", "value": "导入历史对话", "tag": ""}, {"group": "首次使用引导", "key": "onboardingDataDesc", "value": "如果之前导出过 DeepSeek 的对话记录，可以在这里导入。导入会覆盖当前本地对话。", "tag": "desc"}, {"group": "首次使用引导", "key": "onboardingImport", "value": "导入历史对话", "tag": ""}, {"group": "首次使用引导", "key": "onboardingImportHint", "value": "导入时间可能较长，请耐心等待", "tag": "tip"}, {"group": "首次使用引导", "key": "onboardingDoneTitle", "value": "一切准备就绪", "tag": ""}, {"group": "首次使用引导", "key": "onboardingStartUsing", "value": "开始使用", "tag": ""}, {"group": "免责与权限说明", "key": "disclaimerTitle", "value": "使用前请阅读", "tag": ""}, {"group": "免责与权限说明", "key": "disclaimerPermissionsTitle", "value": "权限说明", "tag": ""}, {"group": "免责与权限说明", "key": "disclaimerPermStorage", "value": "存储：保存对话记录、导入导出历史数据与附件", "tag": ""}, {"group": "免责与权限说明", "key": "disclaimerPermMic", "value": "麦克风：仅在你按住语音输入时录音并转写", "tag": ""}, {"group": "免责与权限说明", "key": "disclaimerPermNetwork", "value": "网络：访问 DeepSeek 官方接口以完成对话", "tag": ""}, {"group": "免责与权限说明", "key": "disclaimerNoticeTitle", "value": "免责声明", "tag": ""}, {"group": "免责与权限说明", "key": "disclaimerNoticeBody", "value": "本应用为第三方开源项目，与 DeepSeek 官方无关，未获得官方背书。AI 生成内容仅供参考，请自行甄别；账号与 API Key 请妥善保管，使用产生的费用与风险由用户承担。", "tag": ""}, {"group": "免责与权限说明", "key": "disclaimerOpenSourceTitle", "value": "开源代码", "tag": ""}, {"group": "免责与权限说明", "key": "disclaimerDecline", "value": "不同意", "tag": ""}, {"group": "免责与权限说明", "key": "disclaimerAccept", "value": "同意并继续", "tag": ""}, {"group": "免责与权限说明", "key": "disclaimerDeclineHint", "value": "需要同意后才能使用本应用", "tag": "tip"}, {"group": "引导权限申请", "key": "onboardingPermissionTitle", "value": "权限申请", "tag": ""}, {"group": "引导权限申请", "key": "onboardingPermissionDesc", "value": "按需授权即可，跳过也能正常对话", "tag": "desc"}, {"group": "引导权限申请", "key": "permMicTitle", "value": "麦克风", "tag": ""}, {"group": "引导权限申请", "key": "permMicDesc", "value": "语音输入", "tag": "desc"}, {"group": "引导权限申请", "key": "permCameraTitle", "value": "相机", "tag": ""}, {"group": "引导权限申请", "key": "permCameraDesc", "value": "拍照上传", "tag": "desc"}, {"group": "引导权限申请", "key": "permMediaTitle", "value": "相册", "tag": ""}, {"group": "引导权限申请", "key": "permMediaDesc", "value": "选择照片", "tag": "desc"}, {"group": "引导权限申请", "key": "permGranted", "value": "已授权", "tag": ""}, {"group": "引导权限申请", "key": "permRequest", "value": "申请", "tag": ""}, {"group": "引导权限申请", "key": "modelNoCredential", "value": "请先登录账号或配置 API Key", "tag": ""}, {"group": "启动更新提示", "key": "updateFoundTitle", "value": "发现新版本", "tag": ""}, {"group": "启动更新提示", "key": "updateFoundDescription", "value": "检测到线上新版本 v{version}，是否前往更新？", "tag": ""}, {"group": "启动更新提示", "key": "updateFoundHint", "value": "更新会打开 GitHub Release 页面，下载 APK 覆盖安装即可，本地对话与设置不会丢失。", "tag": "tip"}, {"group": "启动更新提示", "key": "updateNow", "value": "立即更新", "tag": ""}, {"group": "启动更新提示", "key": "updateLater", "value": "稍后", "tag": ""}, {"group": "启动更新提示", "key": "updateSkipVersion", "value": "跳过此版本", "tag": ""}, {"group": "WebView 调试", "key": "settingsWebviewDebug", "value": "WebView 调试", "tag": ""}, {"group": "WebView 调试", "key": "webviewDebugOn", "value": "已开启，重启后继续生效", "tag": ""}, {"group": "WebView 调试", "key": "webviewDebugOff", "value": "默认关闭，仅排障时开启", "tag": ""}, {"group": "WebView 调试", "key": "webviewDebugUnsupported", "value": "当前环境不支持", "tag": ""}, {"group": "WebView 调试", "key": "webviewDebugWarningTitle", "value": "开启 WebView 调试？", "tag": ""}, {"group": "WebView 调试", "key": "webviewDebugWarningBody", "value": "这个可能存在未知风险，请确保知晓风险，否则请不要开启。", "tag": ""}, {"group": "WebView 调试", "key": "webviewDebugConfirm", "value": "仍然开启", "tag": ""}, {"group": "WebView 调试", "key": "costEstimateLabel", "value": "花费说明", "tag": ""}, {"group": "WebView 调试", "key": "costEstimateHint", "value": "仅供参考，以实际为准", "tag": "tip"}];
+const LS = 'dafeiyu-copy-edits-v0.8.30';
+let edits = {};
+let online = false;
+let saveTimer = null;
+const listEl = document.getElementById('list');
+const searchEl = document.getElementById('search');
+const filterEl = document.getElementById('filter');
+const dirtyEl = document.getElementById('dirtyCount');
+const saveEl = document.getElementById('saveState');
+const emptyEl = document.getElementById('empty');
+const modeHint = document.getElementById('modeHint');
+
+const valueOf = (item) => Object.prototype.hasOwnProperty.call(edits, item.key) ? edits[item.key] : item.value;
+const isDirty = (item) => valueOf(item) !== item.value;
+
+function updateStats() {
+  dirtyEl.textContent = DATA.filter(isDirty).length;
+}
+
+function setSaveState(text, isError) {
+  saveEl.textContent = text;
+  saveEl.classList.toggle('err', !!isError);
+}
+
+async function persist() {
+  localStorage.setItem(LS, JSON.stringify(edits));
+  if (!online) return;
+  setSaveState('保存中…');
+  try {
+    const r = await fetch('/api/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(edits),
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    const t = new Date();
+    const hh = String(t.getHours()).padStart(2, '0');
+    const mm = String(t.getMinutes()).padStart(2, '0');
+    const ss = String(t.getSeconds()).padStart(2, '0');
+    setSaveState('已保存 ' + hh + ':' + mm + ':' + ss + '（' + j.count + ' 条）');
+  } catch (e) {
+    setSaveState('保存失败：改动仍在页面', true);
+  }
+}
+
+function schedulePersist() {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(persist, 400);
+}
+
+function matchFilter(item) {
+  const f = filterEl.value;
+  if (f === 'all') return true;
+  if (f === 'dirty') return isDirty(item);
+  return item.tag === f;
+}
+
+function render() {
+  const q = searchEl.value.trim().toLowerCase();
+  listEl.innerHTML = '';
+  let shown = 0;
+  let lastGroup = null;
+  for (const item of DATA) {
+    if (!matchFilter(item)) continue;
+    if (q && !(item.key.toLowerCase().includes(q) || valueOf(item).toLowerCase().includes(q))) continue;
+    if (item.group !== lastGroup) {
+      const g = document.createElement('div');
+      g.className = 'group';
+      g.textContent = item.group;
+      listEl.appendChild(g);
+      lastGroup = item.group;
+    }
+    const row = document.createElement('div');
+    row.className = 'item' + (isDirty(item) ? ' dirty' : '');
+    const key = document.createElement('div');
+    key.className = 'key';
+    key.textContent = item.key;
+    if (item.tag) {
+      const tg = document.createElement('span');
+      tg.className = 'tag';
+      tg.textContent = item.tag === 'tip' ? '提示' : item.tag === 'desc' ? '描述' : '占位';
+      key.appendChild(tg);
+    }
+    if (isDirty(item)) {
+      const tg = document.createElement('span');
+      tg.className = 'tag dirty';
+      tg.textContent = '已改';
+      key.appendChild(tg);
+    }
+    const ta = document.createElement('textarea');
+    ta.value = valueOf(item);
+    ta.rows = Math.min(6, Math.max(1, Math.ceil(ta.value.length / 46)));
+    ta.addEventListener('input', () => {
+      const v = ta.value;
+      if (v === item.value) {
+        delete edits[item.key];
+      } else {
+        edits[item.key] = v;
+      }
+      row.classList.toggle('dirty', isDirty(item));
+      updateStats();
+      schedulePersist();
+      if (filterEl.value === 'dirty' && !isDirty(item)) row.remove();
+    });
+    row.appendChild(key);
+    row.appendChild(ta);
+    listEl.appendChild(row);
+    shown += 1;
+  }
+  emptyEl.style.display = shown === 0 ? 'block' : 'none';
+  updateStats();
+}
+
+function buildPayload() {
+  const out = {};
+  for (const item of DATA) {
+    if (isDirty(item)) out[item.key] = valueOf(item);
+  }
+  return out;
+}
+
+document.getElementById('search').addEventListener('input', render);
+filterEl.addEventListener('change', render);
+document.getElementById('btnReset').addEventListener('click', () => {
+  if (!confirm('确定放弃所有改动？')) return;
+  edits = {};
+  localStorage.removeItem(LS);
+  persist();
+  render();
+});
+document.getElementById('btnJSON').addEventListener('click', async () => {
+  const json = JSON.stringify(buildPayload(), null, 2);
+  try {
+    await navigator.clipboard.writeText(json);
+    alert('已复制 ' + Object.keys(buildPayload()).length + ' 条改动');
+  } catch (e) {
+    prompt('复制失败，请手动复制：', json);
+  }
+});
+document.getElementById('btnExport').addEventListener('click', () => {
+  const payload = buildPayload();
+  const n = Object.keys(payload).length;
+  if (n === 0) { alert('还没有改动'); return; }
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'copy-edits.json';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+
+(async () => {
+  // 先读本地缓存，再尝试从服务端恢复（服务端更新，优先）
+  try {
+    const cached = localStorage.getItem(LS);
+    if (cached) edits = JSON.parse(cached);
+  } catch (e) {}
+  if (location.protocol === 'http:' || location.protocol === 'https:') {
+    try {
+      const r = await fetch('/api/edits');
+      if (r.ok) {
+        const serverEdits = await r.json();
+        online = true;
+        modeHint.textContent = '改动自动保存到本机文件（docs/copy-edits.json），关掉页面也不会丢。';
+        if (Object.keys(serverEdits).length >= Object.keys(edits).length) {
+          edits = serverEdits;
+          localStorage.setItem(LS, JSON.stringify(edits));
+        }
+        setSaveState('已连接，可自动保存');
+      }
+    } catch (e) {}
+  }
+  if (!online) {
+    modeHint.textContent = '当前是本地模式：改动只存在浏览器里，请用「导出」或「复制 JSON」保存。';
+    setSaveState('本地模式', true);
+  }
+  render();
+})();
+</script>
+</body>
+</html>

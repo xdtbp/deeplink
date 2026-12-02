@@ -1,0 +1,71 @@
+.wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  margin-left: 4px;
+  vertical-align: 1px;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  font-size: 9px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+/* 挂 body 按可视视口坐标定位，不受滚动容器裁切 */
+.tip {
+  position: fixed;
+  z-index: 2100;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: 240px;
+  padding: 5px 9px;
+  overflow-y: auto;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 8px;
+  background-color: var(--dsw-alias-bg-layer-2);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+  color: var(--dsw-alias-label-primary);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: normal;
+  scrollbar-width: none;
+  animation: hintIn 0.16s var(--ds-ease-in-out) both;
+
+  &::-webkit-scrollbar {
+    width: 0;
+  }
+}
+
+/* 首帧还没量出坐标时先隐藏，避免闪现在左上角 */
+.tipMeasuring {
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  animation: none;
+}
+
+@keyframes hintIn {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
