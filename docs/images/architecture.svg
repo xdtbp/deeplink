@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 560" width="1040" height="560" role="img" aria-label="客户端在中继服务器参与时的工作架构">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#7a8698"/>
+    </marker>
+    <marker id="ar-dash" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#a9b3c1"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1040" height="560" fill="#f7f8fa"/>
+  <rect x="0.5" y="0.5" width="1039" height="559" fill="none" stroke="#e3e6ea"/>
+
+  <!-- 设备分组 -->
+  <rect x="24" y="74" width="282" height="404" rx="14" fill="none" stroke="#ccd3dc" stroke-dasharray="6 5"/>
+  <text x="40" y="64" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="12" fill="#77808f">你的设备</text>
+
+  <!-- 设备 A -->
+  <rect x="40" y="100" width="250" height="176" rx="12" fill="#ffffff" stroke="#d5dbe3"/>
+  <text x="60" y="132" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="14" font-weight="600" fill="#1f2933">Deeplink 客户端（手机）</text>
+  <text x="60" y="156" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11.5" fill="#616b7a">Android WebView 壳 + React 前端</text>
+  <text x="60" y="178" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11.5" fill="#616b7a">Kotlin 原生桥：相机 / 文件 / 录音</text>
+  <text x="60" y="200" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11.5" fill="#616b7a">IndexedDB：会话正文 + 附件副本</text>
+  <line x1="60" y1="216" x2="270" y2="216" stroke="#edf0f3"/>
+  <text x="60" y="240" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11" fill="#8b95a3">读：本地优先 / 服务器按需</text>
+  <text x="60" y="260" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11" fill="#8b95a3">写：本地即生效，后台再同步</text>
+
+  <!-- 设备 B -->
+  <rect x="40" y="336" width="250" height="120" rx="12" fill="#ffffff" stroke="#d5dbe3"/>
+  <text x="60" y="366" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="13" font-weight="600" fill="#1f2933">同一账号的其它设备</text>
+  <text x="60" y="390" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11.5" fill="#616b7a">手机 / 平板 / 浏览器</text>
+  <text x="60" y="412" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11.5" fill="#616b7a">只拉增量，按 rev 裁决冲突</text>
+  <text x="60" y="434" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11" fill="#8b95a3">数据不经过第三方服务器</text>
+
+  <!-- 中继服务器 -->
+  <rect x="420" y="150" width="290" height="256" rx="14" fill="#eef3ff" stroke="#8fb2f0"/>
+  <text x="442" y="182" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="14" font-weight="600" fill="#1c3d77">中继服务器</text>
+  <text x="442" y="202" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11" fill="#5a6f96">deeplink-relay-server · Node 22</text>
+  <line x1="442" y1="214" x2="688" y2="214" stroke="#c9d8f4"/>
+  <text x="442" y="240" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11.5" fill="#2c4368">鉴权：令牌只存哈希，口令 scrypt</text>
+  <text x="442" y="264" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11.5" fill="#2c4368">转发：对话 SSE / 文件 / 语音</text>
+  <text x="442" y="288" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11.5" fill="#2c4368">同步：changes 序列 + 会话 rev</text>
+  <text x="442" y="312" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11.5" fill="#2c4368">存储：SQLite（会话 / 账号 / 配置）</text>
+  <text x="442" y="336" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11.5" fill="#2c4368">附件：原图归档 + 票据下载</text>
+  <text x="442" y="360" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11.5" fill="#2c4368">WebUI：上游地址 / 令牌 / 统计</text>
+  <line x1="442" y1="372" x2="688" y2="372" stroke="#c9d8f4"/>
+  <text x="442" y="392" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11" fill="#5a6f96">对 payload 不做解析，会话对它是不透明 JSON</text>
+
+  <!-- 上游 -->
+  <rect x="790" y="200" width="212" height="168" rx="14" fill="#f0f8f2" stroke="#9dcfae"/>
+  <text x="810" y="232" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="13.5" font-weight="600" fill="#1d5132">DeepSeek 开放平台</text>
+  <text x="810" y="252" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11" fill="#547d64">api.deepseek.com</text>
+  <line x1="810" y1="264" x2="982" y2="264" stroke="#c7e3d1"/>
+  <text x="810" y="288" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11.5" fill="#35604a">对话 / 搜索 / 文件解析</text>
+  <text x="810" y="310" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11.5" fill="#35604a">语音 ASR · TTS / 余额</text>
+  <text x="810" y="340" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11" fill="#6b8f79">需要 API Key 或官方账号令牌</text>
+
+  <!-- 连线：A ↔ 中继 -->
+  <line x1="292" y1="208" x2="414" y2="208" stroke="#7a8698" stroke-width="1.4" marker-end="url(#ar)"/>
+  <text x="300" y="198" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="10.5" fill="#6b7684">请求 / 上传</text>
+  <line x1="414" y1="262" x2="292" y2="262" stroke="#7a8698" stroke-width="1.4" marker-end="url(#ar)"/>
+  <text x="318" y="282" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="10.5" fill="#6b7684">SSE 推送</text>
+
+  <!-- 连线：B ↔ 中继 -->
+  <line x1="292" y1="396" x2="414" y2="396" stroke="#7a8698" stroke-width="1.4" marker-end="url(#ar)" marker-start="url(#ar)"/>
+  <text x="300" y="386" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="10.5" fill="#6b7684">增量同步</text>
+
+  <!-- 连线：中继 ↔ 上游 -->
+  <line x1="714" y1="262" x2="784" y2="262" stroke="#7a8698" stroke-width="1.4" marker-end="url(#ar)" marker-start="url(#ar)"/>
+  <text x="722" y="252" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="10.5" fill="#6b7684">转发</text>
+
+  <!-- 直连兜底 -->
+  <path d="M165 100 L165 52 L896 52 L896 196" fill="none" stroke="#a9b3c1" stroke-width="1.3" stroke-dasharray="6 5" marker-end="url(#ar-dash)"/>
+  <text x="330" y="44" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="10.5" fill="#8b95a3">直连模式：自带 API Key，不经过中继</text>
+
+  <!-- 图例 -->
+  <line x1="40" y1="516" x2="86" y2="516" stroke="#7a8698" stroke-width="1.4"/>
+  <text x="94" y="520" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11" fill="#616b7a">中继链路（推荐：跨设备同步、无需在设备上存 Key）</text>
+  <line x1="420" y1="516" x2="466" y2="516" stroke="#a9b3c1" stroke-width="1.3" stroke-dasharray="6 5"/>
+  <text x="474" y="520" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="11" fill="#616b7a">直连兜底（没有中继时仍可单独使用）</text>
+</svg>
