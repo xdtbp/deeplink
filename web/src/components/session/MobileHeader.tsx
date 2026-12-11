@@ -83,6 +83,7 @@ export const MobileHeader = ({ title, messages }: { title?: string; messages?: M
           tone="primary"
           icon={<IconMenuOutline20 />}
           aria-label={t('expandSiderbarButton')}
+          data-tour="open-sider"
           onClick={openMobileSider}
         />
         <div className={styles.titleWrap}>
@@ -92,6 +93,7 @@ export const MobileHeader = ({ title, messages }: { title?: string; messages?: M
             className={clsx(styles.titleButton, open && styles.titleButtonOpen)}
             aria-expanded={open}
             aria-label={t('sessionJumpToMessage')}
+            data-tour="jump-title"
             onClick={() => (open ? close() : setOpen(true))}
           >
             <span className={styles.titleText}>{title ?? ''}</span>
@@ -109,6 +111,7 @@ export const MobileHeader = ({ title, messages }: { title?: string; messages?: M
             className={clsx(styles.jumpPanel, !open && closing && styles.jumpPanelClosing)}
             role="menu"
             aria-label={t('sessionJumpToMessage')}
+            data-tour="jump-panel"
           >
             {items.map((item) => (
               <button
@@ -140,6 +143,7 @@ export const MobileHeader = ({ title, messages }: { title?: string; messages?: M
           tone="primary"
           icon={<IconSettingsOutline16 />}
           aria-label={t('settings')}
+          data-tour="open-settings"
           onClick={() => {
             close()
             openSettings('general')

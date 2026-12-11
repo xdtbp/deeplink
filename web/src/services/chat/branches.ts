@@ -1,18 +1,44 @@
 import type { Message, Session } from './types.js'
 
-/** 将线性消息列表规范化为单分支，保留消息 ID、内容及时间。 */
-export const normalizeSession = (session: Session): Session =>
-  session.rootMessageId !== undefined
-    ? session
-    : {
-        ...session,
-        rootMessageId: session.messages[0]?.id ?? null,
-        messages: session.messages.map((message, index, messages) => ({
-          ...message,
-          parentId: messages[index - 1]?.id ?? null,
-          selectedChildId: messages[index + 1]?.id,
-        })),
+/**
+ * 将线性消息列表规范化为单分支，保留消息 ID、内容及时间。
+ * 旧数据可能只有 parentId 没有 selectedChildId：按子消息顺序补上，
+ * 否则打开会话时只会显示到第一个提问，回答“消失”。
+ */
+export const normalizeSession = (session: Session): Session => {
+  const messages = session.messages
+  const rootMessageId = session.rootMessageId !== undefined
+    ? session.rootMessageId
+    : messages[0]?.id ?? null
+  const known = new Set(messages.map((message) => message.id))
+  const children = new Map<string, Message[]>()
+  for (const message of messages) {
+    const parentId = message.parentId
+    if (parentId && known.has(parentId)) {
+      const list = children.get(parentId)
+      if (list) {
+        list.push(message)
+      } else {
+        children.set(parentId, [message])
       }
+    }
+  }
+  const fixed = messages.map((message, index) => {
+    if (session.rootMessageId === undefined) {
+      return {
+        ...message,
+        parentId: messages[index - 1]?.id ?? null,
+        selectedChildId: messages[index + 1]?.id,
+      }
+    }
+    if (message.selectedChildId && known.has(message.selectedChildId)) {
+      return message
+    }
+    const list = children.get(message.id)
+    return { ...message, selectedChildId: list?.at(-1)?.id }
+  })
+  return { ...session, rootMessageId, messages: fixed }
+}
 
 /** 展示内容与请求上下文共用当前选中的分支路径。 */
 export const getVisibleMessages = (session: Session): Message[] => {

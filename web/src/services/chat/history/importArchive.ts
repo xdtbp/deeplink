@@ -3,7 +3,7 @@ import { BackupError, fail } from './errors.js'
 import type { SessionIndexEntry } from './format.js'
 import { INDEX_PATH, MANIFEST_PATH, USER_PATH, parseSessionPath, sessionFilesDir } from './paths.js'
 import { checkManifest, readSessionFile, readSessionIndex } from './schema.js'
-import { toLocalSession } from './toLocal.js'
+import { sessionFileToLocal } from './toLocal.js'
 import {
   ArchiveError,
   isZipFile,
@@ -149,7 +149,7 @@ export const importArchive = async (
         await skipEntry(entry)
       } else if (sessionId !== null && !index) {
         try {
-          const local = toLocalSession(readSessionFile(await readJson(entry)))
+          const local = sessionFileToLocal(readSessionFile(await readJson(entry)))
           if (local.session.id !== sessionId || imported.has(sessionId)) {
             throw new BackupError('backupIncomplete')
           }

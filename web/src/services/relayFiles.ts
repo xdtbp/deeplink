@@ -1,4 +1,4 @@
-import { normalizeUrl, relayFetch, relayFor, useRelay } from './relay.js'
+import { normalizeUrl, relayFetch, relayFor, syncServer } from './relay.js'
 import { log } from './log.js'
 
 /**
@@ -9,9 +9,8 @@ import { log } from './log.js'
  * 全部失败降级：拿不到就继续用本地副本，不影响发送。
  */
 
-/** 归档用哪台中继：跟着对话走，其次解析接口，最后退回配置的第一台 */
-const fileRelay = () =>
-  relayFor('chat') ?? relayFor('parse') ?? useRelay.getState().servers[0] ?? null
+/** 归档用哪台中继：跟着对话走，其次解析接口，最后用「中继服务器」里选中的那台 */
+const fileRelay = () => relayFor('chat') ?? relayFor('parse') ?? syncServer()
 
 /** 把原件存到中继，返回服务端文件 id；不可用或失败返回 null */
 export const archiveOriginal = async (blob: Blob, name: string): Promise<string | null> => {

@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { useAccount } from '../../services/account.js'
 import { useSettings } from '../../services/settings.js'
+import { localChatAccounts } from '../../services/localAccounts.js'
 
 /** 设置弹窗的分组：通用设置 / 数据管理 */
 export type SettingsSection = 'general' | 'data'
@@ -17,6 +18,8 @@ export type SettingsPage =
   | { key: 'sync-attach' }
   | { key: 'relay-edit'; relayId: string | null }
   | { key: 'storage' }
+  | { key: 'interfaces' }
+  | { key: 'guide' }
 
 /** 设置弹窗：侧边栏底部、没有 API Key 时的操作与 401 提示都可以打开；section 为打开时选中的分组 */
 export const useSettingsDialog = create(() => ({
@@ -77,6 +80,10 @@ export const ensureApiKey = () => {
     return true
   }
   if (apiKey) {
+    return true
+  }
+  // 接口管理里已有本地 API / DSH 账号时不再催填旧 API Key
+  if (localChatAccounts().length > 0) {
     return true
   }
   openSettings(authRoute === 'account' ? 'general' : 'data')

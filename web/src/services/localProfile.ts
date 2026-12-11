@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { localDshAccounts } from './localAccounts.js'
 
 /**
  * 本地用户资料：不登录也能有个自己的昵称和头像，侧边栏「用户信息」可以选它。
@@ -11,6 +12,9 @@ type LocalProfile = {
   nickname: string
   /** data:image/jpeg;base64,... */
   avatar: string
+  /** 侧边栏用户信息来源：某个 DSH 账号或自定义资料 */
+  identitySource: 'dsh' | 'custom'
+  identityDshId: string | null
 }
 
 const AVATAR_SIZE = 256
@@ -19,15 +23,17 @@ const load = (): LocalProfile => {
   try {
     const raw = localStorage.getItem(KEY)
     if (!raw) {
-      return { nickname: '', avatar: '' }
+      return { nickname: '', avatar: '', identitySource: 'dsh', identityDshId: null }
     }
     const parsed = JSON.parse(raw) as Partial<LocalProfile>
     return {
       nickname: typeof parsed.nickname === 'string' ? parsed.nickname : '',
       avatar: typeof parsed.avatar === 'string' ? parsed.avatar : '',
+      identitySource: parsed.identitySource === 'custom' ? 'custom' : 'dsh',
+      identityDshId: typeof parsed.identityDshId === 'string' ? parsed.identityDshId : null,
     }
   } catch {
-    return { nickname: '', avatar: '' }
+    return { nickname: '', avatar: '', identitySource: 'dsh', identityDshId: null }
   }
 }
 
@@ -42,6 +48,7 @@ const save = (profile: LocalProfile) => {
 type LocalProfileState = LocalProfile & {
   setNickname: (nickname: string) => void
   setAvatar: (avatar: string) => void
+  setIdentity: (source: 'dsh' | 'custom', dshId: string | null) => void
 }
 
 export const useLocalProfile = create<LocalProfileState>((set, get) => ({
@@ -54,7 +61,33 @@ export const useLocalProfile = create<LocalProfileState>((set, get) => ({
     save({ ...get(), avatar })
     set({ avatar })
   },
+  setIdentity: (identitySource, identityDshId) => {
+    save({ ...get(), identitySource, identityDshId })
+    set({ identitySource, identityDshId })
+  },
 }))
+
+/** 当前“用户信息”来源：优先选中的 DSH 账号，否则自定义资料 */
+export const resolveLocalIdentity = (): {
+  name: string
+  avatar: string
+  source: 'dsh' | 'custom'
+} => {
+  const state = useLocalProfile.getState()
+  if (state.identitySource === 'dsh') {
+    const accounts = localDshAccounts()
+    const account =
+      accounts.find((item) => item.id === state.identityDshId) ?? accounts[0] ?? null
+    if (account) {
+      return { name: account.name, avatar: account.avatar || '', source: 'dsh' }
+    }
+  }
+  return {
+    name: state.nickname || '本地',
+    avatar: state.avatar || '',
+    source: 'custom',
+  }
+}
 
 /** 把用户选的图片裁成正方形并压到 256px，返回 dataURL；失败返回空串 */
 export const readAvatar = (file: File): Promise<string> =>

@@ -100,6 +100,43 @@ export const openMobileSider = () => {
   paint(SIDER_WIDTH, true)
 }
 
+/** 立即收起抽屉（不播动画）：界面引导切换场景时用，避免拖动整屏造成抽搐 */
+export const snapMobileSiderClosed = () => {
+  const { open, drag, dragging, closing } = useMobileSider.getState()
+  if (!open && drag === null && !dragging && !closing && liveOffset === 0) {
+    return
+  }
+  if (settleTimer !== null) {
+    window.clearTimeout(settleTimer)
+    settleTimer = null
+  }
+  liveOffset = 0
+  useMobileSider.setState({ open: false, drag: null, dragging: false, closing: false })
+  if (drawerEl) {
+    drawerEl.style.transition = 'none'
+    drawerEl.style.transform = `translateX(${-SIDER_WIDTH}px)`
+    drawerEl.style.willChange = ''
+  }
+  if (mainEl) {
+    mainEl.style.transition = 'none'
+    mainEl.style.transform = 'translateX(0)'
+    mainEl.style.willChange = ''
+  }
+  window.requestAnimationFrame(() => {
+    if (liveOffset !== 0) {
+      return
+    }
+    if (drawerEl) {
+      drawerEl.style.transition = ''
+      drawerEl.style.transform = ''
+    }
+    if (mainEl) {
+      mainEl.style.transition = ''
+      mainEl.style.transform = ''
+    }
+  })
+}
+
 /** 收起抽屉：位移归零，交给 CSS 过渡播动画 */
 export const closeMobileSider = () => {
   const { open, drag, dragging } = useMobileSider.getState()

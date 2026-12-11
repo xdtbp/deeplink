@@ -25,6 +25,8 @@ export type FileAttachment = {
   mimeType: string
   /** 中继上的归档 id（v2.2 files 能力）；换设备时用它取回原件 */
   storageId?: string | null
+  /** v3 非本地源（中继 / DS 账号）附件的签名直链；本地附件为空 */
+  remoteUrl?: string
 }
 
 /** 本地消息的分支关系；字段缺省时按线性消息列表处理。 */
@@ -88,6 +90,9 @@ export type AssistantMessage = MessageBranch & {
   /** 是否允许作为续写前缀；仍需满足回复状态与内容限制。 */
   prefix: boolean
   status: ReplyStatus
+  /** 远端消息/版本标识：用于服务器切换回答版本 */
+  remoteMessageId?: string
+  remoteVersionId?: string
   /** 可识别的内容块按接收顺序排列；续写产生的块追加在已有块之后 */
   blocks: ReplyBlock[]
   stopReason?: StopReason
@@ -118,10 +123,22 @@ export type Session = {
   messages: Message[]
   /** undefined 表示线性消息列表；null 表示空会话。 */
   rootMessageId?: string | null
+  /** v3：数据源 id（local / relay / ds:<id>）；本地会话不设置 */
+  source?: string
 }
 
 /** 会话列表元数据；消息只在打开会话时加载。 */
-export type SessionSummary = Pick<Session, 'id' | 'title' | 'createdAt' | 'updatedAt' | 'pinned'>
+export type SessionSummary = Pick<Session, 'id' | 'title' | 'createdAt' | 'updatedAt' | 'pinned'> & {
+  /** v3 远端源附加字段；本地会话不设置 */
+  source?: string
+  sourceKind?: 'local' | 'relay' | 'ds'
+  sourceLabel?: string
+  messageCount?: number
+  attachmentCount?: number
+  size?: number
+  imported?: boolean
+  capabilities?: { read: boolean; transfer: boolean; delete: boolean; rename: boolean }
+}
 
 /** 显式提取字段，避免将完整会话的消息带进列表。 */
 export const toSessionSummary = (session: SessionSummary): SessionSummary => ({
@@ -130,4 +147,12 @@ export const toSessionSummary = (session: SessionSummary): SessionSummary => ({
   createdAt: session.createdAt,
   updatedAt: session.updatedAt,
   pinned: session.pinned,
+  source: session.source,
+  sourceKind: session.sourceKind,
+  sourceLabel: session.sourceLabel,
+  messageCount: session.messageCount,
+  attachmentCount: session.attachmentCount,
+  size: session.size,
+  imported: session.imported,
+  capabilities: session.capabilities,
 })

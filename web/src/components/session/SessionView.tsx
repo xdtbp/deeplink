@@ -1,7 +1,10 @@
 import clsx from 'clsx'
+import type { CSSProperties } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
 import { useTranslate } from '../../i18n/index.js'
 import { getVisibleMessages } from '../../services/chat/branches.js'
+import { useSources } from '../../services/client/sources.js'
+import { useSettings } from '../../services/settings.js'
 import type { Session } from '../../services/chat/types.js'
 import { ChatInput } from '../chatInput/ChatInput.js'
 import { MessageList } from '../messages/MessageList.js'
@@ -20,12 +23,18 @@ export const SessionView = ({
 }) => {
   const t = useTranslate()
   const isMobile = useIsMobile()
+  /** 中继 / DS 账号：消息动作（编辑、重新生成等）服务端接口暂未提供，只保留复制 / 朗读 */
+  const remote = useSources((state) => state.activeSource !== 'local')
+  const chatPageMargin = useSettings((state) => state.chatPageMargin)
+  const pageStyle = chatPageMargin === null
+    ? undefined
+    : ({ '--chat-page-margin': `${chatPageMargin}px` } as CSSProperties)
   const title = session.title || t('untitledChat')
   // 菜单只列当前分支的提问：MessageList 渲染的也是 getVisibleMessages，
   // 否则列到未选中分支的历史提问时，DOM 里没有对应节点，点了跳不过去。
   const visibleMessages = isMobile ? getVisibleMessages(session) : undefined
   return (
-    <div className={styles.view}>
+    <div className={styles.view} style={pageStyle}>
       {isMobile ? (
         <MobileHeader title={title} messages={visibleMessages} />
       ) : (
@@ -38,6 +47,7 @@ export const SessionView = ({
       <MessageList
         session={session}
         streaming={streaming}
+        readOnly={remote}
         footer={
           <div className={styles.inputContainer}>
             <ChatInput sessionId={session.id} />

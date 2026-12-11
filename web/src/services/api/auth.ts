@@ -14,6 +14,20 @@ import { ensureRelayToken, isKindDisabled, normalizeUrl, relayFor, relayKey, typ
 
 export type AuthStyle = 'anthropic' | 'bearer'
 
+/** 本地账号强制走指定凭证，不经过中继 */
+export type LocalAuthOverride = {
+  mode: 'account' | 'apikey'
+  token?: string
+  apiKey?: string
+  baseUrl?: string | null
+}
+
+/** 本地源当前账号的凭证：上传附件/解析等没有显式 override 的调用也跟随它 */
+let ambientLocalAuth: LocalAuthOverride | null = null
+export const setAmbientLocalAuth = (auth: LocalAuthOverride | null) => {
+  ambientLocalAuth = auth
+}
+
 /** 当前是否走账号通道，并且确实拿到了令牌 */
 export const usingAccountAuth = (): boolean =>
   useSettings.getState().authRoute === 'account' && useAccount.getState().token !== ''
@@ -30,8 +44,30 @@ export const resolveAuth = async (
   kind: ApiKind,
   apiKey: string,
   style: AuthStyle,
-  beta = false
+  beta = false,
+  override?: LocalAuthOverride | null
 ): Promise<{ base: string | null; headers: Record<string, string> }> => {
+  const activeOverride = override ?? ambientLocalAuth
+  // 本地账号选定了凭证：直连该账号，不走中继路由
+  if (activeOverride) {
+    const headers: Record<string, string> = {}
+    if (activeOverride.mode === 'account' && activeOverride.token) {
+      headers['x-dsh-auth-token'] = activeOverride.token
+    } else if (activeOverride.apiKey) {
+      if (style === 'anthropic') {
+        headers['x-api-key'] = activeOverride.apiKey
+      } else {
+        headers.authorization = `Bearer ${activeOverride.apiKey}`
+      }
+    }
+    if (beta) {
+      headers['anthropic-beta'] = FILES_BETA
+    }
+    return {
+      base: activeOverride.baseUrl ? activeOverride.baseUrl.trim().replace(/\/+$/, '') : null,
+      headers,
+    }
+  }
   // 用户把这路接口关掉了：直接拒绝，不要偷偷回落到别的通道
   if (isKindDisabled(kind)) {
     throw new Error('此接口已被禁用')
@@ -73,7 +109,22 @@ export const resolveAuth = async (
 }
 
 /** Anthropic 兼容接口（messages / files）的鉴权头（同步版，供不支持异步的调用点使用） */
-export const messageAuthHeaders = (apiKey: string, beta: boolean): Record<string, string> => {
+export const messageAuthHeaders = (
+  apiKey: string,
+  beta: boolean,
+  override?: LocalAuthOverride | null
+): Record<string, string> => {
+  const activeOverride = override ?? ambientLocalAuth
+  if (activeOverride) {
+    const headers: Record<string, string> = {}
+    if (activeOverride.mode === 'account' && activeOverride.token) {
+      headers['x-dsh-auth-token'] = activeOverride.token
+    } else if (activeOverride.apiKey) {
+      headers['x-api-key'] = activeOverride.apiKey
+    }
+    if (beta) headers['anthropic-beta'] = FILES_BETA
+    return headers
+  }
   if (isKindDisabled('chat')) {
     throw new Error('此接口已被禁用')
   }
@@ -90,7 +141,17 @@ export const messageAuthHeaders = (apiKey: string, beta: boolean): Record<string
 }
 
 /** OpenAI 兼容与工具接口（asr / tts / balance）的鉴权头（同步版） */
-export const bearerAuthHeaders = (apiKey: string): Record<string, string> =>
-  usingAccountAuth()
+export const bearerAuthHeaders = (
+  apiKey: string,
+  override?: LocalAuthOverride | null
+): Record<string, string> => {
+  const activeOverride = override ?? ambientLocalAuth
+  if (activeOverride) {
+    return activeOverride.mode === 'account' && activeOverride.token
+      ? { 'x-dsh-auth-token': activeOverride.token }
+      : { Authorization: `Bearer ${activeOverride.apiKey ?? apiKey}` }
+  }
+  return usingAccountAuth()
     ? { 'x-dsh-auth-token': useAccount.getState().token }
     : { Authorization: `Bearer ${apiKey}` }
+}

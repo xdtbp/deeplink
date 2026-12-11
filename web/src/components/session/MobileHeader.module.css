@@ -2,6 +2,9 @@
   position: relative;
   flex-shrink: 0;
   z-index: 40;
+  /* 顶栏不参与文字选择，避免从消息拖选时把标题栏一起框进去 */
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .header {

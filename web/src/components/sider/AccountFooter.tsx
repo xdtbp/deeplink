@@ -1,204 +1,168 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import {
-  hasNativeAccount,
-  refreshAccount,
-  signInAccount,
-  signOutAccount,
-  totalBalance,
-  useAccount,
-} from '../../services/account.js'
-import { useApiBalance } from '../../services/apiBalance.js'
-import { useSettings } from '../../services/settings.js'
+import { useSources } from '../../services/client/sources.js'
+import { LOCAL_ACCOUNTS_EVENT, localDsAvatarByName } from '../../services/localAccounts.js'
+import { resolveLocalIdentity, useLocalProfile } from '../../services/localProfile.js'
+import { avatarUrl } from '../../services/client/api.js'
+import { RemoteAvatarImage } from '../client/RemoteAvatar.js'
 import { useRelay } from '../../services/relay.js'
-import { useLocalProfile } from '../../services/localProfile.js'
+import { useGuide } from '../../services/guide.js'
+import {
+  isDsSource,
+  isNativeDsSource,
+  parseDsSource,
+  relayDsSourceId,
+} from '../../services/client/dsWeb.js'
+import type { IdentityInfo, SourceInfo } from '../../services/client/types.js'
+import { useClientUi } from '../../services/client/ui.js'
+import { IconEllipsisOutline16 } from '../base/icons.js'
+import { IconButton } from '../base/IconButton.js'
 import styles from './Sider.module.css'
 
 /**
- * 侧边栏底部账号卡片，按登录状态与 API Key 配置分三种形态：
- *
- * - 已登录：显示账号余额；同时填了 API Key 时额外显示 API 余额（两行）
- * - 未登录但填了 API Key：显示 API 余额，整行可点击去登录
- * - 未登录也没有 Key：提示未登录，右侧独立登录按钮（避免误触拉起授权）
+ * 非本地源（中继 API / DS 账号）的底部卡片：只显示身份与昵称，
+ * **不显示余额数字**；右侧「…」打开余额/用量弹窗。
  */
-export const AccountFooter = () => {
+/** identity.effective.origin 可能是 `dsweb:<id>`，先归一成 source id 才能和 activeSource 比较 */
+const originSourceId = (origin: string | undefined): string => {
+  if (!origin) {
+    return ''
+  }
+  const dsAccount = parseDsSource(origin)
+  if (origin.startsWith('dsweb:') && dsAccount) {
+    return relayDsSourceId(dsAccount)
+  }
+  return origin
+}
+
+const SourceAccountFooter = ({
+  source,
+  info,
+  identity,
+}: {
+  source: string
+  info: SourceInfo | null
+  identity: IdentityInfo | null
+}) => {
   const t = useTranslate()
-  const { status, name, avatar, balance, bonus, message, refreshing } = useAccount()
-  const apiKey = useSettings((state) => state.apiKey)
-  // 「用户信息」里选了中继时，头像与昵称取中继那边的账号
-  const identitySource = useRelay((state) => state.identitySource)
-  const relayServer = useRelay((state) =>
-    state.servers.find((server) => server.id === state.identityRelayId)
+  /** 中继名称优先用客户端里配置的服务器名称（如「宿舍」），服务端名字只作兜底 */
+  const configuredRelayName = useRelay(
+    (state) =>
+      state.servers.find((item) => item.id === state.syncServerId)?.name ?? state.servers[0]?.name
   )
-  const localNickname = useLocalProfile((state) => state.nickname)
-  const localAvatar = useLocalProfile((state) => state.avatar)
-  const relayIdentity = identitySource === 'relay' ? relayServer : null
-  const localIdentity = identitySource === 'local'
-  const displayName = relayIdentity
-    ? `${relayIdentity.name}${relayIdentity.userName ? ` · ${relayIdentity.userName}` : ''}`
-    : localIdentity
-      ? localNickname || t('profileLocalDefault')
-      : name || t('accountUnnamed')
-  const displayAvatar = localIdentity ? localAvatar : relayIdentity ? '' : avatar
-  const apiBalance = useApiBalance()
-
-  // API Key 变化后重新查询 API 余额
-  useEffect(() => {
-    if (apiKey) {
-      void apiBalance.refresh()
-    }
-  }, [apiKey, apiBalance.refresh])
-
-  const signedIn = status === 'signed-in'
-  /**
-   * 用户在「用户信息」里选了本地/中继身份并且填了名字：侧边栏就显示这个人，
-   * 不再催着登录 DSH 账号——本地账号本来就是可用状态，没有登录这回事。
-   */
-  const customIdentity = localIdentity
-    ? Boolean(localNickname || localAvatar)
-    : Boolean(relayIdentity)
-  if (!signedIn && customIdentity) {
-    return (
-      <div className={styles.account}>
+  const isDs = info?.kind === 'ds' || isDsSource(source)
+  const localDs = isNativeDsSource(source)
+  const dsAccount = isDs
+    ? identity?.dsAccounts?.find((item) => parseDsSource(source) === item.accountId)
+    : null
+  const effective = identity?.effective
+  /** 只有 identity.effective 确实是当前源的身份时才用它，否则用该源自己的身份 */
+  const effectiveMatches = Boolean(effective) && originSourceId(effective?.origin) === source
+  const displayName =
+    (effectiveMatches ? effective?.displayName : '') ||
+    dsAccount?.label ||
+    (isDs ? info?.label : configuredRelayName || identity?.relay?.name) ||
+    info?.label ||
+    info?.shortLabel ||
+    t(isDs ? 'sourceKindDs' : 'sourceKindRelay')
+  const avatarSource =
+    (isDs ? dsAccount?.avatar || localDsAvatarByName(displayName) : '') ||
+    (effectiveMatches ? effective?.avatarUrl : '') ||
+    dsAccount?.avatarUrl ||
+    (isDs ? info?.avatarUrl : identity?.relay?.avatarUrl || info?.avatarUrl)
+  const avatar = avatarUrl(avatarSource)
+  return (
+    <div className={styles.account} data-tour="balance">
+      <span className={styles.accountStatic}>
         <span className={styles.avatar}>
-          {displayAvatar ? (
-            <img src={displayAvatar} alt="" className={styles.avatarImage} />
-          ) : (
-            <span className={styles.avatarFallback}>
-              {(displayName || 'D').slice(0, 1).toUpperCase()}
-            </span>
-          )}
+          <RemoteAvatarImage
+            src={avatar}
+            name={displayName}
+            className={styles.avatarImage}
+            fallbackClassName={styles.avatarFallback}
+          />
         </span>
         <span className={styles.accountText}>
           <span className={styles.accountName}>{displayName}</span>
           <span className={styles.accountMeta}>
-            {localIdentity ? t('profileLocal') : (relayIdentity?.name ?? '')}
+            {isDs ? t('accountSourceDs') : t('accountSourceRelay')}
           </span>
         </span>
-      </div>
-    )
-  }
+      </span>
+      <IconButton
+        size="m"
+        icon={<IconEllipsisOutline16 />}
+        tooltip={localDs ? t('dsUsageTitle') : t('balanceMore')}
+        tooltipPlacement="top"
+        onClick={() => useClientUi.getState().openBalance(source)}
+      />
+    </div>
+  )
+}
 
-  if (!hasNativeAccount()) {
-    return null
-  }
+/**
+ * 侧边栏底部账号卡片。
+ * 本地源显示“用户信息”里选择的身份（DSH 账号 / 自定义），与聊天账号、模型无关。
+ */
+export const AccountFooter = () => {
+  const t = useTranslate()
+  const tourActive = useGuide((state) => state.tour)
+  const activeSource = useSources((state) => state.activeSource)
+  const activeSourceInfo = useSources(
+    (state) => state.sources.find((item) => item.id === state.activeSource) ?? null
+  )
+  const clientIdentity = useSources((state) => state.identity)
+  useLocalProfile((state) => state.nickname)
+  useLocalProfile((state) => state.avatar)
+  useLocalProfile((state) => state.identitySource)
+  useLocalProfile((state) => state.identityDshId)
+  const [, setLocalTick] = useState(0)
+  useEffect(() => {
+    const onChange = () => setLocalTick((value) => value + 1)
+    window.addEventListener(LOCAL_ACCOUNTS_EVENT, onChange)
+    return () => window.removeEventListener(LOCAL_ACCOUNTS_EVENT, onChange)
+  }, [])
 
-  const hasKey = Boolean(apiKey)
-  const accountAmount = totalBalance([...balance, ...bonus])
-  const apiText = apiBalance.loading
-    ? '…'
-    : apiBalance.error
-      ? t('balanceFetchFailed')
-      : apiBalance.total
-
-  const refreshBoth = () => {
-    refreshAccount()
-    void apiBalance.refresh()
-  }
-
-  // 已登录：账号余额；配置了 API Key 时再加一行 API 余额
-  if (signedIn) {
+  if (tourActive) {
     return (
-      <div className={styles.account}>
-        <button
-          type="button"
-          className={styles.accountMain}
-          onClick={refreshBoth}
-          title={t('accountTapToRefresh')}
-        >
-          <span className={styles.avatar}>
-            {displayAvatar ? (
-              <img src={displayAvatar} alt="" className={styles.avatarImage} />
-            ) : (
-              <span className={styles.avatarFallback}>
-                {(displayName || 'D').slice(0, 1).toUpperCase()}
-              </span>
-            )}
-          </span>
-          <span className={styles.accountText}>
-            <span className={styles.accountName}>{displayName}</span>
-            {hasKey ? (
-              <span className={styles.accountBalances}>
-                <span className={styles.accountMeta}>
-                  {t('accountLineAccount', {
-                    amount: refreshing
-                      ? t('accountRefreshing')
-                      : accountAmount || t('accountBalanceUnknown'),
-                  })}
-                </span>
-                <span className={styles.accountMeta}>
-                  {t('accountLineApi', { amount: apiText || t('accountBalanceUnknown') })}
-                </span>
-              </span>
-            ) : (
-              <span className={styles.accountMeta}>
-                {refreshing
-                  ? t('accountRefreshing')
-                  : accountAmount
-                    ? `${t('accountBalance')} ${accountAmount}`
-                    : t('accountBalanceUnknown')}
-              </span>
-            )}
-          </span>
-        </button>
-        <button
-          type="button"
-          className={styles.accountAction}
-          onClick={signOutAccount}
-          title={t('accountSignOut')}
-        >
-          {t('accountSignOut')}
-        </button>
-      </div>
-    )
-  }
-
-  // 未登录但填了 API Key：显示 API 余额，整行点击去登录
-  if (hasKey) {
-    return (
-      <button
-        type="button"
-        className={`${styles.account} ${styles.accountClickable}`}
-        onClick={signInAccount}
-        title={t('accountTapToSignIn')}
-      >
+      <div className={styles.account} data-tour="balance">
         <span className={styles.avatar}>
-          <span className={styles.avatarFallback}>D</span>
+          <RemoteAvatarImage
+            src=""
+            name={t('tourDemoUser')}
+            className={styles.avatarImage}
+            fallbackClassName={styles.avatarFallback}
+          />
         </span>
         <span className={styles.accountText}>
-          <span className={styles.accountName}>
-            {apiBalance.loading
-              ? t('accountRefreshing')
-              : apiText
-                ? t('accountBalanceValue', { amount: apiText })
-                : t('accountBalanceUnknown')}
-          </span>
-          <span className={styles.accountMeta}>{t('accountTapToSignIn')}</span>
+          <span className={styles.accountName}>{t('tourDemoUser')}</span>
+          <span className={styles.accountMeta}>DSH</span>
         </span>
-      </button>
+      </div>
     )
   }
 
-  const authorizing = status === 'authorizing'
+  if (activeSource !== 'local') {
+    return <SourceAccountFooter source={activeSource} info={activeSourceInfo} identity={clientIdentity} />
+  }
+
+  const identity = resolveLocalIdentity()
   return (
-    <div className={styles.account}>
+    <div className={styles.account} data-tour="balance">
       <span className={styles.avatar}>
-        <span className={styles.avatarFallback}>D</span>
+        <RemoteAvatarImage
+          src={avatarUrl(identity.avatar)}
+          name={identity.name}
+          className={styles.avatarImage}
+          fallbackClassName={styles.avatarFallback}
+        />
       </span>
       <span className={styles.accountText}>
-        <span className={styles.accountName}>{t('accountSignedOutTitle')}</span>
+        <span className={styles.accountName}>{identity.name}</span>
         <span className={styles.accountMeta}>
-          {status === 'error' && message ? message : t('accountSignInHint')}
+          {identity.source === 'dsh' ? 'DSH' : t('profileLocal')}
         </span>
       </span>
-      <button
-        type="button"
-        className={styles.accountAction}
-        onClick={signInAccount}
-        disabled={authorizing}
-      >
-        {authorizing ? t('accountAuthorizing') : t('accountSignInShort')}
-      </button>
     </div>
   )
 }

@@ -11,6 +11,26 @@
   background: var(--dsw-alias-bg-base);
 }
 
+.stepPane {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  animation: onboardingStepIn 0.22s var(--ds-ease-in-out) both;
+}
+
+@keyframes onboardingStepIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .card {
   display: flex;
   flex-direction: column;
@@ -18,6 +38,14 @@
   box-sizing: border-box;
   width: 100%;
   max-width: 360px;
+  max-height: calc(100% - 96px);
+  overflow-y: auto;
+  padding-bottom: 4px;
+}
+
+/* 账号 / 中继配置字段多，给更宽的卡片，避免输入框显得拥挤 */
+.cardWide {
+  max-width: 520px;
 }
 
 .logo {
@@ -26,6 +54,19 @@
   height: 88px;
   object-fit: contain;
   margin-bottom: 4px;
+}
+
+.wordmark {
+  align-self: center;
+  margin: 6px 0 2px;
+  font-size: 30px;
+  line-height: 38px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  background: linear-gradient(120deg, #4d6bfe, #7a9bff 60%, #4d6bfe);
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
 }
 
 .title {
@@ -91,21 +132,216 @@
 }
 
 .apiKeyInput {
-  flex: 1;
+  box-sizing: border-box;
+  width: 100%;
   min-width: 0;
-  height: 36px;
-  padding: 0 12px;
+  height: 44px;
+  padding: 0 16px;
   border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 10px;
+  border-radius: 13px;
   background: transparent;
   color: var(--dsw-alias-label-primary);
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
   outline: none;
 }
 
 .apiKeyInput:focus {
   border-color: var(--dsw-alias-brand-primary);
+}
+
+.sectionCard {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 14px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.blockHead {
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.accountList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 194px;
+  overflow-y: auto;
+}
+
+.accountActions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.apiGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  gap: 10px;
+}
+
+.apiKeyWide {
+  grid-column: 1 / -1;
+}
+
+.fullButton {
+  width: 100%;
+}
+
+.relayList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.relayRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-3);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.relayRowActive {
+  border-color: var(--dsw-alias-brand-primary);
+}
+
+.relayText {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.relayName {
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.relayUrl {
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.relayCurrent {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-brand-text);
+}
+
+.relayFields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.relayDownload {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-brand-text);
+  text-decoration: none;
+  word-break: break-all;
+}
+
+.modalText {
+  margin: 0;
+  font-size: 13px;
+  line-height: 21px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.accountLine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.accountAvatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: linear-gradient(140deg, #4d6bfe, #7a9bff);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.accountAvatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.accountText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.accountName {
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.accountMeta {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.apiForm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.apiFormTitle {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.inlineActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .features {
@@ -251,22 +487,6 @@
   margin-top: 8px;
   padding-top: 12px;
   border-top: 1px solid var(--dsw-alias-border-l1);
-}
-
-/* 引导按钮贴屏幕边角：跳过右上、上一步左下、主按钮右下 */
-.skipCorner {
-  position: fixed;
-  z-index: 1002;
-  top: 16px;
-  right: 20px;
-  padding: 8px 4px;
-  border: none;
-  background: none;
-  font: inherit;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--dsw-alias-label-tertiary);
-  cursor: pointer;
 }
 
 .bottomBar {

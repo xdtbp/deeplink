@@ -41,7 +41,7 @@
   flex-direction: column;
   gap: 18px;
   width: calc(var(--message-list-max-width) - 2 * var(--message-list-padding-horizontal));
-  max-width: calc(100% - 38px);
+  max-width: calc(100% - 2 * var(--chat-page-margin));
   margin: 0 auto;
   padding-bottom: 24px;
 
@@ -57,7 +57,6 @@
 @media not all and (min-width: 768px) {
   .column {
     gap: 22px;
-    max-width: calc(100% - 27px);
     padding-bottom: 16px;
   }
 }

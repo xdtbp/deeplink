@@ -4,10 +4,9 @@ import {
   IconDataOutline16,
   IconDownloadOutline16,
   IconSettingsOutline16,
-  IconTrashOutline16,
   IconUploadOutline14,
 } from '../base/icons.js'
-import { BackupError, clearHistory, exportHistory } from '../../services/chat/backup.js'
+import { BackupError, exportHistory } from '../../services/chat/backup.js'
 import { exportLogFile } from '../../services/log.js'
 import {
   checkUpdate,
@@ -17,6 +16,7 @@ import {
   getAppVersion,
   type UpdateLink,
 } from '../../services/update.js'
+import { canDownloadApk, formatBytes, useApkDownload } from '../update/useApkDownload.js'
 import {
   setWebviewDebug,
   webviewDebugEnabled,
@@ -25,18 +25,20 @@ import {
 import { HistoryProgress } from '../history/HistoryProgress.js'
 import { useHistoryImport } from '../history/useHistoryImport.js'
 import { useChatStore } from '../../services/chat/store.js'
-import { useAccount } from '../../services/account.js'
+import { isNativeDsSource, parseDsSource } from '../../services/client/dsWeb.js'
+import { copyOutcomeToast, emptyCopyOutcome } from '../../services/client/deviceCopy.js'
 import { regionCodes, getRegionName, provinces } from '../../services/location.js'
 import {
   isChineseBrowser,
-  setAuthRoute,
   setChatRelay,
   setModel,
   setFontScale,
+  setChatPageMargin,
   setLocale,
   setLocation,
   setMaxTokens,
   setReasoningEffort,
+  setSourceModel,
   setThemePreference,
   setThinkingDisplay,
   setTtsVoice,
@@ -47,18 +49,32 @@ import {
 import type { ThinkingEffort } from '../../services/api/types.js'
 import { useTranslate, type TranslationKey, type TranslationMessage } from '../../i18n/index.js'
 import { Button } from '../base/Button.js'
+import { Hint } from '../base/Hint.js'
 import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
-import { ApiKeyField, useApiKeyEditor } from './ApiKeyField.js'
-import { BalanceCard } from './BalanceCard.js'
-import { useLocalProfile, readAvatar } from '../../services/localProfile.js'
+import { BalanceCard, RelayBalanceCard } from './BalanceCard.js'
+import { resolveLocalIdentity, useLocalProfile, readAvatar } from '../../services/localProfile.js'
+import { RemoteAvatarImage } from '../client/RemoteAvatar.js'
 import { RelayEditPage, RelayListPage, RoutesPage, SubPage } from './RelayPages.js'
 import { usePullAll } from './pullAllState.js'
+import { useGuide } from '../../services/guide.js'
+import {
+  getActiveLocalAccount,
+  LOCAL_ACCOUNTS_EVENT,
+  localChatAccounts,
+  localDshAccounts,
+  localDsAvatarByName,
+  modelLabel,
+  setActiveLocalAccount,
+  setLocalAccountDefaultModel,
+} from '../../services/localAccounts.js'
 import { StoragePage } from './StoragePage.js'
+import { InterfaceManagement } from './InterfaceManagement.js'
 import { ChatImageCompressPage, ImageCompressPage } from './CompressPages.js'
 import { useImageCompress } from '../../services/imageCompress.js'
 import { useRelay, SYNC_DISABLED } from '../../services/relay.js'
+import { useSources } from '../../services/client/sources.js'
 import {
   IconSettingBolt,
   IconSettingCompress,
@@ -118,11 +134,12 @@ const SettingsContent = () => {
   const pages = useSettingsDialog((state) => state.pages)
   const closingPage = useSettingsDialog((state) => state.closingPage)
   // 切换分组不丢失正在输入的 API Key 与导入状态
-  const apiKeyEditor = useApiKeyEditor()
   const historyImport = useHistoryImport()
-  const historyDelete = useHistoryDelete()
   const replacingHistory = useChatStore((state) => state.importingHistory)
-  const historyBusy = historyImport.busy || historyDelete.busy || replacingHistory
+  const historyBusy = historyImport.busy || replacingHistory
+  // 数据管理里有几项只对本地源有意义（API Key / 余额 / 充值）
+  const activeSource = useSources((state) => state.activeSource)
+  const localSource = activeSource === 'local' || isNativeDsSource(activeSource)
 
   // 左右滑动切换「通用设置 / 数据管理」：只在内容区横向滑动时生效，
   // 输入框和横向可滚区域内的手势仍交给它们自己处理。
@@ -176,11 +193,7 @@ const SettingsContent = () => {
         closable
         className={styles.dialog}
         mainClassName={styles.dialogMain}
-        onClose={() => {
-          if (!historyDelete.busy) {
-            closeSettings()
-          }
-        }}
+        onClose={closeSettings}
       >
         <div role="tablist" className={styles.navigation}>
           {sections.map((item) => (
@@ -205,6 +218,7 @@ const SettingsContent = () => {
           key={section}
           role="tabpanel"
           className={styles.content}
+          data-tour={section === 'general' ? 'settings-home' : 'data-home'}
           onTouchStart={onPanelTouchStart}
           onTouchEnd={onPanelTouchEnd}
           onTouchCancel={() => {
@@ -217,32 +231,44 @@ const SettingsContent = () => {
               <ModelConfigSetting onOpen={() => pushSettingsPage({ key: 'model-config' })} />
               <InterfaceSetting onOpen={() => pushSettingsPage({ key: 'interface' })} />
               <ProfileSetting onOpen={() => pushSettingsPage({ key: 'profile' })} />
+              <GuideSetting onOpen={() => pushSettingsPage({ key: 'guide' })} />
               <RoutesSetting onOpen={() => pushSettingsPage({ key: 'routes' })} />
               <AboutSetting />
             </>
           ) : (
             <>
-              <ApiKeyField editor={apiKeyEditor} />
-              <BalanceCard />
-              <SettingCell
-                icon={<IconSettingWallet />}
-                label={t('settingsTopUp')}
-                status={null}
-                action={
-                  <a
-                    className={styles.topUpLink}
-                    href={TOP_UP_URL}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    {t('topUp')}
-                  </a>
-                }
-              />
-              <ImportHistory historyImport={historyImport} disabled={historyBusy} />
-              <HistoryProgress kind="import" />
-              <ExportHistory disabled={historyBusy} />
-              <HistoryProgress kind="export" />
+              {/* 账号余额 / API Key / 充值只属于本地源；非本地源显示中继上游余额 */}
+              {localSource ? (
+                <>
+                  <BalanceCard />
+                  <SettingCell
+                    icon={<IconSettingWallet />}
+                    label={t('settingsTopUp')}
+                    status={null}
+                    action={
+                      <a
+                        className={styles.topUpLink}
+                        href={TOP_UP_URL}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        {t('topUp')}
+                      </a>
+                    }
+                  />
+                </>
+              ) : (
+                <RelayBalanceCard />
+              )}
+                  <SettingCell
+                    icon={<IconSettingPlug />}
+                    label={t('interfaceManagement')}
+                    dataTour="interfaces-entry"
+                    status={null}
+                    description={t('interfaceManagementDesc')}
+                    action={<SubPageLink />}
+                    onClick={() => pushSettingsPage({ key: 'interfaces' })}
+                  />
               <SettingCell
                 icon={<IconSettingSync />}
                 label={t('settingsSyncAttach')}
@@ -258,22 +284,10 @@ const SettingsContent = () => {
                 action={<SubPageLink />}
                 onClick={() => pushSettingsPage({ key: 'storage' })}
               />
-              <SettingCell
-                icon={<IconTrashOutline16 />}
-                label={t('deleteAllSessions')}
-                status={null}
-                action={
-                  <Button
-                    variant="dangerOutlined"
-                    size="m"
-                    className={styles.cellButton}
-                    disabled={historyBusy}
-                    onClick={historyDelete.open}
-                  >
-                    {t('delete')}
-                  </Button>
-                }
-              />
+              <ImportHistory historyImport={historyImport} disabled={historyBusy} />
+              <HistoryProgress kind="import" />
+              <ExportHistory disabled={historyBusy} />
+              <HistoryProgress kind="export" />
             </>
           )}
         </div>
@@ -308,10 +322,8 @@ const SettingsContent = () => {
                 >
                   <GroupTitle label={t('settingsGroupRelay')} first />
                   <RelaySetting onOpen={() => pushSettingsPage({ key: 'relay' })} />
-                  <SyncServerSetting />
-                  <ServerModeSetting />
+                  <RelayServerSetting />
                   <PullAllSetting />
-                  <AlwaysSyncSetting />
                   <GroupTitle label={t('settingsGroupImage')} />
                   <CompressSetting onOpen={() => pushSettingsPage({ key: 'image-compress' })} />
                   <ChatCompressSetting onOpen={() => pushSettingsPage({ key: 'chat-compress' })} />
@@ -328,6 +340,7 @@ const SettingsContent = () => {
                   zIndex={zIndex}
                 >
                   <FontSizeSetting />
+                  <PageMarginSetting />
                   <ThemeSetting />
                   <LocaleSetting />
                   <ThinkingDisplaySetting />
@@ -376,9 +389,32 @@ const SettingsContent = () => {
                 </SubPage>
               )
             }
+            if (page.key === 'guide') {
+              return (
+                <SubPage
+                  key="guide"
+                  title={t('settingsGuide')}
+                  onBack={popSettingsPage}
+                  closing={closing}
+                  zIndex={zIndex}
+                >
+                  <GuideActions />
+                </SubPage>
+              )
+            }
             if (page.key === 'storage') {
               return (
                 <StoragePage key="storage" onBack={popSettingsPage} closing={closing} zIndex={zIndex} />
+              )
+            }
+            if (page.key === 'interfaces') {
+              return (
+                <InterfaceManagement
+                  key="interfaces"
+                  onBack={popSettingsPage}
+                  closing={closing}
+                  zIndex={zIndex}
+                />
               )
             }
             if (page.key === 'relay') {
@@ -405,82 +441,8 @@ const SettingsContent = () => {
         </div>
       </Modal>
       {historyImport.file ? <ImportConfirm historyImport={historyImport} /> : null}
-      {historyDelete.opened ? <DeleteAllConfirm historyDelete={historyDelete} /> : null}
     </>
   )
-}
-
-/** 删除确认保留在设置之上；失败可重试，成功只关闭确认弹窗。 */
-const DeleteAllConfirm = ({
-  historyDelete,
-}: {
-  historyDelete: ReturnType<typeof useHistoryDelete>
-}) => {
-  const t = useTranslate()
-  return (
-    <Modal
-      title={t('deleteAllSessionsModalTitle')}
-      className={styles.deleteConfirm}
-      onClose={historyDelete.cancel}
-      footer={
-        <div className={styles.deleteActions} aria-busy={historyDelete.busy}>
-          <Button
-            variant="outlined"
-            autoFocus
-            disabled={historyDelete.busy}
-            onClick={historyDelete.cancel}
-          >
-            {t('cancel')}
-          </Button>
-          <Button
-            variant="danger"
-            disabled={historyDelete.busy}
-            onClick={() => void historyDelete.confirm()}
-          >
-            {t(historyDelete.busy ? 'historyDeleting' : 'deleteAllSessions')}
-          </Button>
-        </div>
-      }
-    >
-      {t('deleteAllSessionsModalDescription')}
-    </Modal>
-  )
-}
-
-const useHistoryDelete = () => {
-  const [opened, setOpened] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const deleting = useRef(false)
-
-  const confirm = async () => {
-    if (deleting.current) {
-      return
-    }
-    deleting.current = true
-    setBusy(true)
-    try {
-      await clearHistory()
-      setOpened(false)
-      showToast({ key: 'historyDeleted' })
-    } catch {
-      showToast({ key: 'historyDeleteFailed', type: 'error' })
-    } finally {
-      deleting.current = false
-      setBusy(false)
-    }
-  }
-
-  return {
-    opened,
-    busy,
-    open: () => setOpened(true),
-    cancel: () => {
-      if (!deleting.current) {
-        setOpened(false)
-      }
-    },
-    confirm,
-  }
 }
 
 const LocationSetting = () => {
@@ -665,6 +627,53 @@ const ThemeSetting = () => {
 }
 
 /** 字号缩放：整体界面 zoom，1 为标准 */
+const PageMarginSetting = () => {
+  const t = useTranslate()
+  const margin = useSettings((state) => state.chatPageMargin)
+  const [draft, setDraft] = useState(margin === null ? '' : String(margin))
+  useEffect(() => {
+    setDraft(margin === null ? '' : String(margin))
+  }, [margin])
+  return (
+    <SettingCell
+      icon={<IconSettingFont />}
+      label={
+        <>
+          {t('settingsPageMargin')}
+          <Hint text={t('settingsPageMarginHint')} placement="top" />
+        </>
+      }
+      status={null}
+      action={
+        <div className={styles.marginInputWrap}>
+          <input
+            className={styles.marginInput}
+            type="number"
+            inputMode="numeric"
+            min={0}
+            max={120}
+            step={1}
+            aria-label={t('settingsPageMargin')}
+            value={draft}
+            placeholder={t('settingsPageMarginDefault')}
+            onChange={(event) => {
+              const value = event.target.value
+              setDraft(value)
+              if (value.trim() === '') {
+                setChatPageMargin(null)
+              } else if (/^\d{1,3}$/.test(value)) {
+                setChatPageMargin(Number(value))
+              }
+            }}
+            onBlur={() => setDraft(margin === null ? '' : String(margin))}
+          />
+          <span className={styles.marginUnit}>px</span>
+        </div>
+      }
+    />
+  )
+}
+
 const FontSizeSetting = () => {
   const t = useTranslate()
   const fontScale = useSettings((state) => state.fontScale)
@@ -672,6 +681,7 @@ const FontSizeSetting = () => {
     <SettingCell
       icon={<IconSettingFont />}
       label={t('settingsFontSize')}
+      dataTour="interface-settings"
       status={null}
       action={
         <Select
@@ -697,7 +707,12 @@ const ReasoningSetting = () => {
   return (
     <SettingCell
       icon={<IconSettingBolt />}
-      label={t('settingsReasoningEffort')}
+      label={
+        <>
+          {t('settingsReasoningEffort')}
+          <Hint text={t('settingsReasoningModelHint')} placement="top" />
+        </>
+      }
       status={null}
       action={
         <Select
@@ -717,91 +732,161 @@ const ReasoningSetting = () => {
 
 /** 最大输出长度：max_tokens，默认交给服务端 */
 /**
- * 模型与通道：API Key / Harness 账号 × Flash / Pro，或第三方 OpenAI 兼容服务。
- * 账号通道用登录令牌代替 API Key，登录即可对话。
+ * 模型选择：
+ * - 本地源：账号 / API Key × Flash / Pro（多源改造后中继频道从本地模型里下线）
+ * - 非本地源：模型来自服务器的 `/client/models?source=…`，DS 源只有 `ds-chat`；
+ *   选中的模型写进 `settings.sourceModels[sourceId]`
  */
 const ModelSetting = () => {
   const t = useTranslate()
-  const authRoute = useSettings((state) => state.authRoute)
-  const model = useSettings((state) => state.model)
-  const apiKey = useSettings((state) => state.apiKey)
+  const tourActive = useGuide((state) => state.tour)
   const chatRelayId = useSettings((state) => state.chatRelayId)
-  const signedIn = useAccount((state) => state.status === 'signed-in')
-  const hasKey = Boolean(apiKey)
-  const relays = useRelay((state) => state.servers)
+  const sourceModels = useSettings((state) => state.sourceModels)
+  const activeSource = useSources((state) => state.activeSource)
+  const sources = useSources((state) => state.sources)
+  const serverModels = useSources((state) => state.models[activeSource])
+  const loadModels = useSources((state) => state.loadModels)
+  const isLocal = activeSource === 'local'
+  const [localAccountTick, setLocalAccountTick] = useState(0)
 
-  // 只展示当前可用凭证对应的模型：有账号时账号模型排在前面，没配置 Key 就不出现 API Key 模型
-  const options = [
-    ...(signedIn
-      ? [
-          {
-            value: 'account:deepseek-flash',
-            label: `${t('modelSourceAccount')} · DeepSeek-V4.1-Flash`,
-          },
-          { value: 'account:deepseek-v4-pro', label: `${t('modelSourceAccount')} · DeepSeek-V4-Pro` },
-        ]
-      : []),
-    ...(hasKey
-      ? [
-          {
-            value: 'apikey:deepseek-flash',
-            label: `${t('modelSourceApikey')} · DeepSeek-V4.1-Flash`,
-          },
-          { value: 'apikey:deepseek-v4-pro', label: `${t('modelSourceApikey')} · DeepSeek-V4-Pro` },
-        ]
-      : []),
-    // 中继也能对话：共用中继侧配置的 Key，多设备不用各填一份
-    ...relays.flatMap((server) => [
-      {
-        value: `relay:${server.id}:deepseek-flash`,
-        label: `${server.name || server.url} · DeepSeek-V4.1-Flash`,
-      },
-      {
-        value: `relay:${server.id}:deepseek-v4-pro`,
-        label: `${server.name || server.url} · DeepSeek-V4-Pro`,
-      },
-    ]),
-  ]
+  // 非本地源：进设置页时补一次模型列表（store 内有缓存，重复进入不会反复打请求）
+  useEffect(() => {
+    if (!isLocal) {
+      void loadModels(activeSource)
+    }
+  }, [isLocal, activeSource, loadModels])
 
-  if (options.length === 0) {
+  // 本地源只保留账号 / API Key 通道，清掉旧版遗留的「中继频道」，
+  // 否则会出现「界面显示的模型」与「实际发送通道」不一致
+  useEffect(() => {
+    if (isLocal && chatRelayId) {
+      setChatRelay(null)
+    }
+  }, [isLocal, chatRelayId])
+
+  if (tourActive) {
+    return (
+      <div className={clsx(styles.cell, styles.modelCell)} data-tour="model">
+        <div className={styles.modelHead}>
+          <span className={styles.cellIcon}>
+            <IconSettingModel />
+          </span>
+          <span className={styles.label}>{t('settingsModel')}</span>
+        </div>
+        <Select
+          ariaLabel={t('settingsModel')}
+          value="tour-demo"
+          options={[{ value: 'tour-demo', label: t('tourDemoModel') }]}
+          onChange={() => undefined}
+        />
+        <div className={styles.description}>{t('tourDemoModelDesc')}</div>
+      </div>
+    )
+  }
+
+  if (!isLocal) {
+    const options = serverModels?.dsChat
+      ? [{ value: serverModels.dsChat.id, label: serverModels.dsChat.name }]
+      : (serverModels?.items ?? []).map((item) => ({ value: item.id, label: item.name }))
+    if (options.length === 0) {
+      const status: Status = serverModels?.loading
+        ? { key: 'settingsModelLoading' }
+        : serverModels?.error
+          ? { key: 'settingsModelLoadFailed', params: { message: serverModels.error }, error: true }
+          : { key: 'settingsModelEmpty' }
+      return (
+        <SettingCell
+          icon={<IconSettingModel />}
+          label={t('settingsModelServer')}
+          dataTour="model"
+          status={status}
+          action={<span />}
+        />
+      )
+    }
+    const current = sourceModels[activeSource]
+    const value =
+      current && options.some((option) => option.value === current)
+        ? current
+        : (options[0]?.value ?? '')
+    const sourceLabel = sources.find((item) => item.id === activeSource)?.label ?? activeSource
+    return (
+      <div className={clsx(styles.cell, styles.modelCell)} data-tour="model">
+        <div className={styles.modelHead}>
+          <span className={styles.cellIcon}>
+            <IconSettingModel />
+          </span>
+          <span className={styles.label}>{t('settingsModelServer')}</span>
+        </div>
+        <Select
+          ariaLabel={t('settingsModelServer')}
+          value={value}
+          options={options}
+          onChange={(next) => setSourceModel(activeSource, next)}
+        />
+        <div className={styles.description}>{sourceLabel}</div>
+      </div>
+    )
+  }
+
+  // 本地源：账号与模型合并成一个下拉（皓·Flash / 131·Flash），不再单独选账号
+  void localAccountTick
+  const localAccounts = localChatAccounts()
+  const activeLocal = getActiveLocalAccount()
+  if (!activeLocal) {
     return (
       <SettingCell
         icon={<IconSettingModel />}
         label={t('settingsModel')}
-        status={{ key: 'modelNoCredential', error: true }}
+        dataTour="model"
+        status={{ key: 'modelNoLocalAccount', error: true }}
         action={<span />}
       />
     )
   }
-
-  const preferred = chatRelayId ? `relay:${chatRelayId}:${model}` : `${authRoute}:${model}`
-  const value = options.some((option) => option.value === preferred)
-    ? preferred
-    : options[0].value
-
-  const onChange = (next: string) => {
-    if (next.startsWith('relay:')) {
-      const [, relayId, modelId] = next.split(':')
-      setChatRelay(relayId ?? null)
-      setModel(modelId === 'deepseek-v4-pro' ? 'deepseek-v4-pro' : 'deepseek-flash')
+  const modelOptions = localAccounts.flatMap((account) =>
+    account.models.map((id) => ({
+      value: `${account.id}::${id}`,
+      label: `${account.name}·${modelLabel(id)}`,
+    }))
+  )
+  const currentValue = `${activeLocal.id}::${activeLocal.defaultModel}`
+  const choose = (value: string) => {
+    const split = value.indexOf('::')
+    if (split <= 0) {
       return
     }
+    const accountId = value.slice(0, split)
+    const model = value.slice(split + 2)
+    const account = localAccounts.find((item) => item.id === accountId)
+    if (!account) {
+      return
+    }
+    setActiveLocalAccount(accountId)
     setChatRelay(null)
-    const [route, id] = next.split(':')
-    setAuthRoute(route === 'account' ? 'account' : 'apikey')
-    setModel(id === 'deepseek-v4-pro' ? 'deepseek-v4-pro' : 'deepseek-flash')
+    const result = setLocalAccountDefaultModel(accountId, model)
+    if (result.ok) {
+      setModel(model)
+    } else {
+      setModel(account.defaultModel)
+    }
+    setLocalAccountTick((value) => value + 1)
   }
-
   return (
-    // 模型名 + 来源可能很长，拆成两行：标题在上，选择器独占一行
-    <div className={clsx(styles.cell, styles.modelCell)}>
+    <div className={clsx(styles.cell, styles.modelCell)} data-tour="model">
       <div className={styles.modelHead}>
         <span className={styles.cellIcon}>
           <IconSettingModel />
         </span>
         <span className={styles.label}>{t('settingsModel')}</span>
       </div>
-      <Select ariaLabel={t('settingsModel')} value={value} options={options} onChange={onChange} />
+      <Select
+        ariaLabel={t('settingsModel')}
+        value={currentValue}
+        options={modelOptions}
+        onChange={choose}
+      />
+      <div className={styles.description}>{t('settingsLocalAccountDesc')}</div>
     </div>
   )
 }
@@ -875,6 +960,7 @@ const AboutSetting = () => {
       <SettingCell
         icon={<IconSettingInfo />}
         label={t('settingsAbout')}
+        dataTour="about"
         status={null}
         action={
           <Button variant="outlined" size="m" className={styles.cellButton} onClick={openAbout}>
@@ -896,6 +982,9 @@ const AboutDialog = ({ onClose }: { onClose: () => void }) => {
     { source: 'gitee', url: GITEE_HOME },
     { source: 'github', url: GITHUB_HOME },
   ])
+  // 发行版里的 APK 直链：外壳支持时才走应用内下载，否则只给浏览器下载页
+  const [apkTarget, setApkTarget] = useState<{ url: string; name: string; size: number } | null>(null)
+  const apk = useApkDownload()
   // 打开时及时刷新作者头像：通过可用的 api.github.com 解析真实头像地址，避免 github.com 直链加载失败
   const [avatarUrl, setAvatarUrl] = useState(DEV_AVATAR)
 
@@ -945,6 +1034,9 @@ const AboutDialog = ({ onClose }: { onClose: () => void }) => {
       const result = await checkUpdate()
       setLatestVersion(result.version)
       setDownloads(result.links)
+      setApkTarget(
+        result.apkUrl ? { url: result.apkUrl, name: result.apkName, size: result.apkSize } : null
+      )
       setUpdate(result.upToDate ? 'latest' : 'available')
     } catch {
       setUpdate('error')
@@ -1000,6 +1092,45 @@ const AboutDialog = ({ onClose }: { onClose: () => void }) => {
         {update === 'available' ? (
           <div className={styles.aboutUpdate}>
             <div>{t('aboutAvailable', { version: latestVersion })}</div>
+            {apkTarget && canDownloadApk() ? (
+              apk.phase === 'idle' ? (
+                <Button
+                  variant="outlined"
+                  size="m"
+                  className={styles.aboutCheckButton}
+                  onClick={() => apk.start(apkTarget.url, apkTarget.name)}
+                >
+                  {t('updateNow')}
+                </Button>
+              ) : (
+                <>
+                  <div className={styles.aboutLogHint}>
+                    {apk.phase === 'downloading'
+                      ? t('updateDownloadingSize', {
+                          percent: apk.percent,
+                          size: formatBytes(apk.total || apkTarget.size),
+                        })
+                      : apk.phase === 'permission'
+                        ? t('updateNeedPermission')
+                        : apk.phase === 'error'
+                          ? t('updateFailed')
+                          : apk.phase === 'install'
+                            ? t('updateInstalling')
+                            : t('updateReady')}
+                  </div>
+                  {apk.phase === 'permission' ? (
+                    <Button
+                      variant="outlined"
+                      size="m"
+                      className={styles.aboutCheckButton}
+                      onClick={apk.openSettings}
+                    >
+                      {t('updateGrantPermission')}
+                    </Button>
+                  ) : null}
+                </>
+              )
+            ) : null}
             <div className={styles.aboutDownloads}>
               {downloads.map((link) => (
                 <a
@@ -1038,10 +1169,26 @@ const errorStatus = (key: TranslationKey, error: unknown): Status => ({
 /** 通用设置 → 模型配置（推理强度、最大输出长度） */
 const ModelConfigSetting = ({ onOpen }: { onOpen: () => void }) => {
   const t = useTranslate()
+  const activeInfo = useSources(
+    (state) => state.sources.find((item) => item.id === state.activeSource) ?? null
+  )
+  if (activeInfo?.kind === 'ds') {
+    return (
+      <SettingCell
+        icon={<IconSettingSliders />}
+        label={t('settingsModelConfig')}
+        dataTour="model-config"
+        status={{ key: 'settingsModelConfigUnavailable' }}
+        action={null}
+        disabled
+      />
+    )
+  }
   return (
     <SettingCell
       icon={<IconSettingSliders />}
       label={t('settingsModelConfig')}
+      dataTour="model-config"
       status={null}
       description={t('settingsModelConfigDesc')}
       action={<SubPageLink />}
@@ -1057,6 +1204,7 @@ const InterfaceSetting = ({ onOpen }: { onOpen: () => void }) => {
     <SettingCell
       icon={<IconSettingPalette />}
       label={t('settingsInterface')}
+      dataTour="interface-settings"
       status={null}
       description={t('settingsInterfaceDesc')}
       action={<SubPageLink />}
@@ -1065,23 +1213,82 @@ const InterfaceSetting = ({ onOpen }: { onOpen: () => void }) => {
   )
 }
 
-/** 通用设置 → 用户信息（来源、本地账号、位置） */
+/** 通用设置 → 用户信息（来源、本地账号、位置）；非本地源只读 */
 const ProfileSetting = ({ onOpen }: { onOpen: () => void }) => {
   const t = useTranslate()
-  const servers = useRelay((state) => state.servers)
-  const source = useRelay((state) => state.identitySource)
-  const relayId = useRelay((state) => state.identityRelayId)
-  const nickname = useLocalProfile((state) => state.nickname)
-  const label =
-    source === 'local'
-      ? `${t('profileLocal')}${nickname ? ` · ${nickname}` : ''}`
-      : source === 'relay'
-        ? servers.find((server) => server.id === relayId)?.name || t('relayTargetAccount')
-        : t('relayTargetAccount')
+  const tourActive = useGuide((state) => state.tour)
+  const activeSource = useSources((state) => state.activeSource)
+  const activeInfo = useSources(
+    (state) => state.sources.find((item) => item.id === state.activeSource) ?? null
+  )
+  const clientIdentity = useSources((state) => state.identity)
+  useLocalProfile((state) => state.identitySource)
+  useLocalProfile((state) => state.identityDshId)
+  useLocalProfile((state) => state.nickname)
+  useLocalProfile((state) => state.avatar)
+  const [, setLocalTick] = useState(0)
+  useEffect(() => {
+    const onChange = () => setLocalTick((value) => value + 1)
+    window.addEventListener(LOCAL_ACCOUNTS_EVENT, onChange)
+    return () => window.removeEventListener(LOCAL_ACCOUNTS_EVENT, onChange)
+  }, [])
+  if (tourActive) {
+    return (
+      <SettingCell
+        icon={<IconSettingPerson />}
+        label={t('relayIdentityTitle')}
+        dataTour="profile"
+        status={null}
+        description={t('tourDemoUser')}
+        action={<SubPageLink />}
+        onClick={onOpen}
+      />
+    )
+  }
+
+  if (activeSource !== 'local') {
+    // 账号 / 中继下的身份由服务端决定，设置里不能改，只能切回本地
+    const dsAccount =
+      activeInfo?.kind === 'ds'
+        ? clientIdentity?.dsAccounts?.find((item) => parseDsSource(activeInfo.id) === item.accountId)
+        : null
+    const avatarSource =
+      dsAccount?.avatar ||
+      localDsAvatarByName(activeInfo?.label || '') ||
+      dsAccount?.avatarUrl ||
+      activeInfo?.avatarUrl ||
+      ''
+    return (
+      <SettingCell
+        icon={
+          activeInfo ? (
+            <span className={styles.profileMiniAvatar}>
+              <RemoteAvatarImage
+                src={avatarSource}
+                name={activeInfo.label}
+                className={styles.profileMiniAvatarImage}
+                fallbackClassName={styles.profileMiniAvatarFallback}
+              />
+            </span>
+          ) : (
+            <IconSettingPerson />
+          )
+        }
+        label={activeInfo?.label || t('relayIdentityTitle')}
+        dataTour="profile"
+        status={{ key: 'settingsUserInfoLocked' }}
+        action={null}
+        disabled
+      />
+    )
+  }
+  const localIdentity = resolveLocalIdentity()
+  const label = localIdentity.name
   return (
     <SettingCell
       icon={<IconSettingPerson />}
       label={t('relayIdentityTitle')}
+      dataTour="profile"
       status={null}
       description={label}
       action={<SubPageLink />}
@@ -1090,14 +1297,74 @@ const ProfileSetting = ({ onOpen }: { onOpen: () => void }) => {
   )
 }
 
-/** 用户信息页：显示来源（账号 / 本地 / 某台中继） */
+/** 通用设置 → 引导：重新首次引导或启动界面高亮指引 */
+const GuideSetting = ({ onOpen }: { onOpen: () => void }) => {
+  const t = useTranslate()
+  return (
+    <SettingCell
+      icon={<IconSettingBolt />}
+      label={t('settingsGuide')}
+      dataTour="guide"
+      status={null}
+      description={t('settingsGuideDesc')}
+      action={<SubPageLink />}
+      onClick={onOpen}
+    />
+  )
+}
+
+const GuideActions = () => {
+  const t = useTranslate()
+  const startOnboarding = useGuide((state) => state.startOnboarding)
+  const startTour = useGuide((state) => state.startTour)
+  return (
+    <div className={styles.subPageList}>
+      <SettingCell
+        icon={<IconSettingBolt />}
+        label={t('settingsGuideFirst')}
+        status={null}
+        description={t('settingsGuideFirstDesc')}
+        action={<SubPageLink />}
+        onClick={() => {
+          closeSettings()
+          startOnboarding()
+        }}
+      />
+      <SettingCell
+        icon={<IconSettingPalette />}
+        label={t('settingsGuideTour')}
+        dataTour="guide-replay"
+        status={null}
+        description={t('settingsGuideTourDesc')}
+        action={<SubPageLink />}
+        onClick={() => {
+          closeSettings()
+          window.setTimeout(startTour, 60)
+        }}
+      />
+    </div>
+  )
+}
+
+/** 用户信息页：只允许 DSH 账号或自定义资料，不再列出中继服务器 */
 const ProfileSourceSetting = () => {
   const t = useTranslate()
-  const servers = useRelay((state) => state.servers)
-  const source = useRelay((state) => state.identitySource)
-  const relayId = useRelay((state) => state.identityRelayId)
-  const setIdentity = useRelay((state) => state.setIdentity)
-  const value = source === 'relay' ? `relay:${relayId}` : source
+  const source = useLocalProfile((state) => state.identitySource)
+  const dshId = useLocalProfile((state) => state.identityDshId)
+  const setIdentity = useLocalProfile((state) => state.setIdentity)
+  const accounts = localDshAccounts()
+  const selectedDsh =
+    source === 'dsh' && dshId && accounts.some((account) => account.id === dshId)
+      ? dshId
+      : accounts[0]?.id
+  const value = source === 'custom' || !selectedDsh ? 'custom' : `dsh:${selectedDsh}`
+  const options = [
+    ...accounts.map((account) => ({
+      value: `dsh:${account.id}`,
+      label: account.name,
+    })),
+    { value: 'custom', label: t('profileCustom') },
+  ]
 
   return (
     <SettingCell
@@ -1109,19 +1376,12 @@ const ProfileSourceSetting = () => {
         <Select
           ariaLabel={t('profileSource')}
           value={value}
-          options={[
-            { value: 'account', label: t('relayTargetAccount') },
-            { value: 'local', label: t('profileLocal') },
-            ...servers.map((server) => ({
-              value: `relay:${server.id}`,
-              label: server.name || server.url,
-            })),
-          ]}
+          options={options}
           onChange={(next) => {
-            if (next.startsWith('relay:')) {
-              setIdentity('relay', next.slice(6))
+            if (next.startsWith('dsh:')) {
+              setIdentity('dsh', next.slice(4))
             } else {
-              setIdentity(next === 'local' ? 'local' : 'account', null)
+              setIdentity('custom', null)
             }
           }}
         />
@@ -1198,6 +1458,7 @@ const RoutesSetting = ({ onOpen }: { onOpen: () => void }) => {
     <SettingCell
       icon={<IconSettingPlug />}
       label={t('relayRoutesTitle')}
+      dataTour="routes"
       status={null}
       description={t('relayRoutesDesc')}
       action={<SubPageLink />}
@@ -1209,15 +1470,18 @@ const RoutesSetting = ({ onOpen }: { onOpen: () => void }) => {
 /** 数据管理 → 中继服务器 */
 const RelaySetting = ({ onOpen }: { onOpen: () => void }) => {
   const t = useTranslate()
+  const tourActive = useGuide((state) => state.tour)
   const servers = useRelay((state) => state.servers)
-  const description =
-    servers.length === 0
+  const description = tourActive
+    ? t('tourDemoRelay')
+    : servers.length === 0
       ? t('relaySectionDesc')
       : servers.map((server) => server.name || server.url).join('、')
   return (
     <SettingCell
       icon={<IconSettingServer />}
       label={t('relaySectionTitle')}
+      dataTour="relay"
       status={null}
       description={description}
       action={<SubPageLink />}
@@ -1270,135 +1534,260 @@ const GroupTitle = ({ label, first }: { label: string; first?: boolean }) => (
   <div className={clsx(styles.groupTitle, first && styles.groupTitleFirst)}>{label}</div>
 )
 
-/** 数据管理 → 始终同步最新消息 */
-const AlwaysSyncSetting = () => {
-  const t = useTranslate()
-  const alwaysSync = useRelay((state) => state.alwaysSync)
-  const setAlwaysSync = useRelay((state) => state.setAlwaysSync)
-  return (
-    <SettingCell
-      icon={<IconSettingSync />}
-      label={t('relaySyncAlways')}
-      status={null}
-      description={t('relaySyncAlwaysDesc')}
-      action={
-        <button
-          type="button"
-          role="switch"
-          aria-checked={alwaysSync}
-          aria-label={t('relaySyncAlways')}
-          className={clsx(styles.switch, alwaysSync && styles.switchOn)}
-          onClick={() => setAlwaysSync(!alwaysSync)}
-        >
-          <span className={styles.switchKnob} />
-        </button>
-      }
-    />
-  )
+/** v3 Job 的 phase → 文案 */
+const PULL_PHASE_KEYS: Record<string, TranslationKey> = {
+  planning: 'settingsPullAllPhasePlanning',
+  preparing: 'settingsPullAllPhasePreparing',
+  transferring: 'settingsPullAllPhaseTransferring',
+  uploading: 'settingsPullAllPhaseUploading',
+  downloading: 'settingsPullAllPhaseDownloading',
+  replaying: 'settingsPullAllPhaseReplaying',
+  finalizing: 'settingsPullAllPhaseFinalizing',
+  awaiting_upload: 'settingsPullAllPhaseAwaitingUpload',
 }
 
-/** 数据管理 → 同步服务器：从已配置的中继里选一台，默认第一台；可选「禁用」关闭同步 */
-/** 数据管理 → 服务器优先：只同步标题、正文按需拉、搜索交给服务器 */
-const ServerModeSetting = () => {
-  const t = useTranslate()
-  const servers = useRelay((state) => state.servers)
-  const syncServerId = useRelay((state) => state.syncServerId)
-  const serverMode = useRelay((state) => state.serverMode)
-  const setServerMode = useRelay((state) => state.setServerMode)
-  if (servers.length === 0 || syncServerId === SYNC_DISABLED) {
-    return null
-  }
-  return (
-    <SettingCell
-      icon={<IconSettingSync />}
-      label={t('settingsServerMode')}
-      status={null}
-      description={t('settingsServerModeDesc')}
-      action={
-        <button
-          type="button"
-          role="switch"
-          aria-checked={serverMode}
-          aria-label={t('settingsServerMode')}
-          className={clsx(styles.switch, serverMode && styles.switchOn)}
-          onClick={() => setServerMode(!serverMode)}
-        >
-          <span className={styles.switchKnob} />
-        </button>
-      }
-    />
-  )
+/** v3 Job 的 progress.unit → 单位文案 */
+const PULL_UNIT_KEYS: Record<string, TranslationKey> = {
+  message: 'settingsPullAllUnitMessage',
+  session: 'settingsPullAllUnitSession',
+  file: 'settingsPullAllUnitFile',
+  byte: 'settingsPullAllUnitByte',
 }
 
-const PHASE_KEY = {
-  sessions: 'settingsPullAllPhaseSessions',
-  scan: 'settingsPullAllPhaseScan',
-  files: 'settingsPullAllPhaseFiles',
-} as const
-
-/** 数据管理 → 把全部对话拉到本地：正文 + 附件，只有用户点了才跑 */
+/**
+ * 数据管理 → 把全部对话拉到本地。
+ *
+ * v3 起这一步是统一任务：先选来源（中继 / 各 DS 账号），再创建
+ * `transfer { from: {source, all: true}, to: {source: 'local'} }`；
+ * 进度、冲突确认（`prompts`）与结果都来自 Job，不再走旧的整库同步入口。
+ */
 const PullAllSetting = () => {
   const t = useTranslate()
-  const servers = useRelay((state) => state.servers)
-  const syncServerId = useRelay((state) => state.syncServerId)
+  const tourActive = useGuide((state) => state.tour)
+  const sources = useSources((state) => state.sources)
   const running = usePullAll((state) => state.running)
-  const progress = usePullAll((state) => state.progress)
-  const result = usePullAll((state) => state.result)
-  const failed = usePullAll((state) => state.failed)
+  const job = usePullAll((state) => state.job)
+  const error = usePullAll((state) => state.error)
   const start = usePullAll((state) => state.start)
-  if (servers.length === 0 || syncServerId === SYNC_DISABLED) {
-    return null
+  const answer = usePullAll((state) => state.answer)
+  const cancel = usePullAll((state) => state.cancel)
+  const [picked, setPicked] = useState('')
+  // 本地账号启动时不拉中继账号；进到这个页面再补一次账号列表
+  useEffect(() => {
+    useSources.getState().syncNativeSources()
+    if (!useSources.getState().bootstrap) {
+      void useSources.getState().connect()
+    }
+  }, [])
+  if (tourActive) {
+    return (
+      <div className={clsx(styles.cell, styles.pullCell)}>
+        <div className={styles.modelHead}>
+          <span className={styles.cellIcon}>
+            <IconDownloadOutline16 />
+          </span>
+          <span className={styles.label}>{t('settingsPullAll')}</span>
+        </div>
+        <div className={styles.pullControls}>
+          <div className={styles.pullSelectWrap}>
+            <Select
+              ariaLabel={t('settingsPullAllSourceLabel')}
+              value="tour-demo"
+              options={[{ value: 'tour-demo', label: t('tourDemoRelay') }]}
+              disabled
+              onChange={() => undefined}
+            />
+          </div>
+          <Button variant="outlined" size="m" className={styles.cellButton} disabled>
+            {t('settingsPullAllAction')}
+          </Button>
+        </div>
+        <div className={styles.description}>{t('settingsPullAllPickDesc')}</div>
+      </div>
+    )
   }
+  // 本地不需要「拉取」，候选只有中继与各 DS 账号
+  const candidates = sources.filter((item) => item.kind !== 'local' && item.enabled)
+  const value = candidates.some((item) => item.id === picked) ? picked : (candidates[0]?.id ?? '')
+
+  if (candidates.length === 0) {
+    return (
+      <SettingCell
+        icon={<IconDownloadOutline16 />}
+        label={t('settingsPullAll')}
+        status={{ key: 'settingsPullAllNoSource' }}
+        description={t('settingsPullAllDesc')}
+        action={null}
+      />
+    )
+  }
+
+  const progress = job?.progress
+  const done = progress?.done ?? 0
+  const total = progress?.total ?? 0
+  const unit = progress?.unit ? t(PULL_UNIT_KEYS[progress.unit] ?? 'settingsPullAllUnitMessage') : ''
   const percent =
-    progress && progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0
-  const status: Status = running
-    ? {
-        key: 'settingsPullAllProgress',
-        params: {
-          phase: t(PHASE_KEY[progress?.phase ?? 'sessions']),
-          done: String(progress?.done ?? 0),
-          total: String(progress?.total ?? 0),
-          percent: String(percent),
-        },
-      }
-    : failed
-      ? { key: 'settingsPullAllFailed', error: true }
-      : result
-        ? {
-            key: 'settingsPullAllDone',
-            params: {
-              sessions: String(result.sessions.saved),
-              files: String(result.files.saved),
-              failed: String(result.sessions.failed + result.files.failed),
-            },
-          }
+    typeof progress?.percent === 'number'
+      ? Math.max(0, Math.min(100, Math.round(progress.percent)))
+      : total > 0
+        ? Math.round((done / total) * 100)
         : null
+  const phase = t(PULL_PHASE_KEYS[job?.phase ?? 'planning'] ?? 'settingsPullAllPhasePlanning')
+  const result = job?.result
+  const errors = result?.errors ?? []
+  const prompt =
+    job?.status === 'awaiting_input'
+      ? (job.prompts?.find((item) => item.options.length > 0) ?? null)
+      : null
+
+  let note: { text: string; error?: boolean } | null = null
+  if (error) {
+    note = { text: error, error: true }
+  } else if (job?.status === 'error') {
+    note = {
+      text: t('settingsPullAllError', {
+        message: job.error?.message || t('settingsPullAllFailed'),
+      }),
+      error: true,
+    }
+  } else if (job?.status === 'cancelled') {
+    note = { text: t('settingsPullAllJobCancelled') }
+  } else if (job?.status === 'done') {
+    // 与「复制到本机 / 推送服务器」共用同一句完成文案与计数口径
+    const toast = copyOutcomeToast({
+      ...emptyCopyOutcome(),
+      created: Number(result?.created) || 0,
+      updated: Number(result?.updated) || 0,
+      skipped: Number(result?.skipped) || 0,
+      failed: Number(result?.failed) || 0,
+      missingFiles: Number(result?.missingFiles) || 0,
+    })
+    note = { text: t(toast.key, toast.params) }
+  } else if (running || job) {
+    note = {
+      text:
+        percent === null
+          ? t('settingsPullAllProgressNoPercent', { phase, done, total, unit })
+          : t('settingsPullAllProgressLine', {
+              phase,
+              done,
+              total,
+              unit,
+              percent,
+            }),
+    }
+  }
+
   return (
-    <SettingCell
-      icon={<IconDownloadOutline16 />}
-      label={t('settingsPullAll')}
-      status={status}
-      description={t('settingsPullAllDesc')}
-      action={
+    <div className={clsx(styles.cell, styles.pullCell)}>
+      <div className={styles.modelHead}>
+        <span className={styles.cellIcon}>
+          <IconDownloadOutline16 />
+        </span>
+        <span className={styles.label}>{t('settingsPullAll')}</span>
+      </div>
+      <div className={styles.pullControls}>
+        <div className={styles.pullSelectWrap}>
+          <Select
+            ariaLabel={t('settingsPullAllSourceLabel')}
+            value={value}
+            options={candidates.map((item) => ({
+              value: item.id,
+              label: item.kind === 'relay'
+                ? t('settingsPullRelayApi')
+                : `${isNativeDsSource(item.id) ? t('settingsPullPrefixLocal') : t('settingsPullPrefixRelay')}${item.label}`,
+            }))}
+            disabled={running}
+            onChange={setPicked}
+          />
+        </div>
         <Button
           variant="outlined"
           size="m"
           className={styles.cellButton}
-          disabled={running}
-          onClick={() => void start()}
+          disabled={running || !value}
+          onClick={() => void start(value)}
         >
           {running ? t('settingsPullAllRunning') : t('settingsPullAllAction')}
         </Button>
-      }
-    />
+      </div>
+      <div className={styles.description}>{t('settingsPullAllPickDesc')}</div>
+      {note ? (
+        <div className={clsx(styles.description, note.error && styles.error)}>{note.text}</div>
+      ) : null}
+      {running && percent !== null ? (
+        <div className={styles.pullProgress}>
+          <div className={styles.progressTrack}>
+            <div className={styles.progressFill} style={{ width: `${percent}%` }} />
+          </div>
+          <span className={styles.progressText}>{percent}%</span>
+        </div>
+      ) : null}
+      {running ? (
+        <button type="button" className={styles.pullCancel} onClick={cancel}>
+          {t('settingsPullAllCancel')}
+        </button>
+      ) : null}
+      {prompt ? (
+        <div className={styles.pullPrompt}>
+          <div className={styles.pullPromptTitle}>{prompt.title}</div>
+          {prompt.message ? <div className={styles.description}>{prompt.message}</div> : null}
+          <div className={styles.pullPromptActions}>
+            {prompt.options.map((option) => (
+              <Button
+                key={option.id}
+                variant={
+                  option.style === 'danger'
+                    ? 'danger'
+                    : option.style === 'primary'
+                      ? 'primary'
+                      : 'outlined'
+                }
+                size="m"
+                onClick={() => void answer(prompt.id, option.id)}
+              >
+                {option.label}
+              </Button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {errors.length > 0 ? (
+        <ul className={styles.pullErrors}>
+          {errors.slice(0, 3).map((item, index) => (
+            <li key={`${item.code ?? 'error'}-${index}`}>{item.message}</li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
   )
 }
 
-const SyncServerSetting = () => {
+/** 数据管理 → 中继服务器：所有中继功能都用这一台；可选「禁用」关闭全部中继功能 */
+const RelayServerSetting = () => {
   const t = useTranslate()
+  const tourActive = useGuide((state) => state.tour)
   const servers = useRelay((state) => state.servers)
   const syncServerId = useRelay((state) => state.syncServerId)
   const setSyncServer = useRelay((state) => state.setSyncServer)
+  if (tourActive) {
+    return (
+      <SettingCell
+        icon={<IconSettingSync />}
+        label={t('settingsSyncServer')}
+        status={null}
+        description={t('settingsSyncServerDesc')}
+        action={
+          <Select
+            ariaLabel={t('settingsSyncServer')}
+            value="tour-demo"
+            options={[{ value: 'tour-demo', label: t('tourDemoRelay') }]}
+            onChange={() => undefined}
+          />
+        }
+      />
+    )
+  }
   if (servers.length === 0) {
     return null
   }
@@ -1433,16 +1822,22 @@ const SettingCell = ({
   status,
   action,
   className,
+  disabled = false,
   onClick,
+  dataTour,
 }: {
   icon?: ReactNode
-  label: string
+  label: ReactNode
   description?: string
   status: Status
   action: ReactNode
   className?: string
+  /** 置灰不可用：不响应点击，也不显示可点样式 */
+  disabled?: boolean
   /** 整行可点：二级页面的入口别再让用户去点那个小箭头 */
   onClick?: () => void
+  /** 界面引导定位用 */
+  dataTour?: string
 }) => {
   const t = useTranslate()
   const content = (
@@ -1461,18 +1856,26 @@ const SettingCell = ({
       {action}
     </>
   )
-  if (onClick) {
+  if (onClick && !disabled) {
     return (
       <button
         type="button"
         className={clsx(styles.cell, styles.row, styles.cellClickable, className)}
+        data-tour={dataTour}
         onClick={onClick}
       >
         {content}
       </button>
     )
   }
-  return <div className={clsx(styles.cell, styles.row, className)}>{content}</div>
+  return (
+    <div
+      className={clsx(styles.cell, styles.row, className, disabled && styles.cellDisabled)}
+      data-tour={dataTour}
+    >
+      {content}
+    </div>
+  )
 }
 
 /** 选文件后先提示覆盖；确认后才检查文件并执行导入，任何错误都提示导入失败。 */
@@ -1490,8 +1893,8 @@ const ImportHistory = ({
   return (
     <SettingCell
       icon={<IconUploadOutline14 />}
-      label={t('historyImport')}
-      description={t('historyImportDescription')}
+      label={t('settingsImportLocalHistory')}
+      description={t('settingsImportLocalHistoryDesc')}
       status={historyImport.status}
       action={
         <>
@@ -1552,8 +1955,8 @@ const ExportHistory = ({ disabled }: { disabled: boolean }) => {
   return (
     <SettingCell
       icon={<IconDownloadOutline16 />}
-      label={t('exportAllLabel')}
-      description={t('historyExportDescription')}
+      label={t('settingsExportLocalHistory')}
+      description={t('settingsExportLocalHistoryDesc')}
       status={status}
       action={
         <Button

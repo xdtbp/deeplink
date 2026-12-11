@@ -2,7 +2,9 @@ import clsx from 'clsx'
 import { memo, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
+  IconBrowseOutline16,
   IconCheckOutline16,
+  IconCopyOutline16,
   IconEditOutline16,
   IconEllipsisOutline16,
   IconPinOutline16,
@@ -13,14 +15,12 @@ import {
   renameSession,
   selectSession,
   toggleSessionPinned,
-  undoRemoveSession,
 } from '../../services/chat/store.js'
-import { usePendingDelete } from '../../services/chat/pendingDelete.js'
 import type { SessionSummary } from '../../services/chat/types.js'
+import { useClientUi } from '../../services/client/ui.js'
+import { isNativeDsSource } from '../../services/client/dsWeb.js'
 import { IconButton } from '../base/IconButton.js'
-import { Hint } from '../base/Hint.js'
-import { IconUndoOutline20 } from '../base/icons-extra.js'
-import { Menu } from '../base/Menu.js'
+import { Menu, type MenuOption } from '../base/Menu.js'
 import { closeMobileSider } from './mobileSiderState.js'
 import styles from './SessionItem.module.css'
 
@@ -45,10 +45,9 @@ export const SessionItem = memo(function SessionItem({
 }) {
   const t = useTranslate()
   const [editing, setEditing] = useState(false)
-  // 离线删除：标题加删除线并说明原因，菜单里换成「撤销删除」
-  const pendingDelete = usePendingDelete((state) => state.ids.includes(session.id))
   const pinned = session.pinned === true
   const displayTitle = session.title || t('untitledChat')
+  const source = session.source ?? 'local'
 
   if (editing) {
     const finish = (title: string) => {
@@ -75,6 +74,75 @@ export const SessionItem = memo(function SessionItem({
     )
   }
 
+  /** 统一的「详情 / 复制」入口：浮层由 App 挂载，这里只负责打开 */
+  const openMeta = () => {
+    useClientUi.getState().openMeta({ source, id: session.id, title: displayTitle })
+  }
+  const openTransfer = () => {
+    useClientUi.getState().openTransfer({
+      source,
+      sessionIds: [session.id],
+      title: displayTitle,
+    })
+  }
+
+  // 本地 DS 网页账号：官方接口直读正文后写入本地，单条与整库拉取都可用
+  const nativeDs = isNativeDsSource(source)
+
+  const options: MenuOption[] = []
+  options.push({
+    key: 'rename',
+    label: t('sessionItemMenuRenameOption'),
+    icon: <IconEditOutline16 />,
+    onSelect: () => setEditing(true),
+  })
+  options.push({
+    key: 'select',
+    label: t('sessionMenuMultiSelect'),
+    icon: <IconSelectAllOutline16 />,
+    onSelect: () => onMultiSelect?.(session.id),
+  })
+  options.push({
+    key: 'pin',
+    label: pinned ? t('sessionMenuUnpin') : t('sessionMenuPin'),
+    icon: <IconPinOutline16 />,
+    onSelect: () => toggleSessionPinned(session.id),
+  })
+  if (!nativeDs) {
+    options.push({
+      key: 'details',
+      label: t('sessionMenuDetails'),
+      icon: <IconBrowseOutline16 />,
+      onSelect: openMeta,
+    })
+  }
+  options.push({
+    key: 'transfer',
+    label: t('sessionMenuTransfer'),
+    icon: <IconCopyOutline16 />,
+    onSelect: openTransfer,
+  })
+  options.push({
+    key: 'delete',
+    label: t('delete'),
+    icon: <IconTrashOutline16 />,
+    danger: true,
+    onSelect: () => onDelete(session.id),
+  })
+
+  const openResult = () => {
+    if (selectionMode) {
+      onToggleSelect?.(session.id)
+      return
+    }
+    if (onSelect) {
+      onSelect(session.id)
+      return
+    }
+    selectSession(session.id)
+    closeMobileSider()
+  }
+
   return (
     <div
       className={clsx(
@@ -84,67 +152,21 @@ export const SessionItem = memo(function SessionItem({
         selected && styles.selected
       )}
       data-session-id={session.id}
-      onClick={() => {
-        if (selectionMode) {
-          onToggleSelect?.(session.id)
-          return
-        }
-        if (onSelect) {
-          onSelect(session.id)
-          return
-        }
-        selectSession(session.id)
-        closeMobileSider()
-      }}
+      onClick={openResult}
     >
       {selectionMode ? (
         <span className={clsx(styles.check, selected && styles.checkOn)} aria-hidden>
           {selected ? <IconCheckOutline16 /> : null}
         </span>
       ) : null}
-      <div className={clsx(styles.title, pendingDelete && styles.titlePending)}>
-        <span className={styles.titleText}>{displayTitle}</span>
-        {pendingDelete ? <Hint text={t('syncOfflinePending')} /> : null}
+      <div className={styles.title}>
+        <span className={styles.titleWrap}>
+          <span className={styles.titleText}>{displayTitle}</span>
+        </span>
       </div>
       {selectionMode ? null : (
         <div className={styles.action} onClick={(event) => event.stopPropagation()}>
-          <Menu
-            options={[
-              {
-                key: 'rename',
-                label: t('sessionItemMenuRenameOption'),
-                icon: <IconEditOutline16 />,
-                onSelect: () => setEditing(true),
-              },
-              {
-                key: 'select',
-                label: t('sessionMenuMultiSelect'),
-                icon: <IconSelectAllOutline16 />,
-                onSelect: () => onMultiSelect?.(session.id),
-              },
-              {
-                key: 'pin',
-                label: pinned ? t('sessionMenuUnpin') : t('sessionMenuPin'),
-                icon: <IconPinOutline16 />,
-                onSelect: () => toggleSessionPinned(session.id),
-              },
-              // 待删除的会话不提供「再删一次」，只给撤销
-              pendingDelete
-                ? {
-                    key: 'undo-delete',
-                    label: t('sessionMenuUndoDelete'),
-                    icon: <IconUndoOutline20 />,
-                    onSelect: () => undoRemoveSession(session.id),
-                  }
-                : {
-                    key: 'delete',
-                    label: t('delete'),
-                    icon: <IconTrashOutline16 />,
-                    danger: true,
-                    onSelect: () => onDelete(session.id),
-                  },
-            ]}
-          >
+          <Menu options={options}>
             {({ toggle }) => (
               <IconButton icon={<IconEllipsisOutline16 />} aria-label={t('more')} onClick={toggle} />
             )}

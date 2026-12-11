@@ -443,7 +443,7 @@ class DshAuth(
         private const val KEY_BALANCE = "balance"
         private const val KEY_BONUS = "bonus"
         private const val KEY_DEVICE = "device"
-        private const val CLIENT_VERSION = "1.0.0"
+        private const val CLIENT_VERSION = "1.1.1"
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) " +
                 "Chrome/124.0.0.0 Mobile Safari/537.36"

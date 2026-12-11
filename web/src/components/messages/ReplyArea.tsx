@@ -1,6 +1,6 @@
 import { useTranslate } from '../../i18n/index.js'
 import clsx from 'clsx'
-import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   IconBrowseOutline16,
   IconBrowseWarningOutline16,
@@ -72,6 +72,8 @@ export const ReplyArea = memo(function ReplyArea({
   // 展开状态：只有「完整展示」默认展开；「折叠」与「仅展示最新」默认收起（后者显示 6 行预览）
   const [expanded, setExpanded] = useState(thinkingDisplay === 'full')
   const stepsRef = useRef<HTMLDivElement>(null)
+  const titleRef = useRef<HTMLDivElement>(null)
+  const [stepsHeight, setStepsHeight] = useState(0)
   const titleActive = streaming && !hasResponse
   useTicker(titleActive, 1000)
 
@@ -90,6 +92,34 @@ export const ReplyArea = memo(function ReplyArea({
       element.scrollTop = element.scrollHeight
     }
   }, [view.steps, latestOnly, expanded])
+
+  // 用实际内容高度做展开 / 折叠动画；思考流式增长时同步更新
+  useLayoutEffect(() => {
+    const element = stepsRef.current
+    if (!element) {
+      setStepsHeight(0)
+      return
+    }
+    const update = () => setStepsHeight(element.scrollHeight)
+    update()
+    const frame = window.requestAnimationFrame(update)
+    return () => window.cancelAnimationFrame(frame)
+  }, [view.steps, thinkingDisplay])
+  // 必须在提前 return 之前调用，否则重新生成时从空回复变成有内容会触发 hooks 数量变化
+  const stepsContent = useMemo(
+    () =>
+      view.steps.map((step, index) => (
+        <StepItem
+          key={stepKey(step, index)}
+          step={step}
+          message={message}
+          sources={view.sources}
+          streaming={streaming}
+          isLast={index === view.steps.length - 1}
+        />
+      )),
+    [view.steps, view.sources, message, streaming]
+  )
   if (view.steps.length === 0 && !(message.thinking && streaming)) {
     return null
   }
@@ -99,10 +129,24 @@ export const ReplyArea = memo(function ReplyArea({
   const stopped = !streaming && !hasResponse
   // 「仅展示最新」收起时展示 6 行预览；点标题展开完整内容
   const preview = latestOnly && !expanded && title !== null
+  const toggleExpanded = () => {
+    const next = !expanded
+    setExpanded(next)
+    if (!next) {
+      // 收起后把标题带回视野，避免用户不知道当前停在哪
+      window.setTimeout(() => {
+        titleRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+      }, 240)
+    }
+  }
   return (
     <div className={styles.area}>
       {title ? (
-        <div className={styles.title} onClick={() => setExpanded((value) => !value)}>
+        <div
+          ref={titleRef}
+          className={clsx(styles.title, expanded && styles.titleSticky)}
+          onClick={toggleExpanded}
+        >
           <span className={clsx(styles.titleIcon, stopped && styles.stoppedIcon)}>
             <IconThinkOutline16 />
           </span>
@@ -110,20 +154,26 @@ export const ReplyArea = memo(function ReplyArea({
           {expanded ? <IconChevronDownOutline14 /> : <IconChevronRightOutline14 />}
         </div>
       ) : null}
-      {expanded || preview || !title ? (
-        <div ref={stepsRef} className={clsx(styles.steps, preview && styles.stepsLatest)}>
-          {view.steps.map((step, index) => (
-            <StepItem
-              key={stepKey(step, index)}
-              step={step}
-              message={message}
-              sources={view.sources}
-              streaming={streaming}
-              isLast={index === view.steps.length - 1}
-            />
-          ))}
+      {!title ? (
+        <div ref={stepsRef} className={styles.steps}>
+          {stepsContent}
         </div>
-      ) : null}
+      ) : (
+        <div
+          className={styles.stepsViewport}
+          style={{
+            height: expanded
+              ? stepsHeight
+              : preview
+                ? Math.min(stepsHeight, 132)
+                : 0,
+          }}
+        >
+          <div ref={stepsRef} className={clsx(styles.steps, preview && styles.stepsLatest)}>
+            {stepsContent}
+          </div>
+        </div>
+      )}
     </div>
   )
 })
@@ -158,6 +208,7 @@ const StepItem = ({
             loading={thinking}
             cacheKey={`${message.id}-${step.key}`}
             disableLink
+            sources={sources}
           />
         </ContentItem>
       )

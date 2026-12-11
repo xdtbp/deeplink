@@ -6,7 +6,7 @@ import { describeReply } from '../../services/chat/describe.js'
 import { canContinueReply } from '../../services/chat/reply.js'
 import { estimateCost, totalInputTokens } from '../../services/chat/cost.js'
 import { formatCost, formatTokens } from '../../utils/format.js'
-import { continueReply, regenerateReply } from '../../services/chat/store.js'
+import { continueReply, regenerateAnswer } from '../../services/chat/store.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import type { AssistantMessage as AssistantMessageType } from '../../services/chat/types.js'
 import { openSettings } from '../settings/settingsDialogState.js'
@@ -36,6 +36,8 @@ export const AssistantMessage = memo(function AssistantMessage({
   busy,
   versions,
   onSelectVersion,
+  readOnly = false,
+  canRegenerate = true,
 }: {
   sessionId: string
   message: AssistantMessageType
@@ -44,6 +46,10 @@ export const AssistantMessage = memo(function AssistantMessage({
   busy: boolean
   versions: MessageVersions
   onSelectVersion: SelectMessageVersion
+  /** 远端会话只读：隐藏编辑与继续生成；版本切换和重新生成按来源能力开放 */
+  readOnly?: boolean
+  /** 该来源是否支持重新生成（本地 / 本地 DS / 中继都支持，见 store.regenerateAnswer） */
+  canRegenerate?: boolean
 }) {
   const t = useTranslate()
   const view = useReplyView(message, streaming)
@@ -142,22 +148,27 @@ export const AssistantMessage = memo(function AssistantMessage({
       ) : null}
       {streaming ? null : (
         <div className={styles.bottom}>
-          <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
+          {readOnly && !message.remoteMessageId ? null : (
+            <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
+          )}
           <div className={clsx(styles.actions, isLast && styles.alwaysShow)}>
             {copyText ? <CopyButton text={copyText} /> : null}
             {responseText && !refused ? (
               <ReadAloudButton messageId={message.id} text={responseText} />
             ) : null}
-            <IconButton
-              icon={<IconRefreshOutline16 />}
-              tooltip={t('regenerate')}
-              tooltipPlacement="bottom"
-              disabled={busy || refused}
-              onClick={() => {
-                stopReadAloud()
-                regenerateReply(sessionId, message.id)
-              }}
-            />
+            {canRegenerate ? (
+              <IconButton
+                icon={<IconRefreshOutline16 />}
+                tooltip={t('regenerate')}
+                tooltipPlacement="bottom"
+                disabled={busy || refused}
+                onClick={() => {
+                  stopReadAloud()
+                  // 选路在 store 里做：本地 / 本地 DS / 中继各自走自己的通道
+                  regenerateAnswer(sessionId, message.id)
+                }}
+              />
+            ) : null}
           </div>
           {message.usage ? (
             <span className={styles.usage}>
@@ -169,7 +180,7 @@ export const AssistantMessage = memo(function AssistantMessage({
               <CostHint />
             </span>
           ) : null}
-          {isLast && canContinueReply(message) ? (
+          {!readOnly && isLast && canContinueReply(message) ? (
             <Button
               variant="outlined"
               size="s"

@@ -1,0 +1,207 @@
+.overlay {
+  position: fixed;
+  z-index: 1300;
+  inset: 0;
+  pointer-events: auto;
+}
+
+.dim {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+/* 高亮洞：用超大阴影压暗其余部分。
+   步骤间直接淡入新位置，不做宽高插值，避免高亮框被拉长、移动轨迹怪异。 */
+.hole {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  border-radius: 14px;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  animation: tourHoleIn 0.18s var(--ds-ease-in-out) both;
+}
+
+@keyframes tourHoleIn {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.touchDot {
+  position: absolute;
+  z-index: 2;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  border-radius: 50%;
+  background: rgba(77, 107, 254, 0.55);
+  box-shadow: 0 0 0 6px rgba(77, 107, 254, 0.18);
+  pointer-events: none;
+  animation: touchPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes touchPulse {
+  0%,
+  100% {
+    transform: scale(0.9);
+    opacity: 0.9;
+  }
+
+  50% {
+    transform: scale(1.15);
+    opacity: 0.45;
+  }
+}
+
+.card {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+  width: calc(100% - 40px);
+  max-width: 360px;
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow:
+    0 0 1px 0 rgba(0, 0, 0, 0.2),
+    0 16px 40px 0 rgba(0, 0, 0, 0.22);
+  transform: translateX(-50%);
+  animation: tourCardIn 0.2s var(--ds-ease-in-out) both;
+}
+
+@keyframes tourCardIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+:global(body.dark) .dim {
+  background: rgba(0, 0, 0, 0.68);
+}
+
+:global(body.dark) .hole {
+  border-color: rgba(255, 255, 255, 0.55);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.68);
+}
+
+:global(body.dark) .card {
+  border: 1px solid var(--dsw-alias-border-l2);
+}
+
+.mockPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px dashed var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-3);
+}
+
+.mockLabel {
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.mockRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mockAvatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: linear-gradient(140deg, #4d6bfe, #7a9bff);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.mockText {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.mockName {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.mockSub {
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.stepCount {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.title {
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.body {
+  font-size: 13px;
+  line-height: 21px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.skip {
+  padding: 8px 4px;
+  border: none;
+  background: none;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  cursor: pointer;
+}

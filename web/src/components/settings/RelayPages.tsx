@@ -1,24 +1,29 @@
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { createId } from '../../utils/id.js'
 import clsx from 'clsx'
 import { useTranslate } from '../../i18n/index.js'
 import {
   findServer,
-  modelRoute,
   normalizeUrl,
   relayKey,
   testRelay,
   useRelay,
-  type ApiKind,
   type RelayServer,
-  type RouteChoice,
 } from '../../services/relay.js'
 import { IconChevronRightOutline14 } from '../base/icons.js'
 import { Select } from '../base/Select.js'
 import { Hint } from '../base/Hint.js'
-import { useAccount } from '../../services/account.js'
-import { useSettings } from '../../services/settings.js'
+import { Button } from '../base/Button.js'
+import { Modal } from '../base/Modal.js'
 import { showToast } from '../base/toastState.js'
+import {
+  interfaceOptions,
+  interfaceRefValue,
+  parseInterfaceValue,
+  resolveDsSpeechRef,
+  resolveServiceRefs,
+} from '../../services/interfaceTargets.js'
+import type { InterfaceRef, ServiceKind } from '../../services/relay.js'
 import styles from './Settings.module.css'
 
 /**
@@ -168,6 +173,14 @@ export const RelayListPage = ({
           ))}
         </div>
       )}
+      <a
+        className={styles.relayDownloadLink}
+        href="https://github.com/xdtbp/deeplink-relay-server"
+        target="_blank"
+        rel="noreferrer"
+      >
+        {t('onboardingRelayDownload')}
+      </a>
     </SubPage>
   )
 }
@@ -293,19 +306,21 @@ export const RelayEditPage = ({
   )
 }
 
-const KIND_LABEL = {
+const SERVICE_KINDS: ServiceKind[] = ['search', 'parse', 'speech']
+const SERVICE_LABEL: Record<ServiceKind, 'relayKindSearch' | 'relayKindParse' | 'relayKindSpeech'> = {
   search: 'relayKindSearch',
   parse: 'relayKindParse',
   speech: 'relayKindSpeech',
-} as const
-
-const KIND_HINT = {
+}
+const SERVICE_HINT: Record<ServiceKind, 'relayKindSearchHint' | 'relayKindParseHint' | 'relayKindSpeechHint'> = {
   search: 'relayKindSearchHint',
   parse: 'relayKindParseHint',
   speech: 'relayKindSpeechHint',
-} as const
+}
 
-/** 接口设置：四类接口各自选「账户 / API / 某台中继」 */
+
+
+/** 接口设置：自动跟随模型，或为搜索/解析/语音配置有序接口列表 */
 export const RoutesPage = ({
   onBack,
   closing,
@@ -316,67 +331,129 @@ export const RoutesPage = ({
   zIndex?: number
 }) => {
   const t = useTranslate()
-  const routes = useRelay((state) => state.routes)
-  const servers = useRelay((state) => state.servers)
-  const setRoute = useRelay((state) => state.setRoute)
   const followChatRoute = useRelay((state) => state.followChatRoute)
   const setFollowChatRoute = useRelay((state) => state.setFollowChatRoute)
-  const signedIn = useAccount((state) => state.status === 'signed-in')
-  const apiKey = useSettings((state) => state.apiKey)
-  // 订阅模型出口的两项设置：它们变了，这一页显示的「跟随值」也要跟着变
-  useSettings((state) => state.chatRelayId)
-  useSettings((state) => state.authRoute)
-  const modelChoice = modelRoute()
-  const modelValue = modelChoice.target === 'relay' ? `relay:${modelChoice.relayId}` : modelChoice.target
-  const modelLabel =
-    modelChoice.target === 'relay'
-      ? findServer(modelChoice.relayId)?.name || findServer(modelChoice.relayId)?.url || 'relay'
-      : modelChoice.target === 'apikey'
-        ? t('relayTargetApikey')
-        : modelChoice.target === 'disabled'
-          ? t('relayTargetDisabled')
-          : t('relayTargetAccount')
-  // 只列出当前真的能用的出口：没登录就没有「账户」，没 Key 就没有「API」
-  const baseAvailable = [
-    ...(signedIn ? [{ value: 'account', label: t('relayTargetAccount') }] : []),
-    ...(apiKey ? [{ value: 'apikey', label: t('relayTargetApikey') }] : []),
-    ...servers.map((server) => ({ value: `relay:${server.id}`, label: server.name || server.url })),
-    { value: 'disabled', label: t('relayTargetDisabled') },
-  ]
-  // 跟随模型时，模型出口可能不在可用列表里（例如未登录但模型配的是账号），补一项免得下拉显示空白
-  const available =
-    followChatRoute && !baseAvailable.some((option) => option.value === modelValue)
-      ? [{ value: modelValue, label: modelLabel }, ...baseAvailable]
-      : baseAvailable
+  const interfaceRoutes = useRelay((state) => state.interfaceRoutes)
+  const setInterfaceRoutes = useRelay((state) => state.setInterfaceRoutes)
+  const dsSpeechRef = useRelay((state) => state.dsSpeechRef)
+  const setDsSpeechRef = useRelay((state) => state.setDsSpeechRef)
+  const [confirmOff, setConfirmOff] = useState(false)
+  const options = interfaceOptions()
+  const defaultDsSpeech = resolveDsSpeechRef()
+  const configuredDsValue = dsSpeechRef ? interfaceRefValue(dsSpeechRef) : ''
+  const dsSpeechValue =
+    configuredDsValue && options.some((option) => option.value === configuredDsValue)
+      ? configuredDsValue
+      : defaultDsSpeech
+        ? interfaceRefValue(defaultDsSpeech)
+        : ''
 
-  const valueOf = (choice: RouteChoice) =>
-    choice.target === 'relay' ? `relay:${choice.relayId}` : choice.target
+  const rowRefs = useRef(new Map<string, HTMLElement>())
+  const pendingFlip = useRef<{
+    positions: Map<string, number>
+  } | null>(null)
 
-  const onChange = (kind: ApiKind, value: string) => {
-    if (value.startsWith('relay:')) {
-      setRoute(kind, { target: 'relay', relayId: value.slice(6) })
-    } else {
-      setRoute(kind, { target: value as 'account' | 'apikey' | 'disabled', relayId: null })
+  const captureRows = (kind: ServiceKind) => {
+    const positions = new Map<string, number>()
+    for (const [key, element] of rowRefs.current) {
+      if (key.startsWith(`${kind}:`)) {
+        positions.set(key, element.getBoundingClientRect().top)
+      }
+    }
+    return positions
+  }
+
+  useLayoutEffect(() => {
+    const pending = pendingFlip.current
+    if (!pending) {
+      return
+    }
+    pendingFlip.current = null
+    for (const [key, previousTop] of pending.positions) {
+      const element = rowRefs.current.get(key)
+      if (!element) {
+        continue
+      }
+      const delta = previousTop - element.getBoundingClientRect().top
+      if (Math.abs(delta) > 0.5) {
+        element.animate(
+          [{ transform: `translateY(${delta}px)` }, { transform: 'translateY(0)' }],
+          { duration: 190, easing: 'cubic-bezier(.2,.8,.2,1)' }
+        )
+      }
+    }
+  }, [interfaceRoutes])
+
+  const updateRefs = (kind: ServiceKind, refs: InterfaceRef[]) => {
+    pendingFlip.current = { positions: captureRows(kind) }
+    setInterfaceRoutes(kind, refs)
+  }
+
+  const removeRef = (kind: ServiceKind, index: number) => {
+    const ref = interfaceRoutes[kind][index]
+    if (!ref) {
+      return
+    }
+    const key = `${kind}:${interfaceRefValue(ref)}`
+    const element = rowRefs.current.get(key)
+    const commit = () => {
+      updateRefs(
+        kind,
+        interfaceRoutes[kind].filter((_, item) => item !== index)
+      )
+    }
+    if (!element) {
+      commit()
+      return
+    }
+    const height = element.offsetHeight
+    element.style.height = `${height}px`
+    element.style.overflow = 'hidden'
+    element.style.transition =
+      'height .18s var(--ds-ease-in-out), opacity .18s, transform .18s'
+    void element.offsetHeight
+    element.style.height = '0px'
+    element.style.opacity = '0'
+    element.style.transform = 'scale(.98)'
+    window.setTimeout(commit, 180)
+  }
+
+  const addRef = (kind: ServiceKind) => {
+    const used = new Set(interfaceRoutes[kind].map(interfaceRefValue))
+    const next = options.find((option) => !used.has(option.value))
+    if (next) {
+      updateRefs(kind, [...interfaceRoutes[kind], next.ref])
     }
   }
 
-  // 当前选择不可用（例如删掉了 API Key）就落到第一个可用项
-  const fallback = (kind: ApiKind) => {
-    const current = valueOf(routes[kind])
-    if (available.some((option) => option.value === current)) {
+  const changeRef = (kind: ServiceKind, index: number, value: string) => {
+    const ref = parseInterfaceValue(value)
+    if (!ref) {
       return
     }
-    setRoute(kind, { target: available[0]?.value === 'account' ? 'account' : 'apikey', relayId: null })
+    const next = [...interfaceRoutes[kind]]
+    next[index] = ref
+    updateRefs(kind, next)
   }
-  useEffect(() => {
-    if (followChatRoute) {
+
+  const moveRef = (kind: ServiceKind, index: number, direction: -1 | 1) => {
+    const next = [...interfaceRoutes[kind]]
+    const target = index + direction
+    if (target < 0 || target >= next.length) {
       return
     }
-    for (const kind of Object.keys(KIND_LABEL) as Exclude<ApiKind, 'chat'>[]) {
-      fallback(kind)
+    ;[next[index], next[target]] = [next[target], next[index]]
+    updateRefs(kind, next)
+  }
+
+  const confirmDisableFollow = () => {
+    for (const kind of SERVICE_KINDS) {
+      // 关闭自动时用当前自动出口作为初始顺序
+      setInterfaceRoutes(kind, resolveServiceRefs(kind))
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [available.length, followChatRoute])
+    setFollowChatRoute(false)
+    setConfirmOff(false)
+  }
 
   return (
     <SubPage title={t('relayRoutesTitle')} onBack={onBack} closing={closing} zIndex={zIndex}>
@@ -394,77 +471,143 @@ export const RoutesPage = ({
             aria-checked={followChatRoute}
             aria-label={t('relayFollowModel')}
             className={clsx(styles.switch, followChatRoute && styles.switchOn)}
-            onClick={() => setFollowChatRoute(!followChatRoute)}
+            onClick={() => {
+              if (followChatRoute) {
+                setConfirmOff(true)
+              } else {
+                setFollowChatRoute(true)
+              }
+            }}
           >
             <span className={styles.switchKnob} />
           </button>
         </div>
-        {(Object.keys(KIND_LABEL) as Exclude<ApiKind, 'chat'>[]).map((kind) => (
-          <div key={kind} className={styles.relayRouteRow}>
-            <div className={styles.relayRouteText}>
-              <div className={styles.label}>
-                {t(KIND_LABEL[kind])}
-                {KIND_HINT[kind] ? <Hint text={t(KIND_HINT[kind])} /> : null}
+
+        {!followChatRoute ? (
+          <>
+            {SERVICE_KINDS.map((kind) => (
+              <div key={kind} className={styles.routeService}>
+                <div className={styles.routeServiceHead}>
+                  <span className={styles.label}>
+                    {t(SERVICE_LABEL[kind])}
+                    <Hint text={t(SERVICE_HINT[kind])} />
+                  </span>
+                </div>
+                {interfaceRoutes[kind].map((ref, index) => {
+                  const value = interfaceRefValue(ref)
+                  const known = options.some((option) => option.value === value)
+                  return (
+                    <div
+                      key={`${kind}:${value}`}
+                      ref={(element) => {
+                        if (element) {
+                          rowRefs.current.set(`${kind}:${value}`, element)
+                        } else {
+                          rowRefs.current.delete(`${kind}:${value}`)
+                        }
+                      }}
+                      className={styles.routeInterfaceRow}
+                    >
+                      <span className={styles.routeIndex}>{index + 1}</span>
+                      <div className={styles.routeSelect}>
+                        <Select
+                          ariaLabel={t(SERVICE_LABEL[kind])}
+                          value={known ? value : options[0]?.value ?? ''}
+                          options={options}
+                          onChange={(next) => changeRef(kind, index, next)}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        className={styles.routeOrder}
+                        aria-label={t('relayInterfaceMoveUp')}
+                        disabled={index === 0}
+                        onClick={() => moveRef(kind, index, -1)}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.routeOrder}
+                        aria-label={t('relayInterfaceMoveDown')}
+                        disabled={index === interfaceRoutes[kind].length - 1}
+                        onClick={() => moveRef(kind, index, 1)}
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.routeRemove}
+                        aria-label={t('delete')}
+                        onClick={() => removeRef(kind, index)}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  )
+                })}
+                <button
+                  type="button"
+                  className={styles.routeAdd}
+                  disabled={options.length === 0 || interfaceRoutes[kind].length >= options.length}
+                  onClick={() => addRef(kind)}
+                >
+                  + {t('relayInterfaceAdd')}
+                </button>
               </div>
+            ))}
+            {options.length === 0 ? (
+              <div className={styles.subPageEmpty}>{t('relayInterfaceEmpty')}</div>
+            ) : null}
+          </>
+        ) : null}
+
+        <div className={styles.relayRouteRow}>
+          <div className={styles.relayRouteText}>
+            <div className={styles.label}>
+              {t('relayDsSpeech')}
+              <Hint text={t('relayDsSpeechHint')} />
             </div>
-            <Select
-              ariaLabel={t(KIND_LABEL[kind])}
-              value={valueOf(followChatRoute ? modelChoice : routes[kind])}
-              options={available}
-              disabled={followChatRoute}
-              onChange={(value) => onChange(kind, value)}
-            />
           </div>
-        ))}
+          {options.length > 0 ? (
+            <div className={styles.routeDsSpeechSelect}>
+              <Select
+                ariaLabel={t('relayDsSpeech')}
+                value={dsSpeechValue}
+                options={options}
+                onChange={(value) => {
+                  const ref = parseInterfaceValue(value)
+                  if (ref) {
+                    setDsSpeechRef(ref)
+                  }
+                }}
+              />
+            </div>
+          ) : null}
+        </div>
+        {options.length === 0 ? (
+          <div className={styles.description}>{t('relayInterfaceEmpty')}</div>
+        ) : null}
       </div>
-      {available.length === 0 ? (
-        <div className={styles.subPageEmpty}>{t('relayRoutesEmpty')}</div>
-      ) : null}
-    </SubPage>
-  )
-}
 
-/** 用户信息：侧边栏头像昵称取账号还是某台中继 */
-export const IdentityPage = ({
-  onBack,
-  closing,
-  zIndex,
-}: {
-  onBack: () => void
-  closing?: boolean
-  zIndex?: number
-}) => {
-  const t = useTranslate()
-  const servers = useRelay((state) => state.servers)
-  const identitySource = useRelay((state) => state.identitySource)
-  const identityRelayId = useRelay((state) => state.identityRelayId)
-  const setIdentity = useRelay((state) => state.setIdentity)
-
-  return (
-    <SubPage title={t('relayIdentityTitle')} onBack={onBack} closing={closing} zIndex={zIndex}>
-      <div className={styles.subPageList}>
-        <button
-          type="button"
-          className={clsx(styles.relayChoice, identitySource === 'account' && styles.relayChoiceOn)}
-          onClick={() => setIdentity('account', null)}
+      {confirmOff ? (
+        <Modal
+          title={t('relayFollowModel')}
+          onClose={() => setConfirmOff(false)}
+          footer={
+            <>
+              <Button variant="outlined" size="m" onClick={() => setConfirmOff(false)}>
+                {t('cancel')}
+              </Button>
+              <Button size="m" onClick={confirmDisableFollow}>
+                {t('relayFollowModelOffConfirm')}
+              </Button>
+            </>
+          }
         >
-          {t('relayTargetAccount')}
-        </button>
-        {servers.map((server) => (
-          <button
-            key={server.id}
-            type="button"
-            className={clsx(
-              styles.relayChoice,
-              identitySource === 'relay' && identityRelayId === server.id && styles.relayChoiceOn
-            )}
-            onClick={() => setIdentity('relay', server.id)}
-          >
-            {server.name || server.url}
-            {server.userName ? <span className={styles.description}>{server.userName}</span> : null}
-          </button>
-        ))}
-      </div>
+          <p className={styles.routeWarning}>{t('relayFollowModelOffWarning')}</p>
+        </Modal>
+      ) : null}
     </SubPage>
   )
 }

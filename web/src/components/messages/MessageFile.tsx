@@ -4,6 +4,8 @@ import { useTranslate } from '../../i18n/index.js'
 import { useUploads } from '../../services/attachments.js'
 import { loadFile, saveFiles } from '../../services/chat/db.js'
 import { resolveStorageUrl } from '../../services/relayFiles.js'
+import { isImageAttachment } from '../../utils/fileType.js'
+import { fetchRemoteBlob } from '../../services/remoteFiles.js'
 import type { FileAttachment } from '../../services/chat/types.js'
 import { IconPhotoErrorFill20, IconRefreshOutline16 } from '../base/icons.js'
 import { Tooltip } from '../base/Tooltip.js'
@@ -14,9 +16,16 @@ import styles from './MessageFile.module.css'
  * 原件地址：优先用 IndexedDB 的本地副本，本地没有（换设备 / 清缓存）时
  * 用中继归档换一张票据地址。undefined 表示加载中，null 表示确实取不到。
  */
-const useFileUrl = (id: string, storageId?: string | null, active = true) => {
-  const [fileUrl, setFileUrl] = useState<{ key: string; url: string | null } | null>(null)
-  const key = `${id}:${storageId ?? ''}`
+const useFileUrl = (
+  id: string,
+  storageId?: string | null,
+  active = true,
+  remoteUrl?: string
+) => {
+  const [fileUrl, setFileUrl] = useState<{ key: string; url: string | null; mime: string } | null>(
+    null
+  )
+  const key = `${id}:${storageId ?? ''}:${remoteUrl ?? ''}`
   useEffect(() => {
     if (!active) {
       return
@@ -29,31 +38,47 @@ const useFileUrl = (id: string, storageId?: string | null, active = true) => {
       }
       if (blob) {
         objectUrl = URL.createObjectURL(blob)
-        setFileUrl({ key, url: objectUrl })
+        setFileUrl({ key, url: objectUrl, mime: blob.type || '' })
+        return
+      }
+      // v3 非本地源：服务端直接给签名直链，取回 blob 再用 object URL 显示
+      if (remoteUrl) {
+        try {
+          const remoteBlob = await fetchRemoteBlob(remoteUrl)
+          if (cancelled) {
+            return
+          }
+          objectUrl = URL.createObjectURL(remoteBlob)
+          setFileUrl({ key, url: objectUrl, mime: remoteBlob.type || '' })
+          await saveFiles([{ id, blob: remoteBlob }]).catch(() => undefined)
+          return
+        } catch {
+          // 取不回就退回服务端地址
+        }
+        if (!cancelled) {
+          setFileUrl({ key, url: remoteUrl, mime: '' })
+        }
         return
       }
       const remote = storageId ? await resolveStorageUrl(storageId) : null
       if (remote) {
-        // 直接用票据地址做 <img src> 在 WebView 里会失败（fetch 却正常），
-        // 先取回 blob 再用 object URL 显示，顺便缓存一份，避免下次重复下载
+        // 直接用票据地址做 <img src> 在 WebView 里会失败（中继还要令牌），
+        // 先按鉴权方式取回 blob 再用 object URL 显示，顺便缓存一份
         try {
-          const response = await fetch(remote)
-          if (response.ok) {
-            const blob = await response.blob()
-            if (cancelled) {
-              return
-            }
-            objectUrl = URL.createObjectURL(blob)
-            setFileUrl({ key, url: objectUrl })
-            await saveFiles([{ id, blob }]).catch(() => undefined)
+          const blob = await fetchRemoteBlob(remote)
+          if (cancelled) {
             return
           }
+          objectUrl = URL.createObjectURL(blob)
+          setFileUrl({ key, url: objectUrl, mime: blob.type || '' })
+          await saveFiles([{ id, blob }]).catch(() => undefined)
+          return
         } catch {
           // 取不回原件就退回票据地址，某些环境仍能直接显示
         }
       }
       if (!cancelled) {
-        setFileUrl({ key, url: remote })
+        setFileUrl({ key, url: remote, mime: '' })
       }
     })
     return () => {
@@ -62,13 +87,13 @@ const useFileUrl = (id: string, storageId?: string | null, active = true) => {
         URL.revokeObjectURL(objectUrl)
       }
     }
-  }, [id, storageId, key, active])
-  return fileUrl?.key === key ? fileUrl.url : undefined
+  }, [id, storageId, key, active, remoteUrl])
+  return fileUrl?.key === key ? fileUrl : null
 }
 
 /**
  * 附件进入视口附近才开始加载原件地址。
- * 服务器优先模式下从服务器拉回的会话可能带几十个附件，全部签票据会浪费带宽。
+ * 从服务器拉回的会话可能带几十个附件，全部签票据会浪费带宽。
  */
 const useInViewport = (rootMargin = '240px') => {
   const [node, setNodeState] = useState<HTMLElement | null>(null)
@@ -156,7 +181,9 @@ export const MessageFile = ({
 }) => {
   const t = useTranslate()
   const { setNode, visible } = useInViewport()
-  const url = useFileUrl(file.id, file.storageId, visible)
+  const resource = useFileUrl(file.id, file.storageId, visible, file.remoteUrl)
+  const url = resource?.url
+  const fetchedMime = resource?.mime ?? ''
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
   const upload = useUploadState(file)
   const uploading = upload?.status === 'uploading'
@@ -165,8 +192,15 @@ export const MessageFile = ({
   const errorText = failed ? t(upload.error.key, upload.error.params) : undefined
 
   const retry = retryable ? onRetry : null
+  // 旧版本导入的会话可能把图片记成 isImage:false，渲染时再按名字/MIME 兜底
+  const isImageFile = isImageAttachment({
+    isImage: file.isImage,
+    mime: file.mimeType,
+    name: file.name,
+    detectedMime: fetchedMime,
+  })
 
-  if (file.isImage && url !== null) {
+  if (isImageFile && url !== null) {
     const preview = url ? (
       failedUrl === url ? (
         <span className={styles.failedIcon} role="img" aria-label={file.name}>

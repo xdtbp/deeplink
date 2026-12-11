@@ -30,6 +30,35 @@
   margin: 4px 0 2px;
 }
 
+/* 应用内下载：状态文案 + 进度条（百分比由原生侧推送） */
+.progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 2px 0;
+}
+
+.progressText {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.bar {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-skeleton, rgba(0, 0, 0, 0.08));
+  overflow: hidden;
+}
+
+.bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--dsw-alias-brand-primary, #4d6bfe);
+  transition: width 0.25s;
+}
+
 .actions {
   display: flex;
   align-items: center;

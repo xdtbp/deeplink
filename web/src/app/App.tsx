@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslate } from '../i18n/index.js'
 import { setAuthRoute, useSettings } from '../services/settings.js'
 import { useAccount } from '../services/account.js'
@@ -29,12 +29,17 @@ import {
 } from '../components/settings/settingsDialogState.js'
 import { DisclaimerGate, isDisclaimerAccepted } from '../components/onboarding/DisclaimerGate.js'
 import { isOnboarded, Onboarding } from '../components/onboarding/Onboarding.js'
+import { InterfaceTour } from '../components/onboarding/InterfaceTour.js'
+import { buildTourDemoSession } from '../components/onboarding/tourDemo.js'
+import { useGuide } from '../services/guide.js'
+import { startRelayHealthCheck } from '../services/relayHealth.js'
 import { SettingsDialog } from '../components/settings/SettingsDialog.js'
 import { UpdateDialog } from '../components/update/UpdateDialog.js'
 import { checkUpdate, skippedVersion, skipVersion, type UpdateInfo } from '../services/update.js'
 import { startBalanceRefresh } from '../services/balanceRefresh.js'
 import { Toast } from '../components/base/Toast.js'
 import { showToast } from '../components/base/toastState.js'
+import { SessionErrorBoundary } from '../components/base/SessionErrorBoundary.js'
 import { onUploadNotice } from '../services/attachments.js'
 import { log, logError } from '../services/log.js'
 import { Button } from '../components/base/Button.js'
@@ -53,10 +58,12 @@ import {
   SETTLE_RATIO,
 } from '../components/sider/mobileSiderState.js'
 import { MobileSider, Sider } from '../components/sider/Sider.js'
-import { Modal } from '../components/base/Modal.js'
-import { useRelay, syncServer, type RelayServer } from '../services/relay.js'
-import { hasRemoteChanges, syncAllRelays, syncWithRelay } from '../services/relaySync.js'
-import { startLiveSync, stopLiveSync } from '../services/liveSync.js'
+import { SYNC_DISABLED, syncServer, useRelay } from '../services/relay.js'
+import { useSources } from '../services/client/sources.js'
+import { LOCAL_ACCOUNTS_EVENT, syncAmbientLocalAuth } from '../services/localAccounts.js'
+import { SessionMetaDialog } from '../components/client/SessionMetaDialog.js'
+import { TransferDialog } from '../components/client/TransferDialog.js'
+import { BalanceSheet } from '../components/sider/BalanceSheet.js'
 import styles from './App.module.css'
 
 export const App = () => {
@@ -72,14 +79,16 @@ export const App = () => {
   const [showOnboarding, setShowOnboarding] = useState(
     () => !isOnboarded() && !useSettings.getState().apiKey
   )
+  const guideOnboarding = useGuide((state) => state.onboarding)
+  const tourActive = useGuide((state) => state.tour)
   // 移动端侧边栏以独立抽屉管理开合状态
   const siderCollapsed = useSettings((state) => state.siderCollapsed) && !isMobile
   const ready = useChatStore((state) => state.ready)
   /** 同步服务器换了、或第一次配置中继后，都要重连 SSE */
   const syncServerId = useRelay((state) => state.syncServerId)
   const relayIds = useRelay((state) => state.servers.map((server) => server.id).join(','))
-  /** 启动时发现中继有更新的会话：询问是否同步（与更新弹窗互斥，先更新后同步） */
-  const [syncAsk, setSyncAsk] = useState<RelayServer | null>(null)
+  /** v3：当前数据源（本地 / 中继 API / DS 账号）；界面完全共用本地这套会话视图 */
+  const activeSource = useSources((state) => state.activeSource)
   /** 侧边栏拖动时直接写这个元素的 transform，不走 React 渲染 */
   const mainRef = useRef<HTMLElement>(null)
   const initError = useChatStore((state) => state.initError)
@@ -93,6 +102,12 @@ export const App = () => {
   const sessionLoadError = useChatStore((state) =>
     state.activeId === null ? false : state.sessionLoadErrors[state.activeId] === true
   )
+  // 界面引导只展示示例会话，不把用户真实历史暴露给引导流程
+  const tourSession = useMemo(
+    () => (tourActive ? buildTourDemoSession(t) : null),
+    [tourActive, t]
+  )
+  const displaySession = tourActive ? tourSession ?? undefined : session
   // 原生壳的键盘/系统栏由 MainActivity 处理，JS 不再二次收窄
   const frameRef = useMobileViewport(isMobile && !hasNativeShell())
   const streaming = useChatStore((state) =>
@@ -402,49 +417,122 @@ export const App = () => {
     return () => window.clearTimeout(timer)
   }, [])
 
-  // 启动同步：开了「始终同步」就静默拉取，否则先问一句
+  // 切换「中继服务器」后旧服务器的账号/列表/模型缓存都作废，避免串数据
+  const prevSyncServerIdRef = useRef(syncServerId)
   useEffect(() => {
-    if (!ready || !disclaimerAccepted) {
+    if (prevSyncServerIdRef.current === syncServerId) {
       return
     }
-    // 只在「同步服务器」上做启动检查与同步，其它中继只做接口分流
-    const server = syncServer()
-    if (!server) {
-      return
-    }
-    if (useRelay.getState().alwaysSync) {
-      void syncAllRelays().then((results) => {
-        const pulled = results.reduce((sum, item) => sum + item.pulled, 0)
-        if (pulled > 0) {
-          showToast({ key: 'relaySynced', params: { pulled: String(pulled), pushed: '0' } })
-        }
-      })
-      return
-    }
-    let cancelled = false
-    void (async () => {
-      if (await hasRemoteChanges(server)) {
-        if (!cancelled) {
-          setSyncAsk(server)
-        }
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [ready, disclaimerAccepted])
+    prevSyncServerIdRef.current = syncServerId
+    useSources.setState({
+      ready: false,
+      bootstrap: null,
+      identity: null,
+      sessions: {},
+      models: {},
+      balance: {},
+    })
+  }, [syncServerId])
 
-  // 实时同步：配了同步服务器就订阅 SSE，与「始终同步」开关无关（后者只管启动时是否全量拉取）
+  // 中继连接性：启动检查一次，之后每 10 秒静默刷新状态
   useEffect(() => {
-    if (!ready || !disclaimerAccepted) {
+    startRelayHealthCheck()
+  }, [])
+
+  // 本地源使用所选本地账号的凭证；远程源清空，避免附件上传串用本地账号
+  useEffect(() => {
+    syncAmbientLocalAuth(activeSource === 'local')
+  }, [activeSource])
+
+  // 接口管理里换账号 / 禁用账号后，本地上传等隐式请求也要跟着换凭证
+  useEffect(() => {
+    const sync = () => {
+      syncAmbientLocalAuth(useSources.getState().activeSource === 'local')
+      useSources.getState().syncNativeSources()
+    }
+    window.addEventListener(LOCAL_ACCOUNTS_EVENT, sync)
+    return () => window.removeEventListener(LOCAL_ACCOUNTS_EVENT, sync)
+  }, [])
+
+  // 本地 DS 网页账号：不依赖中继，启动时并入数据源
+  useEffect(() => {
+    if (!disclaimerAccepted) {
       return
     }
-    if (!syncServer()) {
+    useSources.getState().syncNativeSources()
+  }, [disclaimerAccepted])
+
+  // v3 数据源：免责同意后拉一次 bootstrap（账号列表 / 身份 / 迁移矩阵）
+  // 本地账号启动时不请求中继，等用户切到服务器账号或打开账号列表时再拉
+  useEffect(() => {
+    if (!disclaimerAccepted) {
       return
     }
-    startLiveSync()
-    return () => stopLiveSync()
-  }, [ready, disclaimerAccepted, syncServerId, relayIds])
+    if (useSources.getState().activeSource === 'local') {
+      return
+    }
+    void useSources.getState().connect()
+  }, [disclaimerAccepted, relayIds, syncServerId, activeSource])
+
+  // 「中继服务器」设为禁用：所有中继功能关闭，账号切换也不可用，回到本地账号
+  useEffect(() => {
+    if (syncServerId !== SYNC_DISABLED) {
+      return
+    }
+    const sources = useSources.getState()
+    if (sources.activeSource === 'local') {
+      return
+    }
+    useChatStore.setState({ activeId: null })
+    sources.setActiveSource('local')
+  }, [syncServerId])
+
+  // 回到前台时刷新账号列表与当前源数据
+  /**
+   * 切换账号会清空选中（避免两个源串会话），但回到本地账号时应回到上次打开的会话：
+   * 非本地期间记住最后一个本地会话，切回本地时恢复。
+   */
+  const lastLocalIdRef = useRef<string | null>(null)
+  useEffect(
+    () =>
+      useChatStore.subscribe((state) => {
+        if (useSources.getState().activeSource === 'local' && state.activeId) {
+          lastLocalIdRef.current = state.activeId
+        }
+      }),
+    []
+  )
+  useEffect(() => {
+    if (activeSource !== 'local') {
+      return
+    }
+    const target = lastLocalIdRef.current
+    if (!target) {
+      return
+    }
+    const state = useChatStore.getState()
+    if (state.activeId === null && Object.hasOwn(state.sessionCache, target)) {
+      selectSession(target)
+    }
+  }, [activeSource])
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') {
+        return
+      }
+      if (!disclaimerAccepted || !syncServer()) {
+        return
+      }
+      // 本地账号不回后台刷新中继账号数据
+      if (useSources.getState().activeSource === 'local') {
+        return
+      }
+      void useSources.getState().refreshSources()
+      void useSources.getState().refreshActive()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [disclaimerAccepted])
 
   // 布局与偏好变化记一笔：排障时能对上是手机还是宽屏、什么语言和字号
   useEffect(() => {
@@ -493,11 +581,11 @@ export const App = () => {
   // 同意免责且不在引导中、并且本地数据已就绪时才检查凭据：
   // 省得初始化还没跑完就弹出「配置 API Key / 登录」的窗口
   useEffect(() => {
-    if (!ready || !disclaimerAccepted || showOnboarding) {
+    if (!ready || !disclaimerAccepted || showOnboarding || guideOnboarding || tourActive) {
       return
     }
     ensureApiKey()
-  }, [ready, disclaimerAccepted, showOnboarding])
+  }, [ready, disclaimerAccepted, showOnboarding, guideOnboarding, tourActive])
 
   // 退到后台被打断的回答：回到前台自动续写一次，不用用户手动点
   const resumedRef = useRef(new Set<string>())
@@ -541,10 +629,10 @@ export const App = () => {
   }, [previewImage])
 
   // 免责 / 引导等启动门槛展示期间，返回键只消费事件，不退出应用
-  const gateRef = useRef(!disclaimerAccepted || showOnboarding)
+  const gateRef = useRef(!disclaimerAccepted || showOnboarding || guideOnboarding || tourActive)
   useEffect(() => {
-    gateRef.current = !disclaimerAccepted || showOnboarding
-  }, [disclaimerAccepted, showOnboarding])
+    gateRef.current = !disclaimerAccepted || showOnboarding || guideOnboarding || tourActive
+  }, [disclaimerAccepted, showOnboarding, guideOnboarding, tourActive])
 
   // 暴露给原生返回键：优先关闭弹层，返回 true 表示已处理，false 交给原生退出
   useEffect(() => {
@@ -608,7 +696,7 @@ export const App = () => {
     <>
       <div ref={frameRef} className={styles.frame}>
         {isMobile ? <MobileSider /> : siderCollapsed ? null : <Sider />}
-        <main ref={mainRef} className={styles.main}>
+        <main ref={mainRef} className={styles.main} data-tour="main">
           {saveError ? (
             <div className={styles.saveError} role="alert">
               <span>{t('sessionSaveFailed')}</span>
@@ -625,12 +713,14 @@ export const App = () => {
           <div className={styles.content}>
             {siderCollapsed ? <CollapsedSider /> : null}
             {!loading ? (
-              session ? (
-                <SessionView
-                  session={session}
-                  streaming={streaming}
-                  siderCollapsed={siderCollapsed}
-                />
+              displaySession ? (
+                <SessionErrorBoundary resetKey={displaySession.id}>
+                  <SessionView
+                    session={displaySession}
+                    streaming={tourActive ? false : streaming}
+                    siderCollapsed={siderCollapsed}
+                  />
+                </SessionErrorBoundary>
               ) : (
                 <Welcome />
               )
@@ -673,10 +763,19 @@ export const App = () => {
       </div>
       {!disclaimerAccepted ? (
         <DisclaimerGate onAccept={() => setDisclaimerAccepted(true)} />
-      ) : showOnboarding ? (
-        <Onboarding onDone={() => setShowOnboarding(false)} />
+      ) : showOnboarding || guideOnboarding ? (
+        <Onboarding
+          onDone={() => {
+            setShowOnboarding(false)
+            useGuide.getState().finishOnboarding()
+          }}
+        />
       ) : null}
       <SettingsDialog />
+      {tourActive ? <InterfaceTour /> : null}
+      <SessionMetaDialog />
+      <TransferDialog />
+      <BalanceSheet />
       {updateInfo ? (
         <UpdateDialog
           info={updateInfo}
@@ -686,45 +785,6 @@ export const App = () => {
             setUpdateInfo(null)
           }}
         />
-      ) : null}
-      {syncAsk && !updateInfo ? (
-        <Modal
-          title={t('relaySyncAskTitle')}
-          closable
-          onClose={() => setSyncAsk(null)}
-          footer={
-            <>
-              <Button variant="outlined" size="m" onClick={() => setSyncAsk(null)}>
-                {t('relaySyncLater')}
-              </Button>
-              <Button
-                size="m"
-                onClick={() => {
-                  const server = syncAsk
-                  setSyncAsk(null)
-                  void syncWithRelay(server.id)
-                    .then((result) =>
-                      showToast({
-                        key: 'relaySynced',
-                        params: { pulled: String(result.pulled), pushed: String(result.pushed) },
-                      })
-                    )
-                    .catch((error: unknown) =>
-                      showToast({
-                        key: 'relaySyncFailed',
-                        params: { message: error instanceof Error ? error.message : String(error) },
-                        type: 'error',
-                      })
-                    )
-                }}
-              >
-                {t('relaySyncNow')}
-              </Button>
-            </>
-          }
-        >
-          <p>{t('relaySyncAskBody', { name: syncAsk.name })}</p>
-        </Modal>
       ) : null}
       {previewImage ? (
         <div

@@ -1,7 +1,9 @@
 import { translate, type TranslationMessage } from '../../i18n/index.js'
 import { log, logError } from '../log.js'
 import { relayFor } from '../relay.js'
+import type { LocalAuthOverride } from './auth.js'
 import { resolveAuth } from './auth.js'
+import { authForInterface, resolveServiceRefs } from '../interfaceTargets.js'
 import { readMessageEvent } from './parseEvent.js'
 import { readServerSentEvents } from './sse.js'
 import type {
@@ -158,6 +160,24 @@ export const getBalanceByApiKey = async (
   return (await response.json()) as BalanceResponse
 }
 
+const parseAuths = async (apiKey: string) => {
+  const refs = resolveServiceRefs('parse')
+  const list: { base: string | null; headers: Record<string, string> }[] = []
+  for (const ref of refs) {
+    try {
+      const auth = await authForInterface(ref, 'anthropic')
+      list.push({ ...auth, headers: { ...auth.headers, 'anthropic-beta': 'files-api-2025-04-14' } })
+    } catch {
+      // 跳过不可用接口
+    }
+  }
+  if (list.length === 0) {
+    const auth = await resolveAuth('parse', apiKey, 'anthropic', true)
+    list.push(auth)
+  }
+  return list
+}
+
 /**
  * POST /anthropic/v1/files 上传附件（不设过期时间，会话里的历史附件一直可用）。
  * purpose 为 null 时不传该字段（图片）；purpose 必须排在 file 之前。
@@ -168,28 +188,54 @@ export const uploadFile = async (
   purpose: FilePurpose | null,
   signal?: AbortSignal
 ): Promise<FileObject> => {
-  const form = new FormData()
-  if (purpose) {
-    form.append('purpose', purpose)
+  const auths = await parseAuths(apiKey)
+  let lastError: unknown = new Error('没有可用的文件解析接口')
+  for (const auth of auths) {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError')
+    }
+    const form = new FormData()
+    if (purpose) {
+      form.append('purpose', purpose)
+    }
+    form.append('file', file)
+    try {
+      const response = await request(`${auth.base ?? API_ORIGIN}${ANTHROPIC_PATH}/files`, {
+        method: 'POST',
+        headers: auth.headers,
+        body: form,
+        signal,
+      })
+      return (await response.json()) as FileObject
+    } catch (error) {
+      if (signal?.aborted) {
+        throw error
+      }
+      lastError = error
+    }
   }
-  form.append('file', file)
-  const auth = await resolveAuth('parse', apiKey, 'anthropic', true)
-  const response = await request(`${auth.base ?? API_ORIGIN}${ANTHROPIC_PATH}/files`, {
-    method: 'POST',
-    headers: auth.headers,
-    body: form,
-    signal,
-  })
-  return (await response.json()) as FileObject
+  throw lastError
 }
 
 /** DELETE /anthropic/v1/files/{file_id} */
 export const deleteFile = async (apiKey: string, fileId: string): Promise<void> => {
-  const auth = await resolveAuth('parse', apiKey, 'anthropic', true)
-  await request(`${auth.base ?? API_ORIGIN}${ANTHROPIC_PATH}/files/${encodeURIComponent(fileId)}`, {
-    method: 'DELETE',
-    headers: auth.headers,
-  })
+  const auths = await parseAuths(apiKey)
+  let lastError: unknown = new Error('没有可用的文件解析接口')
+  for (const auth of auths) {
+    try {
+      await request(
+        `${auth.base ?? API_ORIGIN}${ANTHROPIC_PATH}/files/${encodeURIComponent(fileId)}`,
+        {
+          method: 'DELETE',
+          headers: auth.headers,
+        }
+      )
+      return
+    } catch (error) {
+      lastError = error
+    }
+  }
+  throw lastError
 }
 
 const hasFile = (body: CreateMessageRequest) =>
@@ -256,7 +302,9 @@ export async function* streamMessage(
   /** 走中继时带上会话 id，服务端据此抄写聊天记录（capabilities.chatMirror） */
   relaySessionId?: string,
   /** 消息下标 → 该消息附件的归档 id；服务端抄写时回填，不转发上游 */
-  attachmentMap?: Record<string, string[]>
+  attachmentMap?: Record<string, string[]>,
+  /** 本地账号强制凭证（API / DSH） */
+  localAuth?: LocalAuthOverride | null
 ): AsyncGenerator<MessageStreamEvent> {
   const started = Date.now()
   log.info('sse', '发起流式请求', describeMessageRequest(body))
@@ -264,7 +312,21 @@ export async function* streamMessage(
   // 只有直连模型时才让「网页搜索」单独分流。
   const searchable = body.tools?.some((tool) => tool.name === 'deepseek_web_search') ?? false
   const kind = relayFor('chat') ? 'chat' : searchable ? 'search' : 'chat'
-  const auth = await resolveAuth(kind, apiKey, 'anthropic', hasFile(body))
+  let auth: { base: string | null; headers: Record<string, string> } | null = null
+  if (!localAuth && kind === 'search') {
+    const refs = resolveServiceRefs('search')
+    if (refs.length > 0) {
+      try {
+        auth = await authForInterface(refs[0], 'anthropic')
+        if (hasFile(body)) {
+          auth.headers['anthropic-beta'] = 'files-api-2025-04-14'
+        }
+      } catch {
+        auth = null
+      }
+    }
+  }
+  auth ??= await resolveAuth(kind, apiKey, 'anthropic', hasFile(body), localAuth)
   // 会话 id 走 query 而不是自定义头：自定义头会触发 CORS 预检，
   // 服务端 allow-headers 没列它时整个请求会被浏览器拦掉（表现为 Failed to fetch）
   const query = new URLSearchParams()

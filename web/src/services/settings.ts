@@ -14,8 +14,8 @@ export type ThinkingDisplay = 'collapsed' | 'full' | 'latest'
 /** 对话通道：官方 API Key / Harness 登录账号 / 第三方 OpenAI 兼容服务 */
 export type AuthRoute = 'apikey' | 'account'
 
-/** 可选的官方模型 */
-export type ChatModelId = 'deepseek-flash' | 'deepseek-v4-pro'
+/** 当前选中的模型：官方 Flash / Pro，或中继自定义的模型名 */
+export type ChatModelId = string
 
 
 
@@ -34,12 +34,16 @@ type Settings = {
   maxTokens: number | null
   /** 界面字号缩放，1 为标准 */
   fontScale: number
+  /** 聊天区域左右页边距（px）；null 使用媒体查询默认值 */
+  chatPageMargin: number | null
   /** 当前对话走哪条通道；account 需要先登录 Harness 账号 */
   authRoute: AuthRoute
   /** 官方模型选择 */
   model: ChatModelId
   /** 对话走哪台中继；null 表示走账号 / API Key */
   chatRelayId: string | null
+  /** 每个数据源（中继 / DS 账号）选中的模型：sourceId -> model id */
+  sourceModels: Record<string, string>
   siderCollapsed: boolean
   /** 思考过程展示方式 */
   thinkingDisplay: ThinkingDisplay
@@ -56,11 +60,13 @@ const KEYS = {
   reasoningEffort: 'chat-demo:reasoning-effort',
   maxTokens: 'chat-demo:max-tokens',
   fontScale: 'chat-demo:font-scale',
+  chatPageMargin: 'chat-demo:chat-page-margin',
   /** 旧版「默认折叠」开关，仅用于迁移到三态 */
   legacyCollapseThinking: 'chat-demo:collapse-thinking',
   authRoute: 'chat-demo:auth-route',
   model: 'chat-demo:model',
   chatRelay: 'chat-demo:chat-relay',
+  sourceModels: 'chat-demo:source-models',
   siderCollapsed: 'chat-demo:sider-collapsed',
   thinkingDisplay: 'chat-demo:thinking-display',
 } as const
@@ -151,10 +157,38 @@ const initialMaxTokens = (): number | null => {
   return Number.isFinite(value) && value > 0 ? value : null
 }
 
+/** 每个数据源记住自己选过的模型（中继 / DS 账号模型的 id 由服务端下发） */
+const initialSourceModels = (): Record<string, string> => {
+  try {
+    const parsed = JSON.parse(read(KEYS.sourceModels) ?? '{}') as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {}
+    }
+    const out: Record<string, string> = {}
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === 'string' && value) {
+        out[key] = value
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
 /** 字号缩放档位：小 / 标准 / 大 / 特大（整体比旧版更小一档） */
 export const FONT_SCALES = [0.85, 0.95, 1.05, 1.15] as const
 
 /** 默认 0.95（标准）；旧版保存的 1 / 1.1 / 1.25 不在档位内时回落到标准 */
+const initialChatPageMargin = (): number | null => {
+  const raw = read(KEYS.chatPageMargin)
+  if (raw === null || raw.trim() === '') {
+    return null
+  }
+  const value = Number(raw)
+  return Number.isFinite(value) ? Math.min(120, Math.max(0, Math.round(value))) : null
+}
+
 const initialFontScale = (): number => {
   const value = Number(read(KEYS.fontScale))
   return (FONT_SCALES as readonly number[]).includes(value) ? value : 0.95
@@ -171,9 +205,11 @@ export const useSettings = create<Settings>(() => ({
   reasoningEffort: initialReasoningEffort(),
   maxTokens: initialMaxTokens(),
   fontScale: initialFontScale(),
+  chatPageMargin: initialChatPageMargin(),
   authRoute: read(KEYS.authRoute) === 'apikey' ? 'apikey' : 'account',
-  model: read(KEYS.model) === 'deepseek-v4-pro' ? 'deepseek-v4-pro' : 'deepseek-flash',
+  model: read(KEYS.model)?.trim() || 'deepseek-flash',
   chatRelayId: read(KEYS.chatRelay) || null,
+  sourceModels: initialSourceModels(),
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
   thinkingDisplay: initialThinkingDisplay(),
 }))
@@ -187,6 +223,12 @@ export const setLocation = (value: UserLocation | null) => {
   const location = normalizeLocation(value)
   write(KEYS.location, location ? JSON.stringify(location) : null)
   useSettings.setState({ location })
+}
+
+export const setChatPageMargin = (value: number | null) => {
+  const next = value === null ? null : Math.min(120, Math.max(0, Math.round(value)))
+  write(KEYS.chatPageMargin, next === null ? null : String(next))
+  useSettings.setState({ chatPageMargin: next })
 }
 
 export const setThemePreference = (themePreference: ThemePreference) => {
@@ -243,6 +285,13 @@ export const setModel = (model: ChatModelId) => {
 export const setChatRelay = (chatRelayId: string | null) => {
   write(KEYS.chatRelay, chatRelayId)
   useSettings.setState({ chatRelayId })
+}
+
+/** 记住某个数据源选中的模型（sourceId 形如 relay / ds:xxx） */
+export const setSourceModel = (sourceId: string, model: string) => {
+  const next = { ...useSettings.getState().sourceModels, [sourceId]: model }
+  write(KEYS.sourceModels, JSON.stringify(next))
+  useSettings.setState({ sourceModels: next })
 }
 
 export const setSiderCollapsed = (siderCollapsed: boolean) => {

@@ -86,6 +86,13 @@ export const getSiteName = (url: string) => {
   }
 }
 
+/** 官方/上游会在思考与正文里夹带英文搜索状态（Found 14 web pages），展示前统一清掉 */
+export const stripSearchStatus = (text: string | null | undefined) =>
+  String(text ?? '').replace(
+    /(?:Found|Read|Searched)\s+\d+\s+web\s+pages?\s*|(?:找到|已阅读|搜索到)\s*\d+\s*个网页\s*/gi,
+    ''
+  )
+
 const getStatus = (
   result: WebSearchToolResultBlock | WebFetchToolResultBlock | undefined,
   streaming: boolean
@@ -158,17 +165,19 @@ const joinTextBlocks = (
   let markdown = ''
   let text = ''
   for (const block of blocks) {
-    text += block.text
+    // 官方的搜索状态（Found N web pages）不是回答正文，历史/流式都会混进来
+    const cleaned = stripSearchStatus(block.text)
+    text += cleaned
     const indexes = new Set<number>()
     for (const citation of block.citations ?? []) {
       indexes.add(registry.add(citation.url, citation.title, null).index)
     }
-    const body = indexes.size > 0 ? block.text.trimEnd() : block.text
+    const body = indexes.size > 0 ? cleaned.trimEnd() : cleaned
     markdown += body
     for (const index of indexes) {
       markdown += `[citation:${index}]`
     }
-    markdown += block.text.slice(body.length)
+    markdown += cleaned.slice(body.length)
   }
   return { markdown, text }
 }
@@ -236,12 +245,17 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
       return
     }
     if (block.type === 'thinking') {
-      // 相邻思考块沿用同一个圆点和 Markdown；原始块与签名不变。
+      // 兼容历史里用 text 存思考的块（{type:'thinking', text}），缺字段时不能让整页崩掉
+      const rawThinking = block.thinking ?? (block as unknown as { text?: string }).text ?? ''
+      // 相邻思考块沿用同一个圆点和 Markdown；顺手清掉夹带的搜索状态。
+      const thinking = stripSearchStatus(rawThinking)
       if (mergedThinking) {
-        mergedThinking.blocks.push(block)
-      } else if (block.thinking) {
+        if (thinking) {
+          mergedThinking.blocks.push({ ...block, thinking })
+        }
+      } else if (thinking) {
         flushPreamble()
-        mergedThinking = { type: 'thinking', key: `thinking-${index}`, blocks: [block] }
+        mergedThinking = { type: 'thinking', key: `thinking-${index}`, blocks: [{ ...block, thinking }] }
         steps.push(mergedThinking)
       }
       return

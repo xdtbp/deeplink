@@ -27,6 +27,7 @@ export const UserMessage = memo(function UserMessage({
   busy,
   versions,
   onSelectVersion,
+  readOnly = false,
 }: {
   sessionId: string
   message: UserMessageType
@@ -37,6 +38,8 @@ export const UserMessage = memo(function UserMessage({
   busy: boolean
   versions: MessageVersions
   onSelectVersion: SelectMessageVersion
+  /** 远端会话只读：不显示编辑与版本切换 */
+  readOnly?: boolean
 }) {
   const t = useTranslate()
   const [editing, setEditing] = useState(false)
@@ -73,7 +76,9 @@ export const UserMessage = memo(function UserMessage({
             <MessageFile
               key={file.id}
               file={file}
-              onRetry={retryUploadId ? () => retryUpload(sessionId, retryUploadId) : null}
+              onRetry={
+                retryUploadId && !readOnly ? () => retryUpload(sessionId, retryUploadId) : null
+              }
             />
           ))}
         </div>
@@ -116,18 +121,22 @@ export const UserMessage = memo(function UserMessage({
           <div className={styles.bottom}>
             <div className={clsx(styles.actions, isLast && styles.alwaysShow)}>
               {message.content ? <CopyButton text={message.content} /> : null}
-              <IconButton
-                icon={<IconEditOutline16 />}
-                tooltip={t('editMessage')}
-                tooltipPlacement="bottom"
-                disabled={busy}
-                onClick={() => {
-                  setDraft(message.content)
-                  setEditing(true)
-                }}
-              />
+              {readOnly ? null : (
+                <IconButton
+                  icon={<IconEditOutline16 />}
+                  tooltip={t('editMessage')}
+                  tooltipPlacement="bottom"
+                  disabled={busy}
+                  onClick={() => {
+                    setDraft(message.content)
+                    setEditing(true)
+                  }}
+                />
+              )}
             </div>
-            <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
+            {readOnly ? null : (
+              <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
+            )}
           </div>
         </>
       )}

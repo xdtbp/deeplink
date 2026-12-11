@@ -253,13 +253,6 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
-.apiKey {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-bottom: 4px;
-}
-
 .apiKeySaved,
 .apiKeyInput {
   display: flex;
@@ -268,21 +261,6 @@
   height: var(--ds-control-height-xl);
   font-size: 13px;
   line-height: 22px;
-}
-
-.apiKeySaved {
-  justify-content: space-between;
-  padding: 0 10px 0 16px;
-  border-radius: 28px;
-  background-color: var(--dsw-specific-login-input);
-}
-
-.apiKeyMask {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  color: var(--dsw-alias-label-caption);
-  user-select: none;
 }
 
 .apiKeyInput {
@@ -463,28 +441,6 @@
   }
 }
 
-.mobileConfirm {
-  display: block;
-  flex-shrink: 0;
-  width: calc(100% - 16px);
-  height: 52px;
-  margin: 16px 8px 0;
-  border: none;
-  border-radius: 100px;
-  background-color: var(--dsw-alias-button-primary-fill);
-  color: var(--dsw-static-neutral-bluish-00);
-  font: inherit;
-  font-size: 16px;
-  line-height: 23px;
-  font-weight: 500;
-  cursor: pointer;
-
-  &:disabled {
-    opacity: 0.45;
-    cursor: default;
-  }
-}
-
 .importConfirm {
   padding-top: 26px;
   padding-bottom: 24px;
@@ -492,31 +448,6 @@
 
 .importConfirmText {
   color: var(--dsw-alias-label-primary);
-}
-
-.deleteConfirm {
-  max-height: calc(100dvh - 32px);
-  overflow-y: auto;
-}
-
-.deleteActions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-  width: 100%;
-}
-
-@media not all and (min-width: 768px) {
-  .deleteActions > button {
-    min-height: 44px;
-    height: auto;
-    padding-top: 10px;
-    padding-bottom: 10px;
-    white-space: normal;
-    overflow-wrap: anywhere;
-    max-width: 100%;
-  }
 }
 
 @keyframes settingsSheetIn {
@@ -744,21 +675,6 @@
   transform: translateX(17px);
 }
 
-/* 确认弹窗：说明文字 + 底部按钮 */
-.warningText {
-  margin: 0;
-  font-size: 13px;
-  line-height: 21px;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.confirmActions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  width: 100%;
-}
-
 .aboutLogHint {
   margin-top: 2px;
   font-size: 11px;
@@ -766,60 +682,9 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* API Key 输入框内的清除按钮 */
-.apiKeyClear {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: none;
-  color: var(--dsw-alias-label-caption);
-  cursor: pointer;
-
-  &:hover,
-  &:focus-visible {
-    color: var(--dsw-alias-label-primary);
-    background-color: var(--dsw-alias-interactive-bg-hover);
-  }
-}
-
-/* 输入框同一行的蓝色「确定」按钮 */
-.apiKeyRow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .apiKeyRow .apiKeyInput {
   flex: 1;
   min-width: 0;
-}
-
-.apiKeySubmit {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 6px;
-  height: 38px;
-  padding: 0 16px;
-  border: none;
-  border-radius: 100px;
-  background-color: var(--dsw-alias-button-primary-fill);
-  color: var(--dsw-static-neutral-bluish-00);
-  font: inherit;
-  font-size: 14px;
-  font-weight: 500;
-  cursor: pointer;
-
-  &:disabled {
-    opacity: 0.45;
-    cursor: default;
-  }
 }
 
 /* ---------------------------------------------------------- 中继二级页面 */
@@ -1066,6 +931,15 @@
   gap: 8px;
 }
 
+.relayDownloadLink {
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-brand-text);
+  text-decoration: none;
+  word-break: break-all;
+}
+
 .relayRouteRow {
   display: flex;
   align-items: center;
@@ -1082,31 +956,117 @@
   min-width: 0;
 }
 
-.relayHint {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  margin-left: 4px;
-  border-radius: 50%;
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 10px;
-  vertical-align: 1px;
+.routeService {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 14px;
+  margin-top: 6px;
+  box-shadow: inset 0 1px 0 0 var(--dsw-alias-border-l2-darkmode-thin);
 }
 
-.relaySelect {
+.routeServiceHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.routeInterfaceRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.routeIndex {
   flex-shrink: 0;
-  max-width: 150px;
-  height: 34px;
-  padding: 0 10px;
+  width: 18px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  text-align: center;
+}
+
+.routeSelect {
+  flex: 1;
+  min-width: 0;
+}
+
+.routeOrder,
+.routeRemove {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
   border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 12px;
+  border-radius: 8px;
   background: none;
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-secondary);
   font: inherit;
   font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.routeOrder:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.routeRemove {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.routeAdd {
+  align-self: flex-start;
+  padding: 5px 9px;
+  border: 1px dashed var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  background: none;
+  color: var(--dsw-alias-brand-text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.routeAdd:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.routeDsSpeechSelect {
+  flex-shrink: 0;
+  width: 150px;
+}
+
+/* 让下拉触发器撑满容器，右边缘与其他设置项的控件对齐 */
+.routeDsSpeechSelect > button {
+  width: 100%;
+  justify-content: space-between;
+}
+
+.routeInterfaceRow {
+  animation: routeRowIn 0.18s var(--ds-ease-in-out);
+}
+
+@keyframes routeRowIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.routeWarning {
+  margin: 0;
+  font-size: 13px;
+  line-height: 21px;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .relayChoice {
@@ -1157,46 +1117,31 @@
   }
 }
 
-/* 问号提示气泡 */
-.hintWrap {
-  position: relative;
-  display: inline-flex;
-  margin-left: 6px;
-  vertical-align: 1px;
-}
-
-.hintButton {
-  width: 15px;
-  height: 15px;
-  padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 10px;
-  line-height: 15px;
-  cursor: pointer;
-}
-
-.hintBubble {
-  position: absolute;
-  top: 50%;
-  left: calc(100% + 8px);
-  z-index: 6;
-  width: max-content;
-  max-width: 220px;
-  padding: 8px 10px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 10px;
-  background: var(--dsw-alias-bg-layer-3);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
-  color: var(--dsw-alias-label-primary);
-  font-size: 12px;
-  line-height: 17px;
-  transform: translateY(-50%);
-}
-
 /* 用户信息：本地账号头像与昵称 */
+.profileMiniAvatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: linear-gradient(140deg, #4d6bfe, #7a9bff);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.profileMiniAvatarImage {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.profileMiniAvatarFallback {
+  line-height: 1;
+}
+
 .profileEditor {
   display: flex;
   align-items: center;
@@ -1253,6 +1198,44 @@
 
 .hiddenFile {
   display: none;
+}
+
+/* 页边距输入 */
+.marginInputWrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.marginInput {
+  box-sizing: border-box;
+  width: 76px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: none;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+  text-align: right;
+  appearance: textfield;
+
+  &::-webkit-outer-spin-button,
+  &::-webkit-inner-spin-button {
+    margin: 0;
+    appearance: none;
+  }
+
+  &:focus {
+    border-color: var(--dsw-alias-brand-primary);
+    outline: none;
+  }
+}
+
+.marginUnit {
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 /* ---------------------------------------------------------- 图片压缩 */
@@ -1346,128 +1329,6 @@
   justify-content: space-between;
 }
 
-/* 存储占用：总览环形图 + 三项条形 */
-.storageOverview {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  padding: 16px;
-  border-radius: 12px;
-  background: var(--dsw-alias-bg-layer-2);
-  border: 1px solid var(--dsw-alias-border-l2);
-}
-
-.storageDial {
-  position: relative;
-  width: 96px;
-  height: 96px;
-  flex: 0 0 auto;
-}
-
-.storageDial svg {
-  width: 96px;
-  height: 96px;
-  transform: rotate(-90deg);
-}
-
-.storageDialTrack,
-.storageDialLocal,
-.storageDialServer,
-.storageDialCache {
-  fill: none;
-  stroke-width: 10;
-  stroke-linecap: round;
-}
-
-.storageDialTrack {
-  stroke: var(--dsw-alias-border-l2);
-}
-
-.storageDialLocal {
-  stroke: var(--dsw-alias-brand-primary);
-  transition: stroke-dasharray 0.4s var(--ds-ease-in-out);
-}
-
-.storageDialServer {
-  stroke: #f2a03d;
-  transition: stroke-dasharray 0.4s var(--ds-ease-in-out);
-}
-
-.storageDialCache {
-  stroke: var(--dsw-alias-label-tertiary);
-  opacity: 0.8;
-  transition: stroke-dasharray 0.4s var(--ds-ease-in-out);
-}
-
-.storageDialCache {
-  stroke: var(--dsw-alias-label-tertiary);
-  opacity: 0.8;
-  transition: stroke-dasharray 0.4s var(--ds-ease-in-out);
-}
-
-.storageDialText {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-}
-
-.storageDialText strong {
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--dsw-alias-label-primary);
-}
-
-.storageDialText span {
-  font-size: 11px;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.storageLegend {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
-}
-
-.storageLegendRow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.storageLegendRow b {
-  margin-left: auto;
-  font-weight: 600;
-  color: var(--dsw-alias-label-primary);
-}
-
-.storageLegendRow i {
-  width: 8px;
-  height: 8px;
-  border-radius: 3px;
-  flex: 0 0 auto;
-}
-
-.dotLocal {
-  background: var(--dsw-alias-brand-primary);
-}
-
-.dotServer {
-  background: #f2a03d;
-}
-
-.dotCache {
-  background: var(--dsw-alias-label-tertiary);
-  opacity: 0.8;
-}
-
 .storageSection {
   padding: 14px 16px;
   border-radius: 12px;
@@ -1530,19 +1391,6 @@
   transition: width 0.4s var(--ds-ease-in-out);
 }
 
-.storageBar_brand {
-  background: var(--dsw-alias-brand-primary);
-}
-
-.storageBar_server {
-  background: #f2a03d;
-}
-
-.storageBar_cache {
-  background: var(--dsw-alias-label-tertiary);
-  opacity: 0.8;
-}
-
 .storageAction {
   margin-top: 12px;
   width: 100%;
@@ -1580,4 +1428,408 @@
 
 .storageActionDanger span {
   color: var(--dsw-alias-state-error-primary);
+}
+
+/* 置灰不可用的设置项（如非本地源下的用户信息） */
+.cellDisabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* 数据管理 → 中继上游余额：多字段横排 */
+.balanceFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.balanceField {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-2);
+  border: 1px solid var(--dsw-alias-border-l2);
+}
+
+.balanceFieldLabel {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.balanceFieldValue {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* 余额明细：按 API / DSH 分组的账号列表 */
+.balanceDetailsToggle {
+  align-self: flex-start;
+  margin-top: 8px;
+  padding: 2px 0;
+  border: none;
+  background: none;
+  color: var(--dsw-alias-brand-primary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* 明细展开 / 收起：用 grid 行高过渡，两个方向都有动画 */
+.balanceCollapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.22s var(--ds-ease-in-out);
+}
+
+.balanceCollapseOpen {
+  grid-template-rows: 1fr;
+}
+
+.balanceCollapseInner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.balanceGroups {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.balanceAccountGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.balanceGroupTitle {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.balanceAccountRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.balanceAccountRow .balanceFieldLabel {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.balanceAccountRow .balanceFieldValue {
+  flex-shrink: 0;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+/* 拉取全部对话：来源选择 + 进度 + 冲突确认 */
+.pullCell {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 9px;
+  padding: 12px 0;
+}
+
+.pullControls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 选择器占满剩余宽度：Select 的 trigger 自己 flex-shrink: 0，用外层容器约束 */
+.pullSelectWrap {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.pullSelectWrap > button {
+  width: 100%;
+  justify-content: space-between;
+}
+
+.pullProgress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pullCancel {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--dsw-alias-brand-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pullPrompt {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-2);
+  border: 1px solid var(--dsw-alias-border-l2);
+}
+
+.pullPromptTitle {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.pullPromptActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pullErrors {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/* 接口管理：本地多账号（API / DSH / DS 网页） */
+.interfaceNote {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-3);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.interfaceSection {
+  margin-top: 14px;
+}
+
+.interfaceAdd {
+  display: inline-flex;
+  align-items: center;
+  margin: 2px 0 4px;
+  padding: 6px 10px;
+  border: 1px dashed var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: none;
+  color: var(--dsw-alias-brand-primary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.interfaceEmpty {
+  padding: 10px 2px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.interfaceAccount {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 14px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.interfaceHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.interfaceAvatar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--dsw-alias-button-primary-fill);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.interfaceAvatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.interfaceText {
+  flex: 1;
+  min-width: 0;
+}
+
+.interfaceName {
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.interfaceMeta {
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.interfaceActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.interfaceBalance {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-3);
+}
+
+.interfaceBalanceSummary {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.interfaceBalanceRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.interfaceBalanceError {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.interfaceModels {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.interfaceModelsLabel {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.interfaceModelChip {
+  padding: 3px 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  background: none;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+  transition:
+    border-color 0.18s var(--ds-ease-in-out),
+    color 0.18s var(--ds-ease-in-out),
+    background-color 0.18s var(--ds-ease-in-out),
+    transform 0.18s var(--ds-ease-in-out);
+}
+
+.interfaceModelChip:active {
+  transform: scale(0.94);
+}
+
+.interfaceModelChipOn {
+  border-color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-brand-primary);
+  background: var(--dsw-specific-sidebar-nav-item-hover);
+  animation: modelChipOn 0.2s var(--ds-ease-in-out);
+}
+
+@keyframes modelChipOn {
+  from {
+    transform: scale(0.9);
+  }
+
+  to {
+    transform: scale(1);
+  }
+}
+
+.interfaceAccountDisabled {
+  opacity: 0.62;
+}
+
+.interfaceNameDisabled {
+  text-decoration: line-through;
+}
+
+.interfaceForm {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.interfaceFormField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* 本地余额明细：账号类型小标签 */
+.balanceTypeTag {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--dsw-specific-sidebar-nav-item-hover);
+  font-size: 10px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
 }

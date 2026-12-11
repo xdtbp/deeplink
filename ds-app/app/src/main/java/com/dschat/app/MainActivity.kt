@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import org.json.JSONObject
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
@@ -64,7 +65,17 @@ class MainActivity : Activity() {
     private var recordStartedAt = 0L
     private var cameraPhotoUri: Uri? = null
     private var cameraPhotoFile: File? = null
+
+    private var updateApkFile: File? = null
+    @Volatile
+    private var updateDownloading = false
+    private var pendingInstallFile: File? = null
+
     private lateinit var auth: DshAuth
+    private lateinit var localAccounts: LocalAccounts
+    private lateinit var dsEngine: DsWebEngine
+    private var pendingDsAccountId = ""
+    private var pendingDshAdd = false
     private var lastImeBottom = -1
 
     /**
@@ -149,10 +160,53 @@ class MainActivity : Activity() {
                 }
             },
         )
+        localAccounts = LocalAccounts(this) { event, json -> emitLocalEvent(event, json) }
+
+        dsEngine = DsWebEngine(
+            this,
+            root,
+            { id -> localAccounts.tokenFor(id) },
+            { requestId, sessionId -> emitDsChat("meta", JSONObject().put("requestId", requestId).put("sessionId", sessionId)) },
+            { requestId, kind, text ->
+                emitDsChat(
+                    "delta",
+                    JSONObject().put("requestId", requestId).put("kind", kind).put("text", text)
+                )
+            },
+            { requestId, fragment ->
+                emitDsChat(
+                    "search",
+                    JSONObject().put("requestId", requestId).put("fragment", fragment)
+                )
+            },
+            { requestId, usage ->
+                emitDsChat("done", JSONObject().put("requestId", requestId).put("usage", usage))
+            },
+            { requestId, message ->
+                emitDsChat("error", JSONObject().put("requestId", requestId).put("message", message))
+            },
+            { requestId, fileId ->
+                emitDsChat("uploaded", JSONObject().put("requestId", requestId).put("fileId", fileId))
+            },
+            { requestId, message ->
+                emitDsChat("uploadError", JSONObject().put("requestId", requestId).put("message", message))
+            },
+            { requestId, base64, mime ->
+                emitDsChat(
+                    "downloaded",
+                    JSONObject().put("requestId", requestId).put("base64", base64).put("mime", mime)
+                )
+            },
+            { requestId, message ->
+                emitDsChat("downloadError", JSONObject().put("requestId", requestId).put("message", message))
+            },
+        )
 
         webView.addJavascriptInterface(MediaBridge(), "AndroidMedia")
         webView.addJavascriptInterface(ThemeBridge(), "AndroidTheme")
         webView.addJavascriptInterface(AuthBridge(), "AndroidAuth")
+        webView.addJavascriptInterface(LocalAccountsBridge(), "AndroidAccounts")
+        webView.addJavascriptInterface(DsChatBridge(), "AndroidDsChat")
         webView.addJavascriptInterface(FileBridge(), "AndroidFile")
         webView.addJavascriptInterface(PowerBridge(), "AndroidPower")
         webView.addJavascriptInterface(VoiceBridge(), "AndroidVoice")
@@ -252,9 +306,11 @@ class MainActivity : Activity() {
                         }
                         startActivityForResult(intent, REQ_CAMERA)
                     } else {
-                        // 自己构造文档选择器：ACTION_GET_CONTENT 在部分机型上不接受多选，
-                        // ACTION_OPEN_DOCUMENT + EXTRA_ALLOW_MULTIPLE 才能稳定多选
-                        startActivityForResult(buildFilePickerIntent(fileChooserParams), REQ_FILE)
+                        // 纯图片场景优先走相册专用选择器，拿不到再退回自己构造的文档选择器
+                        // （ACTION_GET_CONTENT 在部分机型上不接受多选，自己构造才能稳定多选）
+                        val intent = galleryIntentFor(fileChooserParams)
+                            ?: buildFilePickerIntent(fileChooserParams)
+                        startActivityForResult(intent, REQ_FILE)
                     }
                     true
                 } catch (e: Exception) {
@@ -306,7 +362,14 @@ class MainActivity : Activity() {
             )
         }
 
-        webView.loadUrl("https://appassets.androidplatform.net/www/index.html")
+        // 用版本号打破 index.html 的缓存，升级后不会继续跑旧 JS；静态资源本身带内容哈希
+        val assetVersion = try {
+            val info = packageManager.getPackageInfo(packageName, 0)
+            "${info.versionCode}-${info.lastUpdateTime}"
+        } catch (_: Exception) {
+            System.currentTimeMillis().toString()
+        }
+        webView.loadUrl("https://appassets.androidplatform.net/www/index.html?v=$assetVersion")
 
         // 「导出历史」是 blob: 下载，WebView 自己不会处理，需要转成 base64 交给原生保存。
         // 必须分块传输：整包读成数组在百兆级历史上会直接把渲染进程 OOM 掉。
@@ -406,9 +469,33 @@ class MainActivity : Activity() {
     private fun emitAuth(json: String) {
         // 只记登录状态，令牌本身不落日志
         record("auth", if (json.contains("\"signed-in\"")) "账号状态 signed-in" else "账号状态变更")
+        if (!json.contains("\"signed-in\"") && json.contains("\"error\"")) {
+            pendingDshAdd = false
+        }
         runOnUiThread {
             webView.evaluateJavascript("window.__dshAuth && window.__dshAuth($json)", null)
             if (json.contains("\"signed-in\"")) {
+                if (pendingDshAdd) {
+                    pendingDshAdd = false
+                    try {
+                        val profile = JSONObject(json)
+                        val raw = localAccounts.addDsh(
+                            profile.optString("name", "DSH 账号"),
+                            auth.token(),
+                            profile.optString("avatar", ""),
+                            profile.optString("email", ""),
+                        )
+                        emitDsDshLogin(
+                            try {
+                                JSONObject(raw)
+                            } catch (_: Exception) {
+                                JSONObject().put("ok", false).put("error", "账号保存失败")
+                            }
+                        )
+                    } catch (_: Exception) {
+                        emitDsDshLogin(JSONObject().put("ok", false).put("error", "账号保存失败"))
+                    }
+                }
                 // 浏览器里完成授权后把应用拉回前台
                 try {
                     startActivity(
@@ -419,6 +506,61 @@ class MainActivity : Activity() {
                 } catch (_: Exception) {
                 }
             }
+        }
+    }
+
+    /** 本地账号相关事件回给页面：余额 / DS 列表 / DS 正文 */
+    private fun emitLocalEvent(event: String, json: org.json.JSONObject) {
+        val function = when (event) {
+            "balance" -> "__dsLocalAccountBalance"
+            "dsList" -> "__dsDsList"
+            "dsDetail" -> "__dsDsDetail"
+            "dsProfile" -> "__dsDsProfile"
+            "dsSearch" -> "__dsDsSearch"
+            "dsUsage" -> "__dsDsUsage"
+            else -> return
+        }
+        runOnUiThread {
+            webView.evaluateJavascript("window.$function && window.$function($json)", null)
+        }
+    }
+
+    /** DS 网页登录结果回给页面 */
+    private fun emitDsLogin(json: org.json.JSONObject) {
+        runOnUiThread {
+            webView.evaluateJavascript(
+                "window.__dsDsLogin && window.__dsDsLogin($json)",
+                null,
+            )
+        }
+    }
+
+    /** 新增 DSH 账号的登录结果回给接口管理页 */
+    private fun emitDsDshLogin(json: JSONObject) {
+        runOnUiThread {
+            webView.evaluateJavascript(
+                "window.__dsDshLogin && window.__dsDshLogin($json)",
+                null,
+            )
+        }
+    }
+
+    /** DS 网页聊天事件回给页面 */
+    private fun emitDsChat(event: String, json: org.json.JSONObject) {
+        val function = when (event) {
+            "meta" -> "__dsChatMeta"
+            "delta" -> "__dsChatDelta"
+            "search" -> "__dsChatSearch"
+            "done" -> "__dsChatDone"
+            "error" -> "__dsChatError"
+            "uploaded" -> "__dsChatUploaded"
+            "uploadError" -> "__dsChatUploadError"
+            "downloaded" -> "__dsChatDownloaded"
+            "downloadError" -> "__dsChatDownloadError"
+            else -> return
+        }
+        runOnUiThread {
+            webView.evaluateJavascript("window.$function && window.$function($json)", null)
         }
     }
 
@@ -442,9 +584,140 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 页面是不是只接受图片（相册）：是的话才有必要走相册专用选择器 */
+    private fun isGalleryOnly(params: WebChromeClient.FileChooserParams): Boolean {
+        val accepts = params.acceptTypes.filter { it.isNotBlank() }
+        return accepts.isNotEmpty() && accepts.all { it.startsWith("image/") }
+    }
+
+    /**
+     * 相册专用选择器：纯图片场景用系统相册。
+     * Android 13+ 用 MediaStore.ACTION_PICK_IMAGES（多选带数量上限），否则退回 ACTION_GET_CONTENT。
+     * 非纯图片场景返回 null，由调用方退回 buildFilePickerIntent。
+     */
+    private fun galleryIntentFor(params: WebChromeClient.FileChooserParams): Intent? {
+        if (!isGalleryOnly(params)) {
+            return null
+        }
+        val multiple = params.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
+        if (Build.VERSION.SDK_INT >= 33) {
+            val picker = Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+                type = "image/*"
+                if (multiple) {
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    runCatching { putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, 12) }
+                }
+            }
+            runCatching {
+                if (picker.resolveActivity(packageManager) != null) {
+                    return picker
+                }
+            }
+        }
+        val gallery = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "image/*"
+            addCategory(Intent.CATEGORY_OPENABLE)
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return try {
+            if (gallery.resolveActivity(packageManager) != null) gallery else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun createPhotoFile(): File {
         val dir = File(cacheDir, "photos").apply { mkdirs() }
         return File.createTempFile("capture_", ".jpg", dir)
+    }
+
+    /**
+     * 是否已获得「安装未知应用」授权（Android 8+），查询失败时按已授权处理，交给系统安装器兜底。
+     */
+    private fun canRequestPackageInstalls(): Boolean = try {
+        packageManager.canRequestPackageInstalls()
+    } catch (_: Exception) {
+        true
+    }
+
+    private fun openUnknownSourcesSettings(): Boolean = try {
+        startActivity(
+            Intent(
+                android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName"),
+            ),
+        )
+        true
+    } catch (e: Exception) {
+        record("update", "打开安装授权页失败 ${e.javaClass.simpleName}")
+        false
+    }
+
+    /**
+     * 调起系统安装器安装已下载的 APK；没有「安装未知应用」授权时先跳授权页。 */
+    private fun installApkFile(file: File) {
+        if (!canRequestPackageInstalls()) {
+            pendingInstallFile = file
+            emitJs("window.__dsApkProgress && window.__dsApkProgress('permission',0,0)")
+            openUnknownSourcesSettings()
+            return
+        }
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            record("update", "调起安装器 " + file.name)
+            emitJs("window.__dsApkProgress && window.__dsApkProgress('install',0,0)")
+            startActivity(intent)
+        } catch (e: Exception) {
+            record("update", "调起安装器失败 ${e.javaClass.simpleName}")
+            emitJs("window.__dsApkProgress && window.__dsApkProgress('error',0,0)")
+        }
+    }
+
+    /** 另存一份 APK 到系统「下载/dl」；Android 10+ 走 MediaStore，老系统直接写公共目录。 */
+    private fun copyApkToDownloads(file: File, name: String) {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val relative = android.os.Environment.DIRECTORY_DOWNLOADS + "/dl"
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive")
+                    put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, relative)
+                }
+                // 同名旧包先删掉，否则会生成「xxx (1).apk」一直堆积
+                runCatching {
+                    contentResolver.delete(
+                        android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        "_display_name=? AND relative_path LIKE ?",
+                        // 只删本 App 放在 dl/ 下的包，用前缀匹配
+                        arrayOf(name, "$relative%"),
+                    )
+                }
+                val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    contentResolver.openOutputStream(uri)?.use { output ->
+                        file.inputStream().use { input -> input.copyTo(output) }
+                    }
+                }
+            } else {
+                val dir = File(
+                    android.os.Environment.getExternalStoragePublicDirectory(
+                        android.os.Environment.DIRECTORY_DOWNLOADS,
+                    ),
+                    "dl",
+                )
+                dir.mkdirs()
+                file.copyTo(File(dir, name), overwrite = true)
+            }
+            record("update", "APK 已另存到下载/dl $name")
+        } catch (e: Exception) {
+            record("update", "APK 另存失败 ${e.javaClass.simpleName}")
+        }
     }
 
     override fun onRequestPermissionsResult(
@@ -531,6 +804,30 @@ class MainActivity : Activity() {
                 cameraPhotoUri = null
                 cameraPhotoFile = null
             }
+
+            REQ_DS_LOGIN -> {
+                val token = data?.getStringExtra(DsWebLoginActivity.EXTRA_TOKEN).orEmpty()
+                val targetId = pendingDsAccountId
+                pendingDsAccountId = ""
+                if (resultCode == RESULT_OK && token.isNotBlank()) {
+                    val name = data?.getStringExtra(DsWebLoginActivity.EXTRA_NAME).orEmpty()
+                    val avatar = data?.getStringExtra(DsWebLoginActivity.EXTRA_AVATAR).orEmpty()
+                    val uid = data?.getStringExtra(DsWebLoginActivity.EXTRA_UID).orEmpty()
+                    val raw = if (targetId.isNotBlank()) {
+                        localAccounts.updateDsToken(targetId, token, name, avatar, uid)
+                    } else {
+                        localAccounts.addDs(name, token, avatar, uid)
+                    }
+                    val parsed = try {
+                        org.json.JSONObject(raw)
+                    } catch (_: Exception) {
+                        org.json.JSONObject().put("ok", false).put("error", "账号保存失败")
+                    }
+                    emitDsLogin(parsed)
+                } else {
+                    emitDsLogin(org.json.JSONObject().put("ok", false).put("error", "已取消"))
+                }
+            }
         }
         super.onActivityResult(requestCode, resultCode, data)
     }
@@ -572,6 +869,12 @@ class MainActivity : Activity() {
         webView.onResume()
         webView.resumeTimers()
         ViewCompat.requestApplyInsets(webView)
+        // 从「安装未知应用」授权页回来：授权给了就把刚才挂起的包装上
+        val waiting = pendingInstallFile
+        if (waiting != null && waiting.exists() && canRequestPackageInstalls()) {
+            pendingInstallFile = null
+            installApkFile(waiting)
+        }
     }
 
     /** 系统深色模式切换时通知网页，避免 Activity 重建（manifest 里已声明 uiMode） */
@@ -806,6 +1109,101 @@ class MainActivity : Activity() {
             return if (granted) "granted" else "denied"
         }
 
+        /**
+         * 应用内更新：后台下载 APK，下完另存一份到「下载/dl」并调起系统安装器。
+         * 进度通过 window.__dsApkProgress(state, done, total) 回给前端；
+         * 返回 false 表示已在下载或 url 为空。
+         */
+        @android.webkit.JavascriptInterface
+        fun downloadApk(url: String, name: String): Boolean {
+            if (updateDownloading || url.isBlank()) {
+                return false
+            }
+            val safeName = name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                .ifBlank { "deeplink-update.apk" }
+                .let { if (it.endsWith(".apk", ignoreCase = true)) it else "$it.apk" }
+            updateDownloading = true
+            emitJs("window.__dsApkProgress && window.__dsApkProgress('downloading',0,0)")
+            Thread {
+                val dir = File(cacheDir, "update").apply { mkdirs() }
+                val file = File(dir, safeName)
+                var connection: java.net.HttpURLConnection? = null
+                try {
+                    connection = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 15000
+                        readTimeout = 30000
+                        instanceFollowRedirects = true
+                        setRequestProperty("Accept", "application/octet-stream")
+                        setRequestProperty("User-Agent", "Deeplink-Updater")
+                    }
+                    val code = connection.responseCode
+                    if (code !in 200..299) throw java.io.IOException("HTTP $code")
+                    val total = connection.contentLengthLong
+                    connection.inputStream.use { input ->
+                        file.outputStream().use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            var done = 0L
+                            var lastPercent = -1
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) {
+                                    break
+                                }
+                                output.write(buffer, 0, read)
+                                done += read
+                                val percent = if (total > 0) ((done * 100) / total).toInt() else -1
+                                if (percent != lastPercent) {
+                                    lastPercent = percent
+                                    emitJs(
+                                        "window.__dsApkProgress && " +
+                                            "window.__dsApkProgress('downloading',$done,$total)"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (file.length() <= 0L) {
+                        throw java.io.IOException("empty body")
+                    }
+                    updateApkFile = file
+                    record("update", "APK 下载完成 ${file.length()} bytes")
+                    copyApkToDownloads(file, safeName)
+                    emitJs(
+                        "window.__dsApkProgress && " +
+                            "window.__dsApkProgress('ready',${file.length()},${file.length()})"
+                    )
+                    runOnUiThread { installApkFile(file) }
+                    updateDownloading = false
+                } catch (e: Exception) {
+                    record("update", "APK 下载失败 ${e.javaClass.simpleName}")
+                    runCatching { file.delete() }
+                    emitJs("window.__dsApkProgress && window.__dsApkProgress('error',0,0)")
+                    updateDownloading = false
+                } finally {
+                    runCatching { connection?.disconnect() }
+                }
+            }.start()
+            return true
+        }
+
+        @android.webkit.JavascriptInterface
+        fun installUpdate(): Boolean {
+            val file = updateApkFile
+            if (file == null || !file.exists()) {
+                return false
+            }
+            runOnUiThread { installApkFile(file) }
+            return true
+        }
+
+        /** 当前是否已获得「安装未知应用」授权，前端据此决定按钮文案 */
+        @android.webkit.JavascriptInterface
+        fun canInstallApk(): Boolean = canRequestPackageInstalls()
+
+        /** 主动打开「安装未知应用」授权页 */
+        @android.webkit.JavascriptInterface
+        fun openInstallSettings(): Boolean = openUnknownSourcesSettings()
+
     }
 
     /** Harness 账号：登录 / 刷新 / 退出 */
@@ -822,6 +1220,13 @@ class MainActivity : Activity() {
             auth.signIn()
         }
 
+        /** 接口管理：再登录一个 DSH 账号（成功后存入 LocalAccounts） */
+        @android.webkit.JavascriptInterface
+        fun loginDsh() {
+            pendingDshAdd = true
+            auth.signIn()
+        }
+
         @android.webkit.JavascriptInterface
         fun refresh() {
             auth.refresh()
@@ -830,6 +1235,154 @@ class MainActivity : Activity() {
         @android.webkit.JavascriptInterface
         fun signOut() {
             auth.signOut()
+        }
+    }
+
+    /** 本地多账号（API / DSH / DS 网页）管理：只做增删改查与余额，令牌不出原生层太久 */
+    inner class LocalAccountsBridge {
+        @android.webkit.JavascriptInterface
+        fun list(): String = localAccounts.listJson()
+
+        @android.webkit.JavascriptInterface
+        fun addApi(name: String, key: String, baseUrl: String): String =
+            localAccounts.addApi(name, key, baseUrl)
+
+        @android.webkit.JavascriptInterface
+        fun addDsh(name: String, token: String, avatar: String, email: String): String =
+            localAccounts.addDsh(name, token, avatar, email)
+
+        @android.webkit.JavascriptInterface
+        fun addDs(name: String, token: String, avatar: String): String =
+            localAccounts.addDs(name, token, avatar)
+
+        /** 旧 DS 账号没有昵称/头像时，用官方当前用户接口补一次 */
+        @android.webkit.JavascriptInterface
+        fun refreshDsProfile(accountId: String, force: Boolean) {
+            localAccounts.refreshDsProfile(accountId, force)
+        }
+
+        @android.webkit.JavascriptInterface
+        fun dsSearch(accountId: String, query: String, beforeSeqId: String, requestId: String) {
+            localAccounts.dsSearch(accountId, query, beforeSeqId, requestId)
+        }
+
+        @android.webkit.JavascriptInterface
+        fun dsUsage(accountId: String, requestId: String) {
+            localAccounts.dsUsage(accountId, requestId)
+        }
+
+        /** 打开内置网页登录；accountId 非空表示重新登录已有账号 */
+        @android.webkit.JavascriptInterface
+        fun loginDs(accountId: String) {
+            pendingDsAccountId = accountId
+            startActivityForResult(Intent(this@MainActivity, DsWebLoginActivity::class.java), REQ_DS_LOGIN)
+        }
+
+        @android.webkit.JavascriptInterface
+        fun migrateLegacyApi(key: String): String = localAccounts.migrateLegacyApi(key)
+
+        @android.webkit.JavascriptInterface
+        fun rename(id: String, name: String): String = localAccounts.rename(id, name)
+
+        @android.webkit.JavascriptInterface
+        fun remove(id: String): String = localAccounts.remove(id)
+
+        @android.webkit.JavascriptInterface
+        fun setModels(id: String, modelsJson: String): String =
+            localAccounts.setModels(id, modelsJson)
+
+        @android.webkit.JavascriptInterface
+        fun setDefaultModel(id: String, model: String): String =
+            localAccounts.setDefaultModel(id, model)
+
+        @android.webkit.JavascriptInterface
+        fun setEnabled(id: String, enabled: Boolean): String =
+            localAccounts.setEnabled(id, enabled)
+
+        @android.webkit.JavascriptInterface
+        fun refreshBalance(id: String) {
+            localAccounts.refreshBalance(id)
+        }
+
+        @android.webkit.JavascriptInterface
+        fun dsList(accountId: String, cursor: String, requestId: String) {
+            localAccounts.dsList(accountId, cursor, requestId)
+        }
+
+        @android.webkit.JavascriptInterface
+        fun dsDetail(accountId: String, sessionId: String, requestId: String) {
+            localAccounts.dsDetail(accountId, sessionId, requestId)
+        }
+
+        @android.webkit.JavascriptInterface
+        fun dsAction(
+            accountId: String,
+            sessionId: String,
+            action: String,
+            title: String,
+            pinned: Boolean,
+            requestId: String,
+        ) {
+            localAccounts.dsAction(accountId, sessionId, action, title, pinned, requestId)
+        }
+    }
+
+    /** DS 网页聊天：把页面请求转给隐藏 WebView 引擎 */
+    inner class DsChatBridge {
+        @android.webkit.JavascriptInterface
+        fun start(
+            accountId: String,
+            sessionId: String,
+            prompt: String,
+            thinking: Boolean,
+            search: Boolean,
+            refFileIds: String,
+            requestId: String,
+        ) {
+            dsEngine.start(requestId, accountId, sessionId, prompt, thinking, search, refFileIds)
+        }
+
+        /** 本地 DS 账号的「重新生成」：直接走官方接口，不经过中继服务器 */
+        @android.webkit.JavascriptInterface
+        fun regenerate(
+            accountId: String,
+            sessionId: String,
+            chatMessageId: String,
+            parentMessageId: String,
+            thinking: Boolean,
+            search: Boolean,
+            requestId: String,
+        ) {
+            dsEngine.regenerate(
+                requestId,
+                accountId,
+                sessionId,
+                chatMessageId,
+                parentMessageId,
+                thinking,
+                search,
+            )
+        }
+
+        @android.webkit.JavascriptInterface
+        fun upload(
+            accountId: String,
+            base64: String,
+            name: String,
+            mime: String,
+            requestId: String,
+        ) {
+            dsEngine.upload(requestId, accountId, base64, name, mime)
+        }
+
+        @android.webkit.JavascriptInterface
+        fun download(url: String, requestId: String) {
+            dsEngine.download(url, requestId)
+        }
+
+        @android.webkit.JavascriptInterface
+        fun stop(requestId: String) {
+            dsEngine.stop(requestId)
         }
     }
 
@@ -1481,6 +2034,7 @@ class MainActivity : Activity() {
         private const val PREFS = "ds_settings"
         private const val KEY_WEBVIEW_DEBUG = "webview_debug"
         private const val REQ_APP_PERMISSION = 1006
+        private const val REQ_DS_LOGIN = 1007
         private const val RECORD_RATE = 16000
         private const val MAX_RECORD_MS = 120_000L
         private const val REQ_PICK_ARCHIVE = 1004

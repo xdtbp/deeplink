@@ -88,7 +88,7 @@ export const loadSession = async (id: string): Promise<Session | undefined> =>
 
 /**
  * 批量更新置顶标记。
- * 服务器优先模式下会话正文可能没加载，只更新摘要；正文存在时一起更新，避免下次打开被旧值覆盖。
+ * 正文可能还没加载，只更新摘要；正文存在时一起更新，避免下次打开被旧值覆盖。
  */
 export const setSessionsPinned = async (ids: string[], pinned: boolean): Promise<void> => {
   if (ids.length === 0) {

@@ -1,14 +1,31 @@
 import { useEffect, useRef, useState } from 'react'
-import deepseekLogo from '../../assets/deepseek.svg'
+import clsx from 'clsx'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
-import { signInAccount, useAccount } from '../../services/account.js'
 import {
   appPermissionGranted,
   requestAppPermission,
   type AppPermission,
 } from '../../services/appPermission.js'
-import { setApiKey } from '../../services/settings.js'
+import { createId } from '../../utils/id.js'
+import {
+  addApiAccount,
+  listLocalAccounts,
+  loginDshAccount,
+  loginDsAccount,
+  notifyLocalAccountsChanged,
+  type LocalAccount,
+} from '../../services/localAccounts.js'
+import { useSources } from '../../services/client/sources.js'
+import { useGuide } from '../../services/guide.js'
+import {
+  normalizeUrl,
+  SYNC_DISABLED,
+  testRelay,
+  useRelay,
+  type RelayServer,
+} from '../../services/relay.js'
 import { Button } from '../base/Button.js'
+import { Modal } from '../base/Modal.js'
 import { HistoryProgress } from '../history/HistoryProgress.js'
 import { useHistoryImport } from '../history/useHistoryImport.js'
 import styles from './Onboarding.module.css'
@@ -39,15 +56,44 @@ const markOnboarded = () => {
   }
 }
 
+const AccountLine = ({ account }: { account: LocalAccount }) => (
+  <div className={styles.accountLine}>
+    <span className={styles.accountAvatar}>
+      {account.avatar ? (
+        <img src={account.avatar} alt="" referrerPolicy="no-referrer" />
+      ) : (
+        <span>{(account.name || '?').slice(0, 1).toUpperCase()}</span>
+      )}
+    </span>
+    <span className={styles.accountText}>
+      <span className={styles.accountName}>{account.name}</span>
+      <span className={styles.accountMeta}>
+        {account.type === 'dsh' ? 'DSH' : account.type === 'api' ? 'API Key' : 'DS 网页'}
+      </span>
+    </span>
+  </div>
+)
+
 /**
- * 首次使用引导：欢迎 → 权限申请 → 登录 / 配置 API Key → 导入数据 → 完成。
+ * 首次使用引导：欢迎 → 权限 → 账号/API → 导入 → 中继 → 完成。
  * 每一步都可以跳过，也可以返回上一步；完成后写入本地标记，不再出现。
  */
 export const Onboarding = ({ onDone }: { onDone: () => void }) => {
   const t = useTranslate()
-  const account = useAccount()
   const [step, setStep] = useState(0)
-  const [apiKeyInput, setApiKeyInput] = useState('')
+  const [accounts, setAccounts] = useState<LocalAccount[]>(() => listLocalAccounts())
+  const [dshPending, setDshPending] = useState(false)
+  const [dsPending, setDsPending] = useState(false)
+  const [dsDisclaimer, setDsDisclaimer] = useState(false)
+  const [accountError, setAccountError] = useState('')
+  const [apiName, setApiName] = useState('')
+  const [apiKey, setApiKey] = useState('')
+  const [apiBase, setApiBase] = useState('https://api.deepseek.com')
+  const [relayName, setRelayName] = useState('')
+  const [relayUrl, setRelayUrl] = useState('')
+  const [relaySecret, setRelaySecret] = useState('')
+  const [relayBusy, setRelayBusy] = useState(false)
+  const [relayStatus, setRelayStatus] = useState('')
   const historyImport = useHistoryImport()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [importing, setImporting] = useState(false)
@@ -56,11 +102,14 @@ export const Onboarding = ({ onDone }: { onDone: () => void }) => {
     camera: appPermissionGranted('camera'),
     media: appPermissionGranted('media'),
   }))
+  const relayServers = useRelay((state) => state.servers)
+  const syncServerId = useRelay((state) => state.syncServerId)
+  const saveServer = useRelay((state) => state.saveServer)
+  const setSyncServer = useRelay((state) => state.setSyncServer)
+  const patchServer = useRelay((state) => state.patchServer)
+  const activeRelayId =
+    syncServerId === SYNC_DISABLED ? '' : syncServerId || relayServers[0]?.id || ''
 
-  const signedIn = account.status === 'signed-in'
-  const authorizing = account.status === 'authorizing'
-
-  // 选完文件后直接开始导入（首次引导本地没有数据，无需二次确认）
   useEffect(() => {
     if (historyImport.file) {
       setImporting(true)
@@ -74,8 +123,19 @@ export const Onboarding = ({ onDone }: { onDone: () => void }) => {
     }
   }, [importing, historyImport.busy, historyImport.status])
 
+  const [askTour, setAskTour] = useState(false)
+
   const finish = () => {
+    setAskTour(true)
+  }
+
+  const complete = (withTour: boolean) => {
     markOnboarded()
+    if (withTour) {
+      useGuide.getState().startTour()
+    } else {
+      useGuide.getState().finishOnboarding()
+    }
     onDone()
   }
 
@@ -84,17 +144,98 @@ export const Onboarding = ({ onDone }: { onDone: () => void }) => {
     setGranted((prev) => ({ ...prev, [key]: ok }))
   }
 
-  const saveKey = () => {
-    const key = apiKeyInput.trim()
-    if (!key) {
+  const upsertAccount = (account: LocalAccount) => {
+    setAccounts((current) =>
+      current.some((item) => item.id === account.id)
+        ? current.map((item) => (item.id === account.id ? account : item))
+        : [...current, account]
+    )
+    useSources.getState().syncNativeSources()
+    notifyLocalAccountsChanged()
+  }
+
+  const loginDsh = async () => {
+    setAccountError('')
+    setDshPending(true)
+    try {
+      const result = await loginDshAccount()
+      if (result.ok && result.account) {
+        upsertAccount(result.account)
+      } else {
+        setAccountError(result.error || t('onboardingLoginFailed'))
+      }
+    } finally {
+      setDshPending(false)
+    }
+  }
+
+  const loginDs = async () => {
+    setAccountError('')
+    setDsPending(true)
+    try {
+      const result = await loginDsAccount()
+      if (result.ok && result.account) {
+        upsertAccount(result.account)
+      } else {
+        setAccountError(result.error || t('onboardingLoginFailed'))
+      }
+    } finally {
+      setDsPending(false)
+    }
+  }
+
+  const addApi = () => {
+    setAccountError('')
+    const result = addApiAccount(apiName, apiKey, apiBase)
+    if (!result.ok || !result.account) {
+      setAccountError(result.error || t('onboardingLoginFailed'))
       return
     }
-    setApiKey(key)
-    setStep(3)
+    upsertAccount(result.account)
+    setApiKey('')
   }
 
   const startImport = () => {
     historyImport.pick(() => fileInputRef.current?.click())
+  }
+
+  const saveRelay = async () => {
+    if (!relayUrl.trim() || !relaySecret.trim()) {
+      setRelayStatus(t('onboardingRelayFill'))
+      return
+    }
+    const draft: RelayServer = {
+      id: createId(),
+      name:
+        relayName.trim() ||
+        normalizeUrl(relayUrl).replace(/^https?:\/\//, ''),
+      url: normalizeUrl(relayUrl),
+      key: relaySecret.trim(),
+      userName: '',
+      lastStatus: 'unknown',
+      lastError: '',
+      lastCheckedAt: 0,
+    }
+    saveServer(draft)
+    setSyncServer(draft.id)
+    setRelayBusy(true)
+    setRelayStatus('')
+    try {
+      const result = await testRelay(draft)
+      patchServer(draft.id, {
+        lastStatus: result.ok ? 'ok' : 'error',
+        lastError: result.ok ? '' : result.message,
+        lastCheckedAt: Date.now(),
+      })
+      setRelayStatus(result.ok ? t('onboardingRelaySaved') : result.message)
+      if (result.ok) {
+        setRelayName('')
+        setRelayUrl('')
+        setRelaySecret('')
+      }
+    } finally {
+      setRelayBusy(false)
+    }
   }
 
   const status = historyImport.status
@@ -102,10 +243,11 @@ export const Onboarding = ({ onDone }: { onDone: () => void }) => {
 
   return (
     <div className={styles.overlay} role="dialog" aria-modal="true">
-      <div className={styles.card}>
+      <div className={clsx(styles.card, (step === 2 || step === 4) && styles.cardWide)}>
+        <div key={step} className={styles.stepPane}>
         {step === 0 ? (
           <>
-            <img className={styles.logo} src={deepseekLogo} alt="" />
+            <div className={styles.wordmark}>DeepLink</div>
             <h1 className={styles.title}>{t('onboardingWelcomeTitle')}</h1>
             <p className={styles.desc}>{t('onboardingWelcomeDesc')}</p>
           </>
@@ -139,26 +281,65 @@ export const Onboarding = ({ onDone }: { onDone: () => void }) => {
           <>
             <h1 className={styles.title}>{t('onboardingAccountTitle')}</h1>
             <p className={styles.desc}>{t('onboardingAccountDesc')}</p>
-            {signedIn ? (
-              <div className={styles.signedIn}>{t('onboardingSignedIn')}</div>
-            ) : (
-              <Button variant="outlined" size="m" disabled={authorizing} onClick={signInAccount}>
-                {authorizing ? t('accountAuthorizing') : t('onboardingSignIn')}
+            <div className={styles.sectionCard}>
+              <div className={styles.blockHead}>{t('onboardingAccountsSection')}</div>
+              {accounts.length > 0 ? (
+                <div className={styles.accountList}>
+                  {accounts.map((account) => (
+                    <AccountLine key={account.id} account={account} />
+                  ))}
+                </div>
+              ) : (
+                <p className={styles.hint}>{t('onboardingAccountsEmpty')}</p>
+              )}
+              <div className={styles.accountActions}>
+                <Button variant="outlined" size="m" disabled={dshPending} onClick={() => void loginDsh()}>
+                  {dshPending ? t('interfaceDshLoggingIn') : `+ ${t('onboardingLoginDsh')}`}
+                </Button>
+                <Button
+                  variant="outlined"
+                  size="m"
+                  disabled={dsPending}
+                  onClick={() => setDsDisclaimer(true)}
+                >
+                  {dsPending ? t('interfaceDsLoggingIn') : `+ ${t('onboardingLoginDs')}`}
+                </Button>
+              </div>
+            </div>
+            <div className={styles.sectionCard}>
+              <div className={styles.blockHead}>{t('onboardingAddApiTitle')}</div>
+              <div className={styles.apiGrid}>
+                <input
+                  className={styles.apiKeyInput}
+                  placeholder={t('interfaceApiName')}
+                  value={apiName}
+                  onChange={(event) => setApiName(event.target.value.slice(0, 32))}
+                />
+                <input
+                  className={styles.apiKeyInput}
+                  inputMode="url"
+                  placeholder={t('interfaceApiBase')}
+                  value={apiBase}
+                  onChange={(event) => setApiBase(event.target.value)}
+                />
+                <input
+                  className={clsx(styles.apiKeyInput, styles.apiKeyWide)}
+                  type="password"
+                  autoComplete="off"
+                  placeholder={t('interfaceApiKey')}
+                  value={apiKey}
+                  onChange={(event) => setApiKey(event.target.value)}
+                />
+              </div>
+              <Button
+                size="m"
+                className={styles.fullButton}
+                disabled={!apiKey.trim()}
+                onClick={addApi}
+              >
+                + {t('onboardingAddApi')}
               </Button>
-            )}
-            <div className={styles.apiKeyRow}>
-              <input
-                className={styles.apiKeyInput}
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder={t('onboardingApiKeyPlaceholder')}
-                value={apiKeyInput}
-                onChange={(event) => setApiKeyInput(event.target.value)}
-              />
-              <Button size="m" disabled={!apiKeyInput.trim()} onClick={saveKey}>
-                {t('onboardingSaveKey')}
-              </Button>
+              {accountError ? <p className={styles.hintError}>{accountError}</p> : null}
             </div>
           </>
         ) : null}
@@ -193,21 +374,99 @@ export const Onboarding = ({ onDone }: { onDone: () => void }) => {
           </>
         ) : null}
 
-        {step === 4 ? <h1 className={styles.title}>{t('onboardingDoneTitle')}</h1> : null}
+        {step === 4 ? (
+          <>
+            <h1 className={styles.title}>{t('onboardingRelayTitle')}</h1>
+            <p className={styles.desc}>{t('onboardingRelayDesc')}</p>
+            <div className={styles.sectionCard}>
+              <div className={styles.blockHead}>{t('onboardingRelayConfiguredTitle')}</div>
+              {relayServers.length > 0 ? (
+                <div className={styles.relayList}>
+                  {relayServers.map((server) => (
+                    <button
+                      key={server.id}
+                      type="button"
+                      className={clsx(
+                        styles.relayRow,
+                        activeRelayId === server.id && styles.relayRowActive
+                      )}
+                      onClick={() => setSyncServer(server.id)}
+                    >
+                      <span className={styles.relayText}>
+                        <span className={styles.relayName}>{server.name || server.url}</span>
+                        <span className={styles.relayUrl}>{server.url}</span>
+                      </span>
+                      {activeRelayId === server.id ? (
+                        <span className={styles.relayCurrent}>{t('onboardingRelayCurrent')}</span>
+                      ) : null}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className={styles.hint}>{t('onboardingRelayEmpty')}</p>
+              )}
+            </div>
+            <div className={styles.sectionCard}>
+              <div className={styles.blockHead}>{t('onboardingRelayAddTitle')}</div>
+              <div className={styles.relayFields}>
+                <input
+                  className={styles.apiKeyInput}
+                  placeholder={t('onboardingRelayName')}
+                  value={relayName}
+                  onChange={(event) => setRelayName(event.target.value.slice(0, 32))}
+                />
+                <input
+                  className={styles.apiKeyInput}
+                  inputMode="url"
+                  placeholder={t('onboardingRelayUrl')}
+                  value={relayUrl}
+                  onChange={(event) => setRelayUrl(event.target.value)}
+                />
+                <input
+                  className={styles.apiKeyInput}
+                  type="password"
+                  autoComplete="off"
+                  placeholder={t('onboardingRelayKey')}
+                  value={relaySecret}
+                  onChange={(event) => setRelaySecret(event.target.value)}
+                />
+              </div>
+              <Button
+                size="m"
+                className={styles.fullButton}
+                disabled={relayBusy}
+                onClick={() => void saveRelay()}
+              >
+                {relayBusy ? t('relayTesting') : t('onboardingRelaySave')}
+              </Button>
+              {relayStatus ? <p className={styles.hint}>{relayStatus}</p> : null}
+              <a
+                className={styles.relayDownload}
+                href="https://github.com/xdtbp/deeplink-relay-server"
+                target="_blank"
+                rel="noreferrer"
+              >
+                {t('onboardingRelayDownload')}
+              </a>
+            </div>
+          </>
+        ) : null}
+
+        {step === 5 ? (
+          <>
+            <h1 className={styles.title}>{t('onboardingDoneTitle')}</h1>
+            <p className={styles.desc}>{t('onboardingDoneDesc')}</p>
+          </>
+        ) : null}
+        </div>
 
         <div className={styles.dots} aria-hidden>
-          {[0, 1, 2, 3, 4].map((index) => (
+          {[0, 1, 2, 3, 4, 5].map((index) => (
             <span key={index} className={index === step ? styles.dotActive : styles.dot} />
           ))}
         </div>
       </div>
 
-      {/* 按钮贴屏幕边角：跳过右上、上一步左下、下一步右下 */}
-      {step < 4 ? (
-        <button type="button" className={styles.skipCorner} onClick={() => setStep(step + 1)}>
-          {t('onboardingSkip')}
-        </button>
-      ) : null}
       <div className={styles.bottomBar}>
         {step > 0 ? (
           <button type="button" className={styles.backButton} onClick={() => setStep(step - 1)}>
@@ -218,12 +477,57 @@ export const Onboarding = ({ onDone }: { onDone: () => void }) => {
         )}
         {step === 0 ? (
           <Button onClick={() => setStep(1)}>{t('onboardingStart')}</Button>
-        ) : step === 4 ? (
+        ) : step === 5 ? (
           <Button onClick={finish}>{t('onboardingStartUsing')}</Button>
         ) : (
           <Button onClick={() => setStep(step + 1)}>{t('onboardingNext')}</Button>
         )}
       </div>
+
+      {dsDisclaimer ? (
+        <Modal
+          title={t('onboardingDsDisclaimerTitle')}
+          onClose={() => setDsDisclaimer(false)}
+          footer={
+            <>
+              <Button variant="outlined" size="m" onClick={() => setDsDisclaimer(false)}>
+                {t('cancel')}
+              </Button>
+              <Button
+                size="m"
+                disabled={dsPending}
+                onClick={() => {
+                  setDsDisclaimer(false)
+                  void loginDs()
+                }}
+              >
+                {dsPending ? t('interfaceDsLoggingIn') : t('onboardingDsDisclaimerAccept')}
+              </Button>
+            </>
+          }
+        >
+          <p className={styles.modalText}>{t('onboardingDsDisclaimerBody')}</p>
+        </Modal>
+      ) : null}
+
+      {askTour ? (
+        <Modal
+          title={t('onboardingTourAskTitle')}
+          onClose={() => complete(false)}
+          footer={
+            <>
+              <Button variant="outlined" size="m" onClick={() => complete(false)}>
+                {t('onboardingTourAskSkip')}
+              </Button>
+              <Button size="m" onClick={() => complete(true)}>
+                {t('onboardingTourAskStart')}
+              </Button>
+            </>
+          }
+        >
+          <p className={styles.modalText}>{t('onboardingTourAskBody')}</p>
+        </Modal>
+      ) : null}
     </div>
   )
 }

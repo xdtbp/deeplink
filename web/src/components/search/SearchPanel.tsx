@@ -1,3 +1,5 @@
+import { useEffect, useRef, useState } from 'react'
+import clsx from 'clsx'
 import { useTranslate } from '../../i18n/index.js'
 import { IconCloseOutline16 } from '../base/icons.js'
 import { IconButton } from '../base/IconButton.js'
@@ -5,16 +7,53 @@ import { closeSearchPanel, useSearchPanel } from './searchPanelState.js'
 import { SourceCard } from './SourceCard.js'
 import styles from './SearchPanel.module.css'
 
-/** 右侧「搜索结果」面板 */
+const CLOSE_ANIMATION = 180
+
+/** 右侧「搜索结果」面板；关闭时保留快照播完退出动画 */
 export const SearchPanel = () => {
   const t = useTranslate()
   const entry = useSearchPanel((state) => state.entry)
   const sources = useSearchPanel((state) => state.sources)
-  if (!entry) {
+  const [snapshot, setSnapshot] = useState<{ entry: string; sources: typeof sources } | null>(null)
+  const [closing, setClosing] = useState(false)
+  const timer = useRef(0)
+
+  useEffect(() => {
+    if (timer.current) {
+      window.clearTimeout(timer.current)
+      timer.current = 0
+    }
+    if (entry) {
+      setSnapshot({ entry, sources })
+      setClosing(false)
+      return
+    }
+    if (!snapshot) {
+      return
+    }
+    setClosing(true)
+    timer.current = window.setTimeout(() => {
+      timer.current = 0
+      setClosing(false)
+      setSnapshot(null)
+    }, CLOSE_ANIMATION)
+  }, [entry, sources])
+
+  useEffect(
+    () => () => {
+      if (timer.current) {
+        window.clearTimeout(timer.current)
+      }
+    },
+    []
+  )
+
+  const visible = entry ? { entry, sources } : snapshot
+  if (!visible) {
     return null
   }
   return (
-    <aside className={styles.panel}>
+    <aside className={clsx(styles.panel, closing && styles.closing)}>
       <div className={styles.header}>
         <div role="heading" className={styles.title}>
           {t('searchResult')}
@@ -26,7 +65,7 @@ export const SearchPanel = () => {
         />
       </div>
       <div className={styles.content}>
-        {sources.map((source) => (
+        {visible.sources.map((source) => (
           <SourceCard key={source.url} source={source} className={styles.item} />
         ))}
       </div>

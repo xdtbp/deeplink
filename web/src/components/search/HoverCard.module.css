@@ -8,4 +8,35 @@
   border: 1px solid var(--dsw-alias-border-inverted);
   background: var(--dsw-specific-menu);
   box-shadow: var(--dsw-shadow-lv3);
+  transform-origin: top center;
+  animation: hoverCardIn 0.16s var(--ds-ease-in-out) both;
+
+  &.closing {
+    pointer-events: none;
+    animation: hoverCardOut 0.15s var(--ds-ease-in-out) both;
+  }
+}
+
+@keyframes hoverCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes hoverCardOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+
+  to {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.98);
+  }
 }

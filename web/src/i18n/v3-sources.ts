@@ -1,0 +1,36 @@
+/** v3 多源：账号切换 / 余额弹窗 / 远端会话 / 详情与复制入口 的文案（zh/en 成对） */
+export const v3SourcesZh = {
+  sourceLoading: '正在加载…',
+  sourceSessionsEmpty: '这个账号还没有对话',
+  sourceSessionsLoadFailed: '拉取对话列表失败',
+  sourceSessionsLoading: '正在拉取对话…',
+  sourceSessionsRefreshed: '列表已刷新',
+  sourceSessionsRefreshFailed: '刷新失败：{message}',
+  balanceSheetTitle: '余额详情',
+  balanceSheetRefresh: '刷新',
+  balanceSheetEmpty: '暂无余额数据',
+  balanceSheetUnavailable: '该账号不提供余额查询',
+  balanceSheetFailed: '余额加载失败',
+  balanceSheetUpdatedAt: '更新于',
+  balanceMore: '余额详情',
+  sessionMenuDetails: '详情',
+  sessionMenuTransfer: '复制',
+} as const
+
+export const v3SourcesEn = {
+  sourceLoading: 'Loading…',
+  sourceSessionsEmpty: 'No conversations for this account yet',
+  sourceSessionsLoadFailed: 'Failed to load conversation list',
+  sourceSessionsLoading: 'Loading conversations…',
+  sourceSessionsRefreshed: 'List refreshed',
+  sourceSessionsRefreshFailed: 'Refresh failed: {message}',
+  balanceSheetTitle: 'Balance details',
+  balanceSheetRefresh: 'Refresh',
+  balanceSheetEmpty: 'No balance data',
+  balanceSheetUnavailable: 'Balance is not available for this account',
+  balanceSheetFailed: 'Failed to load balance',
+  balanceSheetUpdatedAt: 'Updated',
+  balanceMore: 'Balance details',
+  sessionMenuDetails: 'Details',
+  sessionMenuTransfer: 'Copy',
+} as const

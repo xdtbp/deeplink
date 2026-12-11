@@ -7,6 +7,8 @@ import {
   type MessageVersions,
 } from '../../services/chat/branches.js'
 import { selectMessageVersion } from '../../services/chat/store.js'
+import { canRegenerateSource } from '../../services/client/dsWeb.js'
+import { useSources } from '../../services/client/sources.js'
 import type { Session } from '../../services/chat/types.js'
 import { closeSearchPanel } from '../search/searchPanelState.js'
 import { IconArrowDown20 } from '../base/icons-extra.js'
@@ -42,10 +44,13 @@ export const MessageList = ({
   session,
   streaming,
   footer,
+  readOnly = false,
 }: {
   session: Session
   streaming: boolean
   footer: React.ReactNode
+  /** 非本地源（中继 / DS 账号）只读渲染：隐藏编辑、重新生成等本地动作 */
+  readOnly?: boolean
 }) => {
   const isMobile = useIsMobile()
   const t = useTranslate()
@@ -57,6 +62,10 @@ export const MessageList = ({
   const scrollTopRef = useRef(0)
   const restoreScrollRef = useRef<{ messageId: string; top: number } | null>(null)
   const messages = getVisibleMessages(session)
+  // 会话没带 source 时回落到当前源，避免「source 为空 → 按钮整块消失」；
+  // 三种来源都支持重新生成，具体走哪条通道由 store.regenerateAnswer 决定
+  const activeSource = useSources((state) => state.activeSource)
+  const canRegenerate = !readOnly || canRegenerateSource(session.source || activeSource)
   const [showScrollButton, setShowScrollButton] = useState(false)
   // 版本表只在「消息结构」变化时重建：流式正文更新只是内容变化，
   // 用 ref 缓存结果，避免每个 token 都多渲染一轮（长回答时尤其明显）。
@@ -273,6 +282,7 @@ export const MessageList = ({
                   key={message.id}
                   sessionId={session.id}
                   message={message}
+                  readOnly={readOnly}
                   retryUploadId={uploadRetryId}
                   isFirst={index === 0}
                   isLast={index === lastIndex || index === lastIndex - 1}
@@ -285,6 +295,8 @@ export const MessageList = ({
                   key={message.id}
                   sessionId={session.id}
                   message={message}
+                  readOnly={readOnly}
+                  canRegenerate={canRegenerate}
                   isLast={index === lastIndex}
                   streaming={streaming && index === lastIndex}
                   busy={streaming}

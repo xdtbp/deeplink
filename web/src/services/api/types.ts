@@ -4,7 +4,8 @@
  * 声明 deepseek_web_search / deepseek_read_url 或设置 safety_check.level 为 high 时进入扩展模式。
  */
 
-export type ChatModel = 'deepseek-flash' | 'deepseek-v4-pro'
+/** 官方只有 Flash / Pro；中继可以自定义模型名，所以是自由字符串 */
+export type ChatModel = string
 
 // ---------- 响应：内容块 ----------
 

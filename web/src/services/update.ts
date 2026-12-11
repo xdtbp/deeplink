@@ -26,7 +26,7 @@ export const getAppVersion = (): string => {
   } catch {
     /* 回退到默认 */
   }
-  return '1.0.0'
+  return '1.1.1'
 }
 
 /** 语义化版本比较：a > b 返回正数，a < b 返回负数，相等返回 0 */
@@ -59,6 +59,12 @@ export type UpdateInfo = {
   links: UpdateLink[]
   /** 版本号来自哪个源；用于排障日志 */
   source: UpdateSource
+  /** 发行版里 APK 附件的直链；拿不到为空（此时只能走下载页） */
+  apkUrl: string
+  /** APK 文件名，下载到本机时用；兜底成 deeplink-v{version}.apk */
+  apkName: string
+  /** APK 字节数，用于进度兜底；未知为 0 */
+  apkSize: number
 }
 
 const releasePage = (source: UpdateSource, version: string): string =>
@@ -66,11 +72,55 @@ const releasePage = (source: UpdateSource, version: string): string =>
     ? `${GITEE_HOME}/releases/tag/v${version}`
     : `${GITHUB_HOME}/releases/tag/v${version}`
 
+type ApkAsset = {
+  url: string
+  name: string
+  size: number
+}
+
+/**
+ * 从发行版附件里挑出 APK：只认 .apk，优先文件名里带版本号的（避免拿到旧包），
+ * 没有就取第一个。Gitee 与 GitHub 字段名不同，两个都认。
+ */
+const pickApk = (assets: unknown, version: string): ApkAsset => {
+  if (!Array.isArray(assets)) {
+    return { url: '', name: '', size: 0 }
+  }
+  const apks = assets
+    .map((item) => {
+      if (!item || typeof item !== 'object') {
+        return null
+      }
+      const asset = item as { name?: unknown; browser_download_url?: unknown; download_url?: unknown; size?: unknown }
+      const name = typeof asset.name === 'string' ? asset.name : ''
+      const url =
+        typeof asset.browser_download_url === 'string'
+          ? asset.browser_download_url
+          : typeof asset.download_url === 'string'
+            ? asset.download_url
+            : ''
+      const size = typeof asset.size === 'number' ? asset.size : 0
+      return name && url ? { name, url, size } : null
+    })
+    .filter((item): item is ApkAsset => item !== null)
+    .filter((item) => /\.apk$/i.test(item.name))
+  if (apks.length === 0) {
+    return { url: '', name: '', size: 0 }
+  }
+  const matched = apks.find((item) => item.name.includes(version))
+  const apk = matched ?? apks[0]
+  return { url: apk.url, name: apk.name, size: apk.size }
+}
+
 type LatestRelease = {
   source: UpdateSource
   version: string
   /** 接口返回的发行版页面，可能为空 */
   page: string
+  /** 附件里的 APK 直链（可能为空） */
+  apkUrl: string
+  apkName: string
+  apkSize: number
 }
 
 /** 读某个源的最新发行版；网络错误、超时、限流都当作「这个源没有结果」，不抛错 */
@@ -85,16 +135,24 @@ const fetchLatest = async (source: UpdateSource, endpoint: string): Promise<Late
     if (!response.ok) {
       return null
     }
-    const data = (await response.json()) as { tag_name?: unknown; html_url?: unknown }
+    const data = (await response.json()) as {
+      tag_name?: unknown
+      html_url?: unknown
+      assets?: unknown
+    }
     const tag = typeof data.tag_name === 'string' ? data.tag_name : ''
     const version = tag.replace(/^v/i, '').trim()
     if (!version) {
       return null
     }
+    const apk = pickApk(data.assets, version)
     return {
       source,
       version,
       page: typeof data.html_url === 'string' ? data.html_url : '',
+      apkUrl: apk.url,
+      apkName: apk.name || `deeplink-v${version}.apk`,
+      apkSize: apk.size,
     }
   } catch {
     return null
@@ -135,12 +193,16 @@ export const checkUpdate = async (): Promise<UpdateInfo> => {
       url: github && github.version === version && github.page ? github.page : releasePage('github', version),
     },
   ]
+  const withApk = available.find((item) => item.version === version && item.apkUrl)
   return {
     upToDate: compareVersion(version, getAppVersion()) <= 0,
     version,
     url: links[0].url,
     links,
     source: best.source,
+    apkUrl: withApk?.apkUrl ?? '',
+    apkName: withApk?.apkName || `deeplink-v${version}.apk`,
+    apkSize: withApk?.apkSize ?? 0,
   }
 }
 

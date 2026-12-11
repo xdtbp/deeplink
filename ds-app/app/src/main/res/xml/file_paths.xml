@@ -2,4 +2,6 @@
 <paths>
     <cache-path name="photos" path="photos/" />
     <cache-path name="open" path="open/" />
+
+    <cache-path name="update" path="update/" />
 </paths>

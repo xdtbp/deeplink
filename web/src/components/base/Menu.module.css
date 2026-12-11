@@ -4,7 +4,8 @@
 
 .menu {
   position: fixed;
-  z-index: 900;
+  /* 必须高于设置弹窗（1000）和 Select 菜单（1050） */
+  z-index: 1100;
   box-sizing: border-box;
   min-width: 124px;
   padding: 4px;
@@ -12,6 +13,12 @@
   /* 点击「⋯」后从触发点轻微放大淡入，而不是瞬间弹出 */
   transform-origin: top left;
   animation: menuPopIn 0.16s var(--ds-ease-in-out) both;
+  transform-origin: top left;
+
+  &.closing {
+    pointer-events: none;
+    animation: menuPopOut 0.14s var(--ds-ease-in-out) both;
+  }
   background-color: var(--dsw-specific-menu);
   box-shadow:
     0 0 1px rgba(0, 0, 0, 0.2),
@@ -58,5 +65,17 @@
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes menuPopOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+
+  to {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.97);
   }
 }

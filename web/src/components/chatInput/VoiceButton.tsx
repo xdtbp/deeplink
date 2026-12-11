@@ -62,6 +62,7 @@ export const VoiceButton = ({
           aria-label={label}
           aria-pressed={recording}
           aria-disabled={disabled}
+          data-tour="voice"
           onPointerDown={(event) => {
             if (disabled || event.button !== 0) {
               return

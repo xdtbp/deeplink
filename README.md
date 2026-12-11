@@ -3,150 +3,173 @@
 <p>
   <img alt="license" src="https://img.shields.io/badge/license-MIT-blue.svg" />
   <img alt="platform" src="https://img.shields.io/badge/platform-Android%208.0%2B-3ddc84.svg" />
+  <img alt="web" src="https://img.shields.io/badge/Web-React%2018%20%2B%20TypeScript-3178c6.svg" />
 </p>
 
 ## 简介
 
-Deeplink 是一个面向安卓的 DS 第三方客户端，照着官方手机版的交互重做了一遍：对话、附件、历史记录、多端同步都在一个 App 里。它由轻量 WebView 壳加 React 前端组成，原生层只承担窗口、输入法与相机、文件这些系统能力；数据默认落在本机，需要跨设备时再接入配套的中继服务器。简单说，这是一个能自己拿着用、也能自己部署的私人 DS 客户端。
+Deeplink 是一个面向 Android 的 DS 第三方客户端：轻量 Kotlin WebView 壳 + React 前端。对话、附件、历史、多账号与多端同步都在一个 App 里完成；需要跨设备时再接入配套的中继服务器。
 
-- **第三方项目**：与官方无任何关联，也不代表官方立场；项目名称与图标仅为说明用途，正式分发前请替换为自有素材。
-- **配套中继**：本项目与 <https://github.com/xdtbp/deeplink-relay-server> 配套使用，此配套项目为中继服务器，两者共同构成一个私人的 DS 生态——中继负责接口转发、账号打通与多端同步，客户端负责界面与本地数据。同一台中继也可以接 Web 端 `deeplink-web`。
-- **大量使用 AI**：界面代码、文案、文档、排错基本都在 AI 辅助下完成，本 README 与下面的架构图也是。请把「能跑通」当作最低标准，涉及账号与数据的改动建议自己复核。
+- **第三方项目**：与官方无任何关联；项目名称与图标仅作说明用途，正式分发前请替换为自有素材。
+- **配套中继**：<https://github.com/xdtbp/deeplink-relay-server>。中继负责接口转发、账号打通、DS 网页账号托管与多端同步；不接中继也能单独使用本地账号。
+- **AI 辅助**：界面、文案与文档大量使用 AI 辅助完成。
 
-> 本仓库由此前的老仓库迁移而来，自 v1.0.0 起在此更新，老仓库只保留历史版本存档。
+> 本仓库自 v1.0.0 起在此更新，旧仓库只保留历史版本存档。
 
-## 功能
+## 核心能力
 
-**对话**
+**对话与搜索**
 
-- 流式输出、停止、重新生成、多版本切换、继续生成
-- 深度思考可折叠（默认只展示最新部分），支持联网搜索
-- Markdown、代码高亮、KaTeX 公式、Mermaid 图表
-- 每条回复显示输入输出 token 与金额估算（按官方价格区分高峰 / 空闲，仅供参考）
+- 流式输出、停止、继续生成、重新生成。
+- 深度思考与正文分开渲染，可折叠；联网搜索的来源、摘要与正文引用角标可查看。
+- Markdown、代码高亮、KaTeX、Mermaid；回复底部显示 token 用量与金额估算（仅供参考）。
 
-**输入与附件**
+**账号与数据源**
 
-- 拍照、相册多选、本地文件；大图预览与就地圈画标注
-- 语音输入（按住说话、上滑取消），走官方 ASR
-- 图片压缩：上传前按设置处理，也能批量压缩已保存的聊天图片
+- 三类数据源：**本地**（本机对话与本地账号）、**中继 API**、**DS 网页账号**（服务器 DS / 本地 DS）。
+- 历史、模型、余额按数据源隔离；切换数据源自动拉取对应列表。
+- DS 网页账号为官方实时映射，不在本机保存会话副本；本地 DS 通过隐藏 WebView 直连官方。
 
-**数据与同步**
+**界面与交互**
 
-- 本地 IndexedDB 优先，断网也能翻历史
-- 中继多端同步：SSE 实时推送 + 游标拉增量，置顶、删除、改名都会同步
-- 「服务器优先模式」按需从服务器拉取聊天记录和附件；「拉取全部对话至本地」一次性把正文与附件落地
-- 导入官方导出的历史 ZIP（单条不兼容只跳过），导出分块写入系统「下载」
+- 侧边栏跟手推开，置顶分组、多选、搜索与定位；上千条会话仍可流畅浏览。
+- 浅色 / 深色 / 跟随系统，四档字号，中英双语。
+- 提供首次启动的简单引导。
 
-**界面与移动端**
+## 结构图
 
-- 侧边栏跟手推开主界面，置顶分组、多选批量管理，上千条会话也流畅
-- 浅色 / 深色 / 跟随系统，四档字号，中英双语
-- 返回键逐级关闭弹层，键盘弹出时输入框上移，生成期间后台不中断
+```mermaid
+flowchart TB
+  subgraph APP["Android App"]
+    direction TB
+    SHELL["MainActivity / WebView 壳<br/>权限 · 相机 · 文件 · 录音<br/>返回键 · APK 安装 · 安全区"]
+    DSE["DsWebEngine<br/>本地 DS 隐藏 WebView"]
+    SHELL --- DSE
+  end
 
-<p>
-  <img src="docs/images/chat.png" width="200" alt="对话">
-  <img src="docs/images/sider.png" width="200" alt="侧边栏">
-  <img src="docs/images/settings.png" width="200" alt="设置">
-</p>
+  subgraph WEB["Web 前端 · React + Zustand"]
+    direction TB
+    UI["components<br/>消息 · 输入 · 侧边栏 · 设置 · 引导"]
+    SVC["services<br/>状态与业务"]
+    CHAT["chat<br/>消息 · 分支 · 版本 · 流式累积"]
+    CLIENT["client<br/>数据源适配"]
+    API["api<br/>官方接口 · SSE"]
+    I18N["i18n<br/>中文 / 英文"]
+    UI --> SVC
+    SVC --> CHAT
+    SVC --> CLIENT
+    SVC --> API
+    UI --- I18N
+  end
 
-## 程序结构
+  SHELL <-->|"JS Bridge"| UI
 
+  subgraph LOCAL["本机存储"]
+    IDB["IndexedDB<br/>会话 · 草稿 · 设置"]
+    FILES["本地文件<br/>附件 · 图片"]
+  end
+
+  subgraph REMOTE["远端 / 外部"]
+    OFFICIAL["官方 DeepSeek API"]
+    DSWEB["DS 网页"]
+    RELAY["中继服务器<br/>接口转发 · DS 托管 · 多端同步"]
+  end
+
+  SVC --> IDB
+  SVC --> FILES
+  CLIENT --> OFFICIAL
+  CLIENT --> DSWEB
+  CLIENT --> RELAY
+  DSE <--> DSWEB
 ```
-deeplink/
-├── web/                   前端（React 18 + TypeScript + zustand）
-│   ├── src/app/           应用外壳、主题、视口与安全区
-│   ├── src/components/    界面组件（消息、输入、侧边栏、设置…）
-│   ├── src/services/      业务与数据：对话、附件、同步、中继、更新
-│   ├── src/i18n/          中英文案
-│   └── rspack.config.ts   构建配置
-├── ds-app/                安卓原生壳（Kotlin）
-│   └── app/src/main/java/com/dschat/app/    MainActivity、原生桥、鉴权
-├── scripts/               构建脚本（前端 → 资源 → APK）
-├── docs/                  文档与截图
-└── CHANGELOG.md           版本记录
-```
 
-| 层 | 位置 | 职责 |
+**数据源**
+
+| 数据源 | 会话存放 | 主要通道 |
 | :-- | :-- | :-- |
-| 表现层 | `web/src/components` | 消息流、输入框、侧边栏、设置页，纯 React |
-| 状态与数据 | `web/src/services` | zustand 状态、Dexie/IndexedDB 持久化、会话与附件模型 |
-| 传输层 | `web/src/services/api`、`relay*`、`syncStore` | 直连官方接口，或经中继转发；SSE 解析与增量同步 |
-| 原生层 | `ds-app` | WebView 容器、`window.AndroidApp` 桥（相机、文件、录音、通知、返回键、安装 APK） |
+| 本地 | 本机 IndexedDB | 官方 API / 本地 DSH / API Key |
+| 中继 API | 中继服务器 | 中继 `/api/v1/client/*` |
+| 服务器 DS | 官方网页 | 中继代理官方网页接口 |
+| 本地 DS | 官方网页 | 隐藏 WebView 直连官方 |
 
-前端产物打包进 `ds-app/app/src/main/assets/www`，离线可用；原生壳只提供网页拿不到的能力，业务逻辑全在前端。
+## 目录结构
 
-## 工作架构（中继参与时）
-
-![中继参与时的工作架构](docs/images/architecture.svg)
-
-- **直连**：只填 API Key 时，客户端直接访问官方接口，不经过中继（图中虚线）。
-- **中继**：设备上只存中继令牌，上游 Key 保存在中继；对话、文件、语音都从同一个出口走。
-- **同步**：中继维护 `changes` 自增序列与每会话 `rev`，一台设备的改动按游标增量下发，另一台实时收到 SSE；版本冲突返回 409，由客户端裁决。
-- **附件**：中继归档原件并签发下载票据，客户端按需取；「拉取全部对话至本地」可一次性把正文与附件都存到本地。
-- **不透明**：中继不解析会话内容，payload 对它只是一段 JSON，因此加字段、加消息类型都不用改服务端。
+```text
+deeplink_app/
+├── web/                         React 18 + TypeScript 前端
+│   ├── src/app/                 应用外壳、主题、视口、安全区
+│   ├── src/components/          UI：消息、输入、侧边栏、设置、引导…
+│   ├── src/services/            状态与业务
+│   │   ├── api/                 官方 API、SSE、错误与模型
+│   │   ├── chat/                消息、分支、版本、流式累积、持久化
+│   │   ├── client/              数据源适配：本地 / 中继 / DS
+│   │   ├── markdown/            Markdown、引用与公式
+│   │   └── speech/              语音识别与朗读
+│   ├── src/i18n/                中文 / 英文
+│   └── rspack.config.ts         前端构建配置
+├── ds-app/                      Android 原生壳（Kotlin）
+│   └── app/src/main/java/com/dschat/app/
+│       ├── MainActivity.kt      WebView、桥、返回键、更新与安装
+│       ├── DsWebEngine.kt       本地 DS 隐藏 WebView 与流式对话
+│       ├── DsWebLoginActivity.kt  DS 网页登录
+│       ├── LocalAccounts.kt     本地账号、DS 列表/详情、余额与用量
+│       └── DshAuth.kt           DSH 账号登录
+├── scripts/                     构建脚本：前端 → 资源 → APK
+├── docs/                        构建、功能、同步协议与截图
+├── CHANGELOG.md                 版本记录
+└── README.md
+```
 
 ## 快速开始
 
-1. **下载**：到 [Releases](https://github.com/xdtbp/deeplink/releases)（GitHub）或 [Gitee Releases](https://gitee.com/xdtbp/deeplink/releases)（国内推荐）下载最新 APK，支持 Android 8.0 及以上。
-2. **首次启动**：先看权限用途与免责声明，同意后进入引导页，可完成权限申请、登录或填 API Key、导入历史。
-3. **配置凭证**：登录账号，或在「设置 → 数据管理」填入开放平台 API Key，二者满足其一即可对话。
-4. **可选**：需要多端同步就接一台中继，见下一节；不接也能单独用。
-5. **从源码构建**：Node 22 + pnpm（前端）、JDK 17 + Android SDK（安卓），`scripts/` 下依次执行 `build-web.sh`、`sync-assets.sh`、`build-apk.sh`，细节见 [docs/BUILD.md](docs/BUILD.md)。
+1. **下载安装**：到 [GitHub Releases](https://github.com/xdtbp/deeplink/releases) 或 [Gitee Releases](https://gitee.com/xdtbp/deeplink/releases) 下载最新 APK，支持 Android 8.0+。
+2. **首次启动**：阅读权限说明与免责声明，按引导登录账号 / 填写 API Key / 导入历史。
+3. **开始对话**：登录 DSH 或 DS 网页账号，或在「设置 → 数据管理」填写开放平台 API Key。
+4. **可选**：需要多端同步或服务器 DS 账号时，再配置中继。
 
-> 界面的间距依赖 CSS `flex gap`，WebView 低于 84（2017–2020 年的出厂版本）时部分间距会消失，建议把「Android System WebView」更新到最新。
+### 从源码构建
 
-## 中继服务器配置指南
-
-中继是独立项目：[xdtbp/deeplink-relay-server](https://github.com/xdtbp/deeplink-relay-server)。Node 22+（用内置 `node:sqlite`，零第三方依赖），数据全在一个 `data/` 目录里，Windows / Linux / macOS 都能跑。
-
-**1. 部署中继**
+需要 Node.js 22+、pnpm（corepack）、JDK 17+、Android SDK。
 
 ```bash
-# 首次启动会在控制台打印管理员账号与随机密码
-RELAY_PORT=8443 RELAY_HOST=127.0.0.1 node src/server.mjs
+# 1. 前端
+cd web
+corepack pnpm install
+NODE_ENV=production node node_modules/@rspack/cli/bin/rspack.js build -c rspack.config.ts
 
-# Windows 无窗口启动
-wscript.exe 启动-无窗口.vbs
+# 2. 同步到 Android 工程
+cd ..
+bash scripts/sync-assets.sh
 
-# 开机自启（Windows）
-node scripts/install-autostart.mjs
+# 3. 构建 APK
+cd ds-app
+./gradlew assembleDebug
 ```
 
-默认只监听 `127.0.0.1:8443`，公网使用时保持这样，前置一层 Nginx / Caddy 反代并配上 HTTPS，再把对外地址告诉客户端（中继侧更细的安全建议见该仓库的「公网安全配置指南」）。
+产物：`ds-app/app/build/outputs/apk/debug/app-debug.apk`。更完整的签名与 SDK 说明见 [docs/BUILD.md](docs/BUILD.md)。
 
-**2. 在 WebUI 里配置上游**
+## 中继服务器（可选）
 
-打开 `http://127.0.0.1:8443`，用控制台打印的管理员账号登录，然后：
+中继是独立项目：[xdtbp/deeplink-relay-server](https://github.com/xdtbp/deeplink-relay-server)。Node 22+，数据集中在 `data/`。
 
-- 填上游地址（默认官方 API）与上游 Key；没有 API Key 时也能挂网页版账号
-- 需要多设备时按设备签发令牌（设备授权登录也可以）
+```bash
+# 首次启动会打印管理员账号与随机密码
+RELAY_PORT=8443 RELAY_HOST=127.0.0.1 node src/server.mjs
+```
 
-**3. 客户端接入**
+在客户端「设置 → 数据管理 → 中继服务器配置」中填写地址与中继密钥；地址带协议、不带结尾斜杠。多台中继时指定一台负责同步，其余只做接口分流。
 
-在客户端「设置 → 数据管理 → 同步与附件 → 中继服务器相关」里：
+- **直连**：只填 API Key 时，客户端直接访问官方接口，不经过中继。
+- **中继 API**：设备只保存中继令牌，上游 Key 留在中继；对话、文件、语音走同一出口。
+- **服务器 DS**：中继托管 DS 网页账号，客户端通过中继读取官方会话。
+- **同步**：中继维护 `changes` 与每会话 `rev`，一台设备的改动按游标增量下发，另一台通过 SSE 实时收到。
+- **刷新**：侧边栏下拉即为主动回源；中继 API 重新请求服务器列表，DS 账号重新拉取官方历史列表。
 
-| 设置项 | 作用 |
-| :-- | :-- |
-| 中继服务器配置 | 填地址（形如 `https://relay.example.com`）与令牌 |
-| 同步服务器 | 多台中继时，指定哪一台负责同步；其余只做接口分流 |
-| 服务器优先模式 | 开启后按需从服务器拉取聊天记录和附件 |
-| 拉取全部对话至本地 | 手动一次性下载全部正文与附件，之后断网可翻 |
-| 始终同步最新消息 | 保持长连接，别的设备一改这边就到 |
+## 兼容性
 
-地址要带协议、不带结尾斜杠；反向代理后一般不用再写 `:8443`。
-
-**4. 接口出口**
-
-「接口设置」页里，网页搜索、文件解析、语音服务可以分别选择走账号、走 API Key 或走某台中继；对话出口跟随模型选择。也可以全部指向同一台中继，省事。
-
-**5. 排错**
-
-- `401 / 403`：令牌不对或已失效，在 WebUI 重新签发后回填。
-- 连不上：确认端口放行、协议（HTTP / HTTPS）与地址一致；反代要透传 `Host` 与 `X-Forwarded-Proto`，并关闭响应缓冲，否则流式输出会被攒成一坨。
-- 同步能拉不能推：先看「同步服务器」是否选中了这台。
-- 提示导出接口不可用：中继版本较旧，客户端会自动退回逐条拉取，升级中继即可。
-
-更多协议细节见 [docs/SYNC-PROTOCOL.md](docs/SYNC-PROTOCOL.md)，中继侧设计见 [docs/relay-design.md](docs/relay-design.md)。
+- 建议把 Android System WebView 更新到最新；过低版本缺少部分 CSS `flex gap` 能力，间距会异常。
+- DS 网页账号依赖官方网页接口，接口调整、限频或风控可能影响可用性；客户端会尽量给出明确提示（例如“官方重新生成过于频繁”）。
+- 本项目按 MIT「按现状」提供，不承诺官方接口长期稳定。
 
 ## 许可
 
@@ -157,7 +180,6 @@ node scripts/install-autostart.mjs
 ### 免责声明
 
 - 本项目为个人学习与自用目的开发的第三方客户端，与官方无任何关联。
-- 项目中的产品名称、图标等素材版权归其权利人所有；正式分发前请替换为自有品牌素材，以规避商标风险。
+- 项目中的产品名称、图标等素材版权归其权利人所有；正式分发前请替换为自有品牌素材。
 - 使用账号令牌访问官方接口属于非公开用法，可能随官方策略变化而失效，请自行评估账号风险。
-- 本项目按 MIT 协议「按现状」提供，不对数据丢失、账号异常等后果承担责任。
-- AI 生成内容仅供参考，需自行甄别。
+- AI 生成内容仅供参考，请自行甄别。

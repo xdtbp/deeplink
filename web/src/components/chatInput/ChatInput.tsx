@@ -20,6 +20,7 @@ import { pushBackHandler } from '../../services/backStack.js'
 import { setSearch, setThinking, useSettings } from '../../services/settings.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { useRelay } from '../../services/relay.js'
+import { isFlashLikeModel } from '../../services/relayModels.js'
 import { sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
 import {
   addDraftFiles,
@@ -36,9 +37,20 @@ import { stopReadAloud } from '../../services/speech/readAloud.js'
 import { IconButton } from '../base/IconButton.js'
 import { Tooltip } from '../base/Tooltip.js'
 import { ensureApiKey } from '../settings/settingsDialogState.js'
+import { useSources } from '../../services/client/sources.js'
+import { useGuide } from '../../services/guide.js'
+/** 发送前是否需要本地凭证：本地源要账号/API Key，中继 / DS 账号由中继侧鉴权 */
+const clientReady = () => useSources.getState().activeSource !== 'local' || ensureApiKey()
 import { DragMask, useFileDrop } from './DragMask.js'
 import { showToast } from '../base/toastState.js'
-import { hydratePhotos, refreshPhotos, startPhotoWatcher, usePhotoCache } from '../../services/photoCache.js'
+import {
+  ensurePhotoPermission,
+  hydratePhotos,
+  refreshPhotos,
+  requestPhotoPermission,
+  startPhotoWatcher,
+  usePhotoCache,
+} from '../../services/photoCache.js'
 import { prepareUploadFile } from '../../services/imageCompress.js'
 import { ACCEPT, useUploads } from '../../services/attachments.js'
 import { DraftAttachments } from './DraftAttachments.js'
@@ -48,6 +60,43 @@ import { Spectrum } from './Spectrum.js'
 import { useTranslate } from '../../i18n/index.js'
 import styles from './ChatInput.module.css'
 
+const demoPhoto = (body: string) =>
+  `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">${body}</svg>`
+  )}`
+
+/** 引导期间加号面板使用的示例图片，不读取用户相册 */
+const TOUR_DEMO_PHOTOS = [
+  {
+    id: 'tour-demo-photo-sunset',
+    preview: demoPhoto(
+      '<defs><linearGradient id="a" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#ffb36b"/><stop offset="1" stop-color="#ff6f91"/></linearGradient></defs>' +
+        '<rect width="120" height="120" fill="url(#a)"/><circle cx="78" cy="38" r="17" fill="#fff3c4"/>' +
+        '<path d="M0 82 30 58 55 84 78 66 120 94V120H0Z" fill="#7a4b7e"/>' +
+        '<path d="M0 96 34 78 66 100 92 84 120 100V120H0Z" fill="#4b2d5c"/>'
+    ),
+  },
+  {
+    id: 'tour-demo-photo-ocean',
+    preview: demoPhoto(
+      '<defs><linearGradient id="b" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#9fdcff"/><stop offset="1" stop-color="#2e6fe0"/></linearGradient></defs>' +
+        '<rect width="120" height="120" fill="url(#b)"/><circle cx="38" cy="32" r="14" fill="#ffffff" opacity=".85"/>' +
+        '<path d="M0 74c18-12 30 10 48 0s30 10 48 0 18 8 24 4v42H0Z" fill="#1e4fb8" opacity=".8"/>' +
+        '<path d="M0 92c16-10 28 8 44 0s28 8 44 0 20 6 32 2v26H0Z" fill="#12357e"/>'
+    ),
+  },
+  {
+    id: 'tour-demo-photo-forest',
+    preview: demoPhoto(
+      '<defs><linearGradient id="c" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#c7f0c2"/><stop offset="1" stop-color="#3f9d63"/></linearGradient></defs>' +
+        '<rect width="120" height="120" fill="url(#c)"/><circle cx="92" cy="26" r="11" fill="#fff5bd"/>' +
+        '<path d="M0 84c20-18 40-16 60 0s40 16 60 0v36H0Z" fill="#2f7a4d"/>' +
+        '<circle cx="30" cy="64" r="16" fill="#2e6b42"/><circle cx="54" cy="58" r="20" fill="#3c8a55"/>' +
+        '<circle cx="82" cy="66" r="15" fill="#2e6b42"/>'
+    ),
+  },
+]
+
 /** 输入框：自适应高度的文本框 + 文件 + 深度思考与智能搜索开关 + 语音输入 + 发送 / 停止 */
 export const ChatInput = memo(function ChatInput({ sessionId }: { sessionId: string | null }) {
   // 切换目标时释放录音、转写和 DOM 状态；文字与附件由草稿服务保留。
@@ -56,6 +105,7 @@ export const ChatInput = memo(function ChatInput({ sessionId }: { sessionId: str
 
 const Input = ({ sessionId }: { sessionId: string | null }) => {
   const t = useTranslate()
+  const tourActive = useGuide((state) => state.tour)
   const draft = useDrafts((state) => state.drafts.get(sessionId) ?? EMPTY_DRAFT)
   const { text, attachments } = draft
   const setText = (value: string) => setDraftText(sessionId, value)
@@ -64,14 +114,14 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     (state) => sessionId !== null && Object.hasOwn(state.streaming, sessionId)
   )
   const thinking = useSettings((state) => state.thinking)
-  // Pro 不支持服务端工具（搜索 / 读链接），搜索按钮置灰并说明
-  const proModel = useSettings((state) => state.model) === 'deepseek-v4-pro'
+  // 只有 Flash 系模型支持服务端工具（搜索 / 读链接），其它模型置灰并说明
+  const modelCannotSearch = !isFlashLikeModel(useSettings((state) => state.model))
   const importingHistory = useChatStore((state) => state.importingHistory)
   const isMobile = useIsMobile()
   const search = useSettings((state) => state.search)
   // 网页搜索接口被禁用、或当前模型不支持服务端工具时，按钮保留但不可用；已开启的搜索自动关掉
   const searchBlocked = useRelay((state) => state.routes.search.target === 'disabled')
-  const searchDisabled = searchBlocked || proModel
+  const searchDisabled = searchBlocked || modelCannotSearch
   useEffect(() => {
     if (searchDisabled && search) {
       setSearch(false)
@@ -149,18 +199,20 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   // 相册缓存：常驻比对，新照片静默进缓存；面板里直接用缓存渲染
   const recentPhotos = usePhotoCache((state) => state.photos)
   const freshPhotos = usePhotoCache((state) => state.fresh)
+  const photoPermission = usePhotoCache((state) => state.permission)
   const [rowShift, setRowShift] = useState(false)
 
   useEffect(() => {
     startPhotoWatcher()
   }, [])
 
-  // 打开面板：先渲染缓存，等展开动画播完再比对一次
+  // 打开面板：先渲染缓存，等展开动画播完再比对一次；没授权时顺手申请一次
   useEffect(() => {
     if (!showPanel) {
       return
     }
     hydratePhotos()
+    void ensurePhotoPermission()
     const timer = window.setTimeout(() => refreshPhotos(), 300)
     return () => window.clearTimeout(timer)
   }, [showPanel])
@@ -200,7 +252,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
    * 选中态直接由草稿附件推导，删除缩略图后这里也会同步取消。
    */
   const toggleRecentPhoto = (id: string) => {
-    if (useChatStore.getState().importingHistory || !ensureApiKey()) {
+    if (useChatStore.getState().importingHistory || !clientReady()) {
       return
     }
     const current = getDraft(sessionId).attachments
@@ -233,7 +285,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   }
 
   const acceptFiles = (files: File[]) => {
-    if (files.length === 0 || useChatStore.getState().importingHistory || !ensureApiKey()) {
+    if (files.length === 0 || useChatStore.getState().importingHistory || !clientReady()) {
       return
     }
     // 单张图片先进入圈画标注，标注完成后再作为附件上传。
@@ -269,7 +321,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
 
   const retryFile = useCallback(
     (id: string) => {
-      if (!useChatStore.getState().importingHistory && ensureApiKey()) {
+      if (!useChatStore.getState().importingHistory && clientReady()) {
         retryDraftAttachment(sessionId, id, useSettings.getState().apiKey ?? '')
       }
     },
@@ -325,7 +377,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
       return
     }
     // 文本与上传完成态由提交动作读取最新快照，不使用上一次渲染的草稿。
-    if (!ensureApiKey()) {
+    if (!clientReady()) {
       return
     }
     // 会话列表还在后台初始化：等 ready 再发，别把用户刚打的字吞掉
@@ -353,6 +405,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   return (
     <div
       className={clsx(styles.wrapper, sessionId === null ? styles.home : styles.session)}
+      data-tour="composer"
       onClick={(event) => {
         if (event.target === event.currentTarget) {
           textareaRef.current?.focus({ preventScroll: true })
@@ -417,8 +470,8 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
           </Tooltip>
           <Tooltip
             content={
-              proModel
-                ? t('searchProUnavailable')
+              modelCannotSearch
+                ? t('searchModelUnavailable')
                 : searchBlocked
                   ? t('searchDisabledTip')
                   : t('deactivatedSearchTooltip')
@@ -431,8 +484,8 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
               aria-pressed={search}
               aria-disabled={searchDisabled}
               onClick={() => {
-                if (proModel) {
-                  showToast({ key: 'searchProUnavailable' })
+                if (modelCannotSearch) {
+                  showToast({ key: 'searchModelUnavailable' })
                   return
                 }
                 if (searchBlocked) {
@@ -453,7 +506,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
             disabled={!voice.available}
             seconds={voice.seconds}
             onStart={() => {
-              if (!useChatStore.getState().importingHistory && ensureApiKey()) {
+              if (!useChatStore.getState().importingHistory && clientReady()) {
                 void voice.start()
               }
             }}
@@ -474,6 +527,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
             )}
             icon={<IconPlusOutline20 />}
             tooltip={t('uploadFile')}
+            data-tour="plus"
             disabled={importingHistory}
             onClick={() => {
               if (showPanel) {
@@ -557,10 +611,19 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
         </div>
       </div>
       {showPanel ? (
-        <div ref={panelRef} className={styles.attachPanel}>
-          {recentPhotos.length > 0 ? (
+        <div ref={panelRef} className={styles.attachPanel} data-tour="attach-panel">
+          {!tourActive && photoPermission === 'denied' && recentPhotos.length === 0 ? (
+            <button
+              type="button"
+              className={styles.recentPermission}
+              onClick={() => void requestPhotoPermission()}
+            >
+              {t('attachAllowPhotos')}
+            </button>
+          ) : null}
+          {(tourActive ? TOUR_DEMO_PHOTOS : recentPhotos).length > 0 ? (
             <div className={clsx(styles.recentRow, rowShift && styles.recentRowShift)}>
-              {recentPhotos.map((photo) => {
+              {(tourActive ? TOUR_DEMO_PHOTOS : recentPhotos).map((photo) => {
                 const selected = attachments.some((item) => item.file.name === photoName(photo.id))
                 return (
                   <button
@@ -572,7 +635,11 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
                       selected && styles.recentItemSelected,
                       freshPhotos.includes(photo.id) && styles.recentItemNew
                     )}
-                    onClick={() => toggleRecentPhoto(photo.id)}
+                    onClick={() => {
+                      if (!tourActive) {
+                        toggleRecentPhoto(photo.id)
+                      }
+                    }}
                   >
                     <img src={photo.preview} alt="" decoding="async" />
                     <span className={styles.recentCheck} aria-hidden>

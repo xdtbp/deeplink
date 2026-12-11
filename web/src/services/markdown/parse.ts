@@ -51,7 +51,7 @@ export function toMdAst(
     findAndReplace(
       ast,
       [
-        /\[citation:(\d+)\]/g,
+        /\[!?(?:citation|reference):(\d+)\]/g,
         (_: string, index: string): CitationNode | '' => {
           const source = sourcesByIndex.get(Number(index))
           return source ? { type: 'citation', source } : ''

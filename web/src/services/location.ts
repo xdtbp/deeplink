@@ -17,14 +17,29 @@ export type UserLocation = {
 }
 
 const regions = new Set(regionCodes)
+
+/** Intl.DisplayNames 到 Chrome 81 才有；老 WebView 直接读本地覆盖表，缺失时回退国家代码 */
+const createRegionNames = (locale: 'zh-CN' | 'en-US') => {
+  const DisplayNames = (Intl as unknown as { DisplayNames?: typeof Intl.DisplayNames })
+    .DisplayNames
+  if (typeof DisplayNames !== 'function') {
+    return null
+  }
+  try {
+    return new DisplayNames([locale], { type: 'region' })
+  } catch {
+    return null
+  }
+}
+
 const regionNames = {
-  'zh-CN': new Intl.DisplayNames(['zh-CN'], { type: 'region' }),
-  'en-US': new Intl.DisplayNames(['en-US'], { type: 'region' }),
+  'zh-CN': createRegionNames('zh-CN'),
+  'en-US': createRegionNames('en-US'),
 }
 
 export const getRegionName = (code: string, locale: 'zh-CN' | 'en-US'): string =>
   regions.has(code)
-    ? (regionNameOverrides[locale][code] ?? regionNames[locale].of(code) ?? code)
+    ? (regionNameOverrides[locale][code] ?? regionNames[locale]?.of(code) ?? code)
     : ''
 
 export const normalizeLocation = (value: unknown): UserLocation | null => {

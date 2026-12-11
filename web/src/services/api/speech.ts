@@ -1,5 +1,12 @@
 import { resolveAuth } from './auth.js'
 import { ApiError, API_ORIGIN, request } from './client.js'
+import { useSources } from '../client/sources.js'
+import { isDsSource } from '../client/dsWeb.js'
+import {
+  authForInterface,
+  resolveDsSpeechRef,
+  resolveServiceRefs,
+} from '../interfaceTargets.js'
 
 /**
  * 语音接口：
@@ -9,10 +16,28 @@ import { ApiError, API_ORIGIN, request } from './client.js'
  */
 const TOOLS_PATH = '/v1/tools'
 
-/** 语音服务单独一条分流，可以指到配了 ASR/TTS 的中继上 */
-const toolsBase = async (apiKey: string) => {
-  const auth = await resolveAuth('speech', apiKey, 'bearer')
-  return { base: `${auth.base ?? API_ORIGIN}${TOOLS_PATH}`, headers: auth.headers }
+type SpeechAuth = { base: string | null; headers: Record<string, string> }
+
+/** 语音接口按设置顺序尝试；DS 账号使用单独的语音接口 */
+const speechAuths = async (apiKey: string): Promise<SpeechAuth[]> => {
+  const active = useSources.getState().activeSource
+  const isDs = isDsSource(active)
+  const refs = isDs
+    ? [resolveDsSpeechRef()].filter((ref) => ref !== null)
+    : resolveServiceRefs('speech')
+  const list: SpeechAuth[] = []
+  for (const ref of refs) {
+    try {
+      list.push(await authForInterface(ref, 'bearer'))
+    } catch {
+      // 单个接口不可用就继续下一个
+    }
+  }
+  if (list.length === 0) {
+    const auth = await resolveAuth('speech', apiKey, 'bearer')
+    list.push({ base: auth.base, headers: auth.headers })
+  }
+  return list
 }
 
 export type TtsVoice = 'stella' | 'tide'
@@ -26,31 +51,45 @@ export const transcribe = async (
   audio: Blob,
   signal?: AbortSignal
 ): Promise<string> => {
-  const form = new FormData()
-  form.append('file', audio, 'recording.wav')
-  const { base, headers } = await toolsBase(apiKey)
-  const response = await request(`${base}/asr`, {
-    method: 'POST',
-    headers,
-    body: form,
-    signal,
-  })
-  const raw = await response.text()
-  let body: unknown
-  try {
-    body = JSON.parse(raw)
-  } catch {
-    throw new ApiError('protocol', raw)
+  const auths = await speechAuths(apiKey)
+  let lastError: unknown = new Error('没有可用的语音接口')
+  for (const auth of auths) {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError')
+    }
+    const form = new FormData()
+    form.append('file', audio, 'recording.wav')
+    try {
+      const response = await request(`${auth.base ?? API_ORIGIN}${TOOLS_PATH}/asr`, {
+        method: 'POST',
+        headers: auth.headers,
+        body: form,
+        signal,
+      })
+      const raw = await response.text()
+      let body: unknown
+      try {
+        body = JSON.parse(raw)
+      } catch {
+        throw new ApiError('protocol', raw)
+      }
+      if (
+        typeof body !== 'object' ||
+        body === null ||
+        !('text' in body) ||
+        typeof body.text !== 'string'
+      ) {
+        throw new ApiError('protocol', raw)
+      }
+      return body.text
+    } catch (error) {
+      if (signal?.aborted) {
+        throw error
+      }
+      lastError = error
+    }
   }
-  if (
-    typeof body !== 'object' ||
-    body === null ||
-    !('text' in body) ||
-    typeof body.text !== 'string'
-  ) {
-    throw new ApiError('protocol', raw)
-  }
-  return body.text
+  throw lastError
 }
 
 /** 语音合成：返回裸 PCM 字节流；服务端默认过滤代码块、表格、引用标记与长公式 */
@@ -60,15 +99,29 @@ export const synthesize = async (
   voice: TtsVoice,
   signal: AbortSignal
 ): Promise<ReadableStream<Uint8Array>> => {
-  const { base, headers } = await toolsBase(apiKey)
-  const response = await request(`${base}/tts`, {
-    method: 'POST',
-    headers: { ...headers, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, voice_id: voice, format: 'pcm', filter_markdown: true }),
-    signal,
-  })
-  if (!response.body) {
-    throw new ApiError('protocol', await response.text())
+  const auths = await speechAuths(apiKey)
+  let lastError: unknown = new Error('没有可用的语音接口')
+  for (const auth of auths) {
+    if (signal.aborted) {
+      throw new DOMException('Aborted', 'AbortError')
+    }
+    try {
+      const response = await request(`${auth.base ?? API_ORIGIN}${TOOLS_PATH}/tts`, {
+        method: 'POST',
+        headers: { ...auth.headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, voice_id: voice, format: 'pcm', filter_markdown: true }),
+        signal,
+      })
+      if (!response.body) {
+        throw new ApiError('protocol', await response.text())
+      }
+      return response.body
+    } catch (error) {
+      if (signal.aborted) {
+        throw error
+      }
+      lastError = error
+    }
   }
-  return response.body
+  throw lastError
 }

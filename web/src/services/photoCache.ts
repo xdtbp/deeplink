@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { appPermissionGranted, requestAppPermission } from './appPermission.js'
 
 /**
  * 相册最近照片缓存。
@@ -43,12 +44,15 @@ type PhotoCacheState = {
   fresh: string[]
   /** 缓存第一次填充完成 */
   ready: boolean
+  /** 相册读取权限：未知 / 已授权 / 被拒绝（面板里给一个重新授权入口） */
+  permission: 'unknown' | 'granted' | 'denied'
 }
 
 export const usePhotoCache = create<PhotoCacheState>(() => ({
   photos: [],
   fresh: [],
   ready: false,
+  permission: appPermissionGranted('media') ? 'granted' : 'unknown',
 }))
 
 const parseList = (raw: string): { id: string }[] => {
@@ -107,6 +111,12 @@ export const refreshPhotos = (): boolean => {
   if (!api) {
     return false
   }
+  // 没有相册读取权限时原生查询只会返回空列表，先别做无用功
+  if (!appPermissionGranted('media')) {
+    usePhotoCache.setState({ permission: 'denied' })
+    return false
+  }
+  usePhotoCache.setState({ permission: 'granted' })
   // 优先用轻量的 id 列表；老原生只有 getRecentPhotos 时退回旧接口
   const ids = api.listRecentPhotos
     ? parseList(api.listRecentPhotos(LIMIT)).map((item) => item.id)
@@ -151,10 +161,45 @@ export const hydratePhotos = (): void => {
   refreshPhotos()
 }
 
+/** 用户主动点了「允许访问相册」：不管之前拒绝过都再申请一次 */
+export const requestPhotoPermission = async (): Promise<boolean> => {
+  if (appPermissionGranted('media')) {
+    usePhotoCache.setState({ permission: 'granted' })
+    refreshPhotos()
+    return true
+  }
+  const granted = await requestAppPermission('media')
+  usePhotoCache.setState({ permission: granted ? 'granted' : 'denied' })
+  if (granted) {
+    refreshPhotos()
+  }
+  return granted
+}
+
+let mediaAsked = false
+
+/**
+ * 打开「+」面板时调用：已授权就直接读相册；没授权则自动申请一次。
+ * 被拒绝后不再每次打开都弹系统框，改由面板里的「允许访问相册」按钮再次申请。
+ */
+export const ensurePhotoPermission = async (): Promise<boolean> => {
+  if (appPermissionGranted('media')) {
+    usePhotoCache.setState({ permission: 'granted' })
+    refreshPhotos()
+    return true
+  }
+  if (mediaAsked) {
+    usePhotoCache.setState({ permission: 'denied' })
+    return false
+  }
+  mediaAsked = true
+  return requestPhotoPermission()
+}
+
 let timer: number | null = null
 
-/** 常驻轮询：应用在前台时每 20 秒比对一次，新照片静默进缓存 */
-export const startPhotoWatcher = (intervalMs = 20_000) => {
+/** 常驻轮询：应用在前台时每 8 秒比对一次，新照片静默进缓存 */
+export const startPhotoWatcher = (intervalMs = 8_000) => {
   if (timer !== null || !bridge()) {
     return
   }
@@ -183,6 +228,7 @@ export const startPhotoWatcher = (intervalMs = 20_000) => {
       refreshPhotos()
     }
   })
+  window.addEventListener('focus', () => refreshPhotos())
 }
 
 export const stopPhotoWatcher = () => {

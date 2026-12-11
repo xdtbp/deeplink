@@ -17,6 +17,9 @@
  *   globalThis           Chrome 71
  *   ResizeObserver       Chrome 64
  *   AbortController      Chrome 66
+ *   Promise.finally      Chrome 63
+ *   trimStart / trimEnd  Chrome 66
+ *   Blob.text / arrayBuffer / stream  Chrome 76
  *
  * 这个模块必须在任何业务模块求值之前跑完：`main.tsx` 把它放在第一个 import，
  * 模块加载时立即安装（不是导出函数等别人调用）。
@@ -101,6 +104,16 @@ const installArray = () => {
   })
 }
 
+const installString = () => {
+  const proto = String.prototype as unknown as Loose
+  define(proto, 'trimStart', function (this: string) {
+    return this.replace(/^\s+/, '')
+  })
+  define(proto, 'trimEnd', function (this: string) {
+    return this.replace(/\s+$/, '')
+  })
+}
+
 const installPromise = () => {
   define(Promise as unknown as Loose, 'allSettled', (iterable: Iterable<unknown>) =>
     Promise.all(
@@ -112,6 +125,60 @@ const installPromise = () => {
       )
     )
   )
+  const proto = Promise.prototype as unknown as Loose
+  define(proto, 'finally', function (this: Promise<unknown>, onFinally?: unknown) {
+    const run = () =>
+      typeof onFinally === 'function'
+        ? (onFinally as () => unknown)()
+        : onFinally
+    return this.then(
+      (value) => Promise.resolve(run()).then(() => value),
+      (reason) =>
+        Promise.resolve(run()).then(() => {
+          throw reason
+        })
+    )
+  })
+}
+
+/** Blob 的读取方法到 Chrome 76 才有；导入导出 ZIP、读取备份都依赖它们 */
+const installBlob = () => {
+  if (typeof Blob === 'undefined') {
+    return
+  }
+  const proto = Blob.prototype as unknown as Loose
+  const read = (blob: Blob, mode: 'text' | 'buffer') =>
+    new Promise<unknown>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result)
+      reader.onerror = () => reject(reader.error)
+      if (mode === 'text') {
+        reader.readAsText(blob)
+      } else {
+        reader.readAsArrayBuffer(blob)
+      }
+    })
+  define(proto, 'text', function (this: Blob) {
+    return read(this, 'text').then((value) => String(value ?? ''))
+  })
+  define(proto, 'arrayBuffer', function (this: Blob) {
+    return read(this, 'buffer') as Promise<ArrayBuffer>
+  })
+  if (typeof ReadableStream === 'function') {
+    define(proto, 'stream', function (this: Blob) {
+      const blob = this
+      return new ReadableStream<Uint8Array>({
+        start(controller) {
+          read(blob, 'buffer')
+            .then((value) => {
+              controller.enqueue(new Uint8Array(value as ArrayBuffer))
+              controller.close()
+            })
+            .catch((error) => controller.error(error))
+        },
+      })
+    })
+  }
 }
 
 const installGlobals = () => {
@@ -318,7 +385,9 @@ export const installCompat = () => {
   installed = true
   installObject()
   installArray()
+  installString()
   installPromise()
+  installBlob()
   installGlobals()
   installResizeObserver()
   installAbort()

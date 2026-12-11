@@ -57,8 +57,13 @@ export const describeReadAloudError = (error: unknown): TranslationMessage | str
   if (error instanceof ApiError && error.kind === 'protocol') {
     return error.message
   }
-  // 400 表示这段正文服务端无法合成，与其余失败区分开
+  // 400 表示这段正文服务端无法合成，与其余失败区分开；
+  // 但上游有时会把具体原因（中文）放在 message 里，能直接看懂就照原样提示
   if (error instanceof ApiError && error.status === 400) {
+    const message = error.message.trim()
+    if (message && /[\u4e00-\u9fa5]/.test(message) && message.length <= 120) {
+      return message
+    }
     return { key: 'ttsUnavailable' }
   }
   switch (classifyApiError(error)) {

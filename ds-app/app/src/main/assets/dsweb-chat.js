@@ -1,0 +1,396 @@
+/* DeepSeek 网页版聊天引擎：在 chat.deepseek.com 同源 WebView 里执行 PoW + SSE。
+ * 只依赖页面同源 fetch、localStorage 与 WebAssembly，不把 token 写进页面存储。 */
+(function () {
+  if (window.__dsWebChat) return
+
+  var controllers = {}
+  var wasmPromise = null
+
+  function headers(token, extra) {
+    var base = {
+      authorization: 'Bearer ' + token,
+      'x-client-platform': 'web',
+      'x-client-version': '1.0.0',
+      'x-app-version': '20241129.1',
+      'content-type': 'application/json'
+    }
+    if (extra) for (var k in extra) base[k] = extra[k]
+    return base
+  }
+
+  async function findWasmUrl() {
+    var html = await (await fetch('/')).text()
+    var re = /<script[^>]+src="([^"]+\.js)"/g
+    var m
+    while ((m = re.exec(html))) {
+      try {
+        var url = new URL(m[1], location.href).href
+        var js = await (await fetch(url)).text()
+        var hit = js.match(/static\/sha3_wasm_bg\.[a-f0-9]+\.wasm/)
+        if (hit) return 'https://fe-static.deepseek.com/chat/' + hit[0]
+      } catch (e) {}
+    }
+    throw new Error('没有找到 PoW WASM')
+  }
+
+  async function compileWasm() {
+    if (!wasmPromise) {
+      wasmPromise = (async function () {
+        var url = await findWasmUrl()
+        var buf = await (await fetch(url)).arrayBuffer()
+        return WebAssembly.compile(buf)
+      })()
+    }
+    return wasmPromise
+  }
+
+  async function solve(challenge) {
+    if (!challenge || challenge.algorithm !== 'DeepSeekHashV1') {
+      throw new Error('不支持的 PoW 算法')
+    }
+    var module = await compileWasm()
+    var instance = await WebAssembly.instantiate(module, {})
+    var ex = instance.exports
+    var enc = new TextEncoder()
+    var c = enc.encode(String(challenge.challenge))
+    var s = enc.encode(String(challenge.salt) + '_' + String(challenge.expire_at) + '_')
+    var ptrC = ex.__wbindgen_export_0(c.length, 1) >>> 0
+    var ptrS = ex.__wbindgen_export_0(s.length, 1) >>> 0
+    var mem = new Uint8Array(ex.memory.buffer)
+    mem.set(c, ptrC)
+    mem.set(s, ptrS)
+    var retptr = ex.__wbindgen_add_to_stack_pointer(-16)
+    var status = 0
+    var answer = 0
+    try {
+      ex.wasm_solve(retptr, ptrC, c.length, ptrS, s.length, Number(challenge.difficulty))
+      var view = new DataView(ex.memory.buffer)
+      status = view.getInt32(retptr, true)
+      answer = view.getFloat64(retptr + 8, true)
+    } finally {
+      ex.__wbindgen_add_to_stack_pointer(16)
+    }
+    if (!status || !isFinite(answer) || answer <= 0) throw new Error('PoW 求解失败')
+    var payload = {
+      algorithm: challenge.algorithm,
+      challenge: challenge.challenge,
+      salt: challenge.salt,
+      answer: answer,
+      signature: challenge.signature,
+      target_path: challenge.target_path
+    }
+    return btoa(unescape(encodeURIComponent(JSON.stringify(payload))))
+  }
+
+  async function createPow(token, targetPath) {
+    var res = await fetch('/api/v0/chat/create_pow_challenge', {
+      method: 'POST',
+      headers: headers(token),
+      body: JSON.stringify({ target_path: targetPath })
+    })
+    var json = await res.json().catch(function () { return null })
+    var challenge = json && json.data && json.data.biz_data && json.data.biz_data.challenge
+    if (!challenge) {
+      throw new Error((json && json.data && json.data.biz_msg) || (json && json.msg) || '获取 PoW 挑战失败')
+    }
+    return solve(challenge)
+  }
+
+  async function createSession(token) {
+    var res = await fetch('/api/v0/chat_session/create', {
+      method: 'POST',
+      headers: headers(token),
+      body: '{}'
+    })
+    var json = await res.json().catch(function () { return null })
+    var id = json && json.data && json.data.biz_data && json.data.biz_data.chat_session && json.data.biz_data.chat_session.id
+    if (!id) throw new Error((json && json.data && json.data.biz_msg) || (json && json.msg) || '创建会话失败')
+    return id
+  }
+
+  async function currentMessageId(token, sessionId) {
+    try {
+      var res = await fetch('/api/v0/chat/history_messages?chat_session_id=' + encodeURIComponent(sessionId) + '&cache_version=0', {
+        headers: headers(token)
+      })
+      var json = await res.json().catch(function () { return null })
+      var s = json && json.data && json.data.biz_data && json.data.biz_data.chat_session
+      return s && s.current_message_id != null ? s.current_message_id : null
+    } catch (e) {
+      return null
+    }
+  }
+
+  function applyPatch(state, payload) {
+    if (!payload || typeof payload !== 'object') return
+    if (payload.v && payload.v.response && !payload.p) {
+      var response = payload.v.response
+      var fragments = Array.isArray(response.fragments) ? response.fragments : []
+      for (var i = 0; i < fragments.length; i++) {
+        var f = fragments[i]
+        var kind = f.type === 'THINK' ? 'THINK' : 'RESPONSE'
+        var content = String(f.content || '')
+        state.fragments.push({ type: kind, content: content })
+        if (content) state.delta(kind, content)
+        if (f.type && f.type.indexOf('TOOL_') === 0) state.tool(f)
+      }
+      state.usage = Number(response.accumulated_token_usage) || state.usage
+      return
+    }
+    if (payload.p) state.path = payload.p
+    if (payload.o === 'BATCH' && Array.isArray(payload.v)) {
+      for (var j = 0; j < payload.v.length; j++) {
+        var item = payload.v[j]
+        if (item && item.p === 'accumulated_token_usage') state.usage = Number(item.v) || state.usage
+        if (item && item.p === 'quasi_status' && item.v === 'FINISHED') state.finished = true
+      }
+      return
+    }
+    if (payload.p === 'response/status' && payload.v === 'FINISHED') {
+      state.finished = true
+      return
+    }
+    if (payload.p === 'response/fragments' && Array.isArray(payload.v)) {
+      for (var k = 0; k < payload.v.length; k++) {
+        var frag = payload.v[k]
+        var type = frag.type === 'THINK' ? 'THINK' : 'RESPONSE'
+        var text = String(frag.content || '')
+        state.fragments.push({ type: type, content: text })
+        if (text) state.delta(type, text)
+        if (frag.type && frag.type.indexOf('TOOL_') === 0) state.tool(frag)
+      }
+      return
+    }
+    if (payload.p && payload.p.indexOf('fragments') >= 0 && /\/content$/.test(payload.p)) {
+      var index = payload.p.indexOf('/-1/') >= 0
+        ? state.fragments.length - 1
+        : Number(payload.p.split('/')[2])
+      var target = state.fragments[index]
+      if (!target) return
+      if (payload.o === 'APPEND') target.content += String(payload.v == null ? '' : payload.v)
+      else if (payload.v !== undefined) target.content = String(payload.v)
+      if (payload.v) state.delta(target.type, String(payload.v))
+      return
+    }
+    if (payload.v !== undefined && typeof payload.v === 'string' && state.path && state.path.indexOf('fragments') >= 0) {
+      var last = state.fragments[state.fragments.length - 1]
+      if (last) {
+        last.content += payload.v
+        state.delta(last.type, payload.v)
+      }
+    }
+  }
+
+  /** 官方要求的 id 形式：纯数字转 Number，其余原样传 */
+  function numeric(value) {
+    return /^\d+$/.test(String(value)) ? Number(value) : value
+  }
+
+  async function run(payload) {
+    var requestId = payload.requestId
+    var token = payload.token
+    var sessionId = payload.sessionId || ''
+    var regenerating = payload.mode === 'regenerate'
+    var controller = new AbortController()
+    controllers[requestId] = controller
+    var batch = { THINK: '', RESPONSE: '' }
+    var receivedCount = 0
+    var timer = null
+    function flush() {
+      timer = null
+      if (batch.THINK) AndroidDsChat.onDelta(requestId, 'THINK', batch.THINK)
+      if (batch.RESPONSE) AndroidDsChat.onDelta(requestId, 'RESPONSE', batch.RESPONSE)
+      batch.THINK = ''
+      batch.RESPONSE = ''
+    }
+    function delta(kind, text) {
+      receivedCount += 1
+      batch[kind === 'THINK' ? 'THINK' : 'RESPONSE'] += text
+      if (!timer) timer = setTimeout(flush, 35)
+    }
+    try {
+      if (!sessionId) {
+        sessionId = await createSession(token)
+        AndroidDsChat.onMeta(requestId, sessionId)
+      }
+      // 重新生成：替换同一提问下的回答（旧分支由官方保留），不新增用户消息
+      var endpoint = regenerating ? '/api/v0/chat/regenerate' : '/api/v0/chat/completion'
+      var body
+      if (regenerating) {
+        var chatMessageId = payload.chatMessageId
+        if (chatMessageId == null || chatMessageId === '') {
+          throw new Error('没有可重新生成的回答')
+        }
+        // 官方网页实际使用 child_message_id 指向要替换的旧回答，不是 chat_message_id
+        body = {
+          chat_session_id: sessionId,
+          child_message_id: numeric(chatMessageId),
+          search_enabled: !!payload.search,
+          thinking_enabled: !!payload.thinking,
+          user_options: {}
+        }
+      } else {
+        var parentId = payload.parentMessageId
+        if (parentId == null) parentId = await currentMessageId(token, sessionId)
+        body = {
+          chat_session_id: sessionId,
+          parent_message_id: parentId == null ? null : parentId,
+          model_type: 'default',
+          prompt: payload.prompt,
+          ref_file_ids: Array.isArray(payload.refFileIds) ? payload.refFileIds : [],
+          thinking_enabled: !!payload.thinking,
+          search_enabled: !!payload.search,
+          preempt: false
+        }
+      }
+      for (var attempt = 0; attempt < 2; attempt++) {
+      receivedCount = 0
+      var pow = await createPow(token, endpoint)
+      var res = await fetch(endpoint, {
+        method: 'POST',
+        headers: headers(token, {
+          'x-ds-pow-response': pow,
+          accept: 'text/event-stream'
+        }),
+        body: JSON.stringify(body),
+        signal: controller.signal
+      })
+      if (!res.ok) throw new Error('发送失败 HTTP ' + res.status)
+      var type = res.headers.get('content-type') || ''
+      if (type.indexOf('text/event-stream') < 0) {
+        var data = await res.json().catch(function () { return null })
+        throw new Error((data && data.data && data.data.biz_msg) || (data && data.msg) || '网页接口返回非流式错误')
+      }
+      var toolsSeen = {}
+      receivedCount = 0
+      var state = {
+        path: '',
+        fragments: [],
+        usage: 0,
+        finished: false,
+        delta: delta,
+        tool: function (fragment) {
+          var key = fragment && fragment.id
+            ? String(fragment.id)
+            : String(fragment && fragment.type) + ':' + JSON.stringify(fragment && fragment.queries)
+          if (toolsSeen[key]) return
+          toolsSeen[key] = true
+          receivedCount += 1
+          AndroidDsChat.onSearch(requestId, JSON.stringify(fragment))
+        }
+      }
+      var reader = res.body.getReader()
+      var decoder = new TextDecoder()
+      var buffer = ''
+      var event = ''
+      while (!state.finished) {
+        var step = await reader.read()
+        if (step.done) break
+        buffer += decoder.decode(step.value, { stream: true })
+        var index
+        while ((index = buffer.indexOf('\n')) >= 0) {
+          var line = buffer.slice(0, index).replace(/\r$/, '')
+          buffer = buffer.slice(index + 1)
+          if (line.indexOf('event:') === 0) {
+            event = line.slice(6).trim()
+            continue
+          }
+          if (line.indexOf('data:') !== 0) continue
+          var raw = line.slice(5).trim()
+          if (!raw) continue
+          var dataObj
+          try { dataObj = JSON.parse(raw) } catch (e) { continue }
+          if ((event === 'hint' || event === 'toast') && dataObj && dataObj.type === 'error') {
+            var reason = String(dataObj.content || dataObj.message || '网页接口返回错误')
+            throw new Error(/regeneration limit|regenerate limit|too frequent|too many|重新生成.{0,6}(上限|限制|频繁)|次数.{0,4}(上限|用完)|(编辑|重新生成).{0,4}频繁/i.test(reason)
+              ? '官方重新生成过于频繁，请稍后再试'
+              : reason)
+          }
+          if (event === 'close' || event === 'finish') {
+            state.finished = true
+            break
+          }
+          applyPatch(state, dataObj)
+        }
+      }
+      try { reader.cancel() } catch (e) {}
+      if (receivedCount > 0 || controller.signal.aborted) break
+      if (attempt === 0 && regenerating) {
+        // 旧分支偶发被官方拒绝：退回当前叶子分支重新生成
+        var leaf = await currentMessageId(token, sessionId)
+        if (leaf != null) body.child_message_id = numeric(leaf)
+        await new Promise(function (r) { setTimeout(r, 1500) })
+        continue
+      }
+      throw new Error('官方没有返回内容，请重试')
+      }
+      if (timer) { clearTimeout(timer); flush() }
+      AndroidDsChat.onDone(requestId, state.usage || 0)
+    } catch (e) {
+      if (timer) { clearTimeout(timer); flush() }
+      AndroidDsChat.onError(requestId, controller.signal.aborted ? '已停止' : (e && e.message) || '发送失败')
+    } finally {
+      delete controllers[requestId]
+    }
+  }
+
+  function base64ToBlob(base64, mime) {
+    var binary = atob(base64)
+    var bytes = new Uint8Array(binary.length)
+    for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+    return new Blob([bytes], { type: mime || 'application/octet-stream' })
+  }
+
+  async function uploadOne(payload) {
+    var requestId = payload.requestId
+    var token = payload.token
+    try {
+      var pow = await createPow(token, '/api/v0/file/upload_file')
+      var form = new FormData()
+      var blob = base64ToBlob(payload.base64, payload.mime)
+      form.append('file', blob, payload.name || 'file')
+      var res = await fetch('/api/v0/file/upload_file', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + token,
+          'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+          'x-client-platform': 'web',
+          'x-client-version': '1.0.0',
+          'x-ds-pow-response': pow
+        },
+        body: form
+      })
+      var json = await res.json().catch(function () { return null })
+      var id = json && json.data && json.data.biz_data && json.data.biz_data.id
+      if (!id) throw new Error((json && json.data && json.data.biz_msg) || (json && json.msg) || '附件上传失败')
+      // 等官方解析完成
+      for (var i = 0; i < 30; i++) {
+        await new Promise(function (r) { setTimeout(r, 500) })
+        var fetchedRes = await fetch('/api/v0/file/fetch_files?file_ids=' + encodeURIComponent(id), {
+          headers: headers(token)
+        })
+        var fetched = await fetchedRes.json().catch(function () { return null })
+        var file = fetched && fetched.data && fetched.data.biz_data && fetched.data.biz_data.files && fetched.data.biz_data.files[0]
+        if (file && file.status === 'SUCCESS') {
+          AndroidDsChat.onUploaded(requestId, id)
+          return
+        }
+        if (file && file.status === 'FAILED') throw new Error('附件解析失败')
+      }
+      AndroidDsChat.onUploaded(requestId, id)
+    } catch (e) {
+      AndroidDsChat.onUploadError(requestId, (e && e.message) || '附件上传失败')
+    }
+  }
+
+  window.__dsWebChat = function (payload) { run(payload) }
+  window.__dsWebRegenerate = function (payload) {
+    payload.mode = 'regenerate'
+    run(payload)
+  }
+  window.__dsWebUpload = function (payload) { uploadOne(payload) }
+  window.__dsWebChatStop = function (requestId) {
+    var c = controllers[requestId]
+    if (c) c.abort()
+  }
+})()

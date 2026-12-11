@@ -9,11 +9,20 @@ import {
 } from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
-import { removeSession, selectSession, setSessionsPinned, useChatStore } from '../../services/chat/store.js'
+import { removeSession, selectRemoteSession, selectSession, setSessionsPinned, useChatStore } from '../../services/chat/store.js'
 import { searchHistory, type SearchMatch } from '../../services/chat/search.js'
-import { searchRemote } from '../../services/chat/remoteSearch.js'
-import { syncAllRelays } from '../../services/relaySync.js'
-import { useRelay } from '../../services/relay.js'
+import { isNativeDsSource } from '../../services/client/dsWeb.js'
+import { searchNativeDsHistory, searchRemoteHistory } from '../../services/client/remoteSearch.js'
+import { scrollToMessage } from '../messages/scrollControl.js'
+import { useSources } from '../../services/client/sources.js'
+import { toSummary as toRemoteSessionSummary } from '../../services/client/remoteSession.js'
+import { hasClientServer } from '../../services/client/api.js'
+import { useClientUi } from '../../services/client/ui.js'
+import { useGuide } from '../../services/guide.js'
+import {
+  buildTourDemoSessions,
+  TOUR_DEMO_SESSION_ID,
+} from '../onboarding/tourDemo.js'
 import { haptic } from '../../services/haptics.js'
 import type { SessionSummary } from '../../services/chat/types.js'
 import { Button } from '../base/Button.js'
@@ -32,6 +41,7 @@ import {
 } from './siderListControl.js'
 import { AccountFooter } from './AccountFooter.js'
 import { SessionItem } from './SessionItem.js'
+import { SourceSwitcher } from './SourceSwitcher.js'
 import styles from './Sider.module.css'
 
 /** 置顶分组的 key，永远排在所有时间分组之前 */
@@ -51,14 +61,61 @@ const PULL_THRESHOLD = 64
 
 export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?: boolean }) => {
   const t = useTranslate()
-  const sessions = useChatStore((state) => state.sessions)
+  const localSessions = useChatStore((state) => state.sessions)
   const activeId = useChatStore((state) => state.activeId)
+  // v3 多源：本地源仍然读本地会话库；中继 API / DS 账号读 sources store 按源缓存的列表
+  const activeSource = useSources((state) => state.activeSource)
+  const localMode = activeSource === 'local'
+  const nativeDsMode = isNativeDsSource(activeSource)
+  const remoteList = useSources((state) => state.sessions[activeSource])
+  const extraSessions = useSources((state) => state.extraSessions[activeSource])
+  const remoteSessions = useMemo<SessionSummary[]>(() => {
+    if (localMode) {
+      return []
+    }
+    const seen = new Set<string>()
+    const merged = [...(extraSessions ?? []), ...(remoteList?.items ?? [])]
+      .filter((item) => {
+        if (seen.has(item.id)) {
+          return false
+        }
+        seen.add(item.id)
+        return true
+      })
+      .sort(
+        (a, b) =>
+          Number(b.pinned === true) - Number(a.pinned === true) || b.updatedAt - a.updatedAt
+      )
+    return merged.map(toRemoteSessionSummary)
+  }, [localMode, remoteList, extraSessions])
+  const tourActive = useGuide((state) => state.tour)
+  const tourSessions = useMemo(() => buildTourDemoSessions(t), [t])
+  const sessions = tourActive ? tourSessions : localMode ? localSessions : remoteSessions
+  const extraSummaries = useMemo<SessionSummary[]>(
+    () =>
+      tourActive || localMode ? [] : (extraSessions ?? []).map(toRemoteSessionSummary),
+    [tourActive, localMode, extraSessions]
+  )
+  const extraIds = useMemo(() => new Set(extraSummaries.map((item) => item.id)), [extraSummaries])
+  // 用户切到别的会话后，搜索命中不再继续挂在顶部
+  useEffect(() => {
+    if (extraSummaries.length === 0 || !activeId || extraIds.has(activeId)) {
+      return
+    }
+    useSources.getState().clearExtraSessions(activeSource)
+  }, [activeId, activeSource, extraIds, extraSummaries.length])
+  // 本地与远端共用同一个 activeId（ChatView 也只认这一份状态）
+  const activeRowId = tourActive ? TOUR_DEMO_SESSION_ID : activeId
   const [now, setNow] = useState(Date.now)
-  const groups = useMemo(() => groupSessions(sessions, now, t), [sessions, now, t])
-  /** 置顶分组永远在最前，其余仍是今天 / 昨天 / 7 天内… */
+  const groups = useMemo(
+    () => groupSessions(sessions.filter((session) => !extraIds.has(session.id)), now, t),
+    [sessions, now, t, extraIds]
+  )
+  /** 搜索命中临时置顶，用户切到别的会话或重新搜索后自动移除 */
   const allGroups = useMemo<SiderGroup[]>(() => {
-    // sessions 已按「置顶优先、时间倒序」排好，直接过滤即可
-    const pinnedSessions = sessions.filter((session) => session.pinned === true)
+    const pinnedSessions = sessions.filter(
+      (session) => session.pinned === true && !extraIds.has(session.id)
+    )
     const pinnedSet = new Set(pinnedSessions.map((session) => session.id))
     const rest: SiderGroup[] = groups
       .map((group) => ({
@@ -66,18 +123,31 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
         sessions: group.sessions.filter((session) => !pinnedSet.has(session.id)),
       }))
       .filter((group) => group.sessions.length > 0)
-    return pinnedSessions.length > 0
-      ? [
-          {
-            key: PINNED_GROUP_KEY,
-            label: t('sessionPinnedGroup'),
-            sessions: pinnedSessions,
-            pinned: true,
-          },
-          ...rest,
-        ]
-      : rest
-  }, [groups, sessions, t])
+    const searchGroup: SiderGroup[] =
+      extraSummaries.length > 0
+        ? [
+            {
+              key: '__search_hit',
+              label: t('sessionSearchHitGroup'),
+              sessions: extraSummaries,
+            },
+          ]
+        : []
+    return [
+      ...searchGroup,
+      ...(pinnedSessions.length > 0
+        ? [
+            {
+              key: PINNED_GROUP_KEY,
+              label: t('sessionPinnedGroup'),
+              sessions: pinnedSessions,
+              pinned: true,
+            },
+          ]
+        : []),
+      ...rest,
+    ]
+  }, [groups, sessions, t, extraIds, extraSummaries])
   const [deleting, setDeleting] = useState<SessionSummary | null>(null)
   const [selectionMode, setSelectionMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
@@ -85,11 +155,20 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
   const [bulkPending, setBulkPending] = useState(false)
   const [deletePending, setDeletePending] = useState(false)
   const [query, setQuery] = useState('')
+  // 引导期间侧边栏只展示示例会话，先清掉之前的搜索词
+  useEffect(() => {
+    if (tourActive) {
+      setQuery('')
+    }
+  }, [tourActive])
+  /** 所有源都用同一套「搜索结果」面板，保持消息级命中与用户/AI 标记 */
   const searchingMode = query.trim().length > 0
   const [results, setResults] = useState<SearchMatch[]>([])
   const [searching, setSearching] = useState(false)
   // 会话可能有上千条，一次全量渲染会把抽屉动画拖到卡死：按页增量渲染
   const [visibleCount, setVisibleCount] = useState(SIDER_PAGE_SIZE)
+  /** 远端分页追加时，记录上一页的长度与来源，用来把新增条目纳入渲染范围 */
+  const prevListRef = useRef({ source: activeSource, len: sessions.length })
   // 首屏先不构建会话行：等页面空下来再渲染，避免和启动抢主线程
   const [listReady, setListReady] = useState(!mobile)
 
@@ -132,11 +211,18 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
   }, [listReady])
   // 待定位的会话：搜索命中后滚到视野中间
   const [pendingReveal, setPendingReveal] = useState<string | null>(null)
+  // 移动端：搜索命中后抽屉会先收起，等用户再次打开时再定位
+  const openRevealRef = useRef<string | null>(null)
+  /** 程序化定位期间暂停触底加载，避免滚动过程中不断补页造成卡顿 */
+  const revealingRef = useRef(false)
   /** 下拉指示器：直接改它的 style，不走 React 渲染，保证跟手 */
   const indicatorRef = useRef<HTMLDivElement>(null)
   const refreshingRef = useRef(false)
   const listRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
+  /** 下拉刷新的回调挂在一次性事件监听里，用 ref 读最新的源与搜索词 */
+  const activeSourceRef = useRef(activeSource)
+  activeSourceRef.current = activeSource
 
   const orderedIds = useMemo(
     () => allGroups.flatMap((group) => group.sessions.map((session) => session.id)),
@@ -160,6 +246,58 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
     setPendingReveal(reveal.id)
   }, [reveal, orderedIds])
 
+  // 移动端抽屉重新打开后再定位，避免在收起过程中按旧布局滚动
+  const orderedIdsRef = useRef(orderedIds)
+  orderedIdsRef.current = orderedIds
+  useEffect(() => {
+    if (!open) {
+      return
+    }
+    const target = openRevealRef.current
+    if (!target) {
+      return
+    }
+    openRevealRef.current = null
+    const index = orderedIdsRef.current.indexOf(target)
+    if (index >= 0) {
+      setVisibleCount((prev) => Math.max(prev, index + 1 + Math.floor(SIDER_PAGE_SIZE / 2)))
+      setPendingReveal(target)
+    }
+    revealingRef.current = true
+    const center = () => {
+      const list = listRef.current
+      const row = list?.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(target)}"]`)
+      if (!list || !row) {
+        return false
+      }
+      const listRect = list.getBoundingClientRect()
+      const rowRect = row.getBoundingClientRect()
+      // 已经在可视区内就不再反复滚动；顶部命中组无法居中，也能立即停下
+      if (rowRect.top >= listRect.top && rowRect.bottom <= listRect.bottom) {
+        return true
+      }
+      list.scrollTop =
+        rowRect.top - listRect.top + list.scrollTop - (list.clientHeight - row.offsetHeight) / 2
+      return false
+    }
+    let tries = 0
+    let timer = 0
+    const tick = () => {
+      const done = center()
+      tries += 1
+      if (!done && tries < 10) {
+        timer = window.setTimeout(tick, 120)
+        return
+      }
+      revealingRef.current = false
+    }
+    tick()
+    return () => {
+      window.clearTimeout(timer)
+      revealingRef.current = false
+    }
+  }, [open])
+
   useLayoutEffect(() => {
     if (!pendingReveal) {
       return
@@ -170,11 +308,10 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
       // 列表还没挂出来（搜索面板仍占据位置），等下一次渲染再看
       return
     }
-    const listRect = element.getBoundingClientRect()
-    const targetRect = target.getBoundingClientRect()
-    const desired =
-      targetRect.top - listRect.top + element.scrollTop - (element.clientHeight - targetRect.height) / 2
-    element.scrollTop = Math.max(0, desired)
+    const center = () => target.scrollIntoView({ block: 'center', inline: 'nearest' })
+    center()
+    // 列表可能还在补齐渲染高度，下一帧再按最终布局校正一次
+    requestAnimationFrame(center)
     setPendingReveal(null)
   }, [pendingReveal, visibleCount, searchingMode])
 
@@ -203,6 +340,19 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
     setSelectedIds([])
   }
 
+  /** 批量复制：当前列表都属于同一个源，选中项直接交给复制向导 */
+  const openBulkTransfer = () => {
+    if (selectedIds.length === 0) {
+      return
+    }
+    useClientUi.getState().openTransfer({
+      source: useSources.getState().activeSource,
+      sessionIds: selectedIds,
+      title: t('sessionSelectedCount', { count: String(selectedIds.length) }),
+    })
+    exitSelection()
+  }
+
   const toggleSelected = useCallback(
     (id: string) =>
       setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id])),
@@ -211,17 +361,40 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
 
   const onListScroll = useCallback(() => {
     const element = listRef.current
-    if (!element) {
+    if (!element || revealingRef.current) {
       return
     }
-    const nextVisible =
-      element.scrollTop + element.clientHeight >= element.scrollHeight - 320
-        ? Math.min(sessions.length, Math.max(visibleCount, visibleCount + SIDER_PAGE_SIZE))
-        : visibleCount
-    if (nextVisible !== visibleCount) {
-      setVisibleCount(nextVisible)
+    if (element.scrollTop + element.clientHeight < element.scrollHeight - 320) {
+      return
     }
-  }, [sessions.length, visibleCount])
+    setVisibleCount((count) =>
+      Math.min(sessions.length, Math.max(count, count + SIDER_PAGE_SIZE))
+    )
+    // 远端列表服务端分页：当前页全部渲染完、滚到底时继续拉下一页
+    if (!localMode && visibleCount >= sessions.length) {
+      const state = useSources.getState()
+      const list = state.sessions[state.activeSource]
+      if (list?.nextCursor && !list.loadingMore && !list.loading) {
+        void state.loadMoreSessions(state.activeSource)
+      }
+    }
+  }, [sessions.length, visibleCount, localMode])
+
+  // 远端下一页追加后，把新增条目也放进渲染范围，用户继续下滑就能看到
+  useEffect(() => {
+    const prev = prevListRef.current
+    prevListRef.current = { source: activeSource, len: sessions.length }
+    if (prev.source !== activeSource || localMode || prev.len === 0) {
+      return
+    }
+    const added = sessions.length - prev.len
+    if (added <= 0) {
+      return
+    }
+    setVisibleCount((count) =>
+      count >= prev.len ? Math.min(sessions.length, count + added) : count
+    )
+  }, [sessions.length, activeSource, localMode])
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>
@@ -247,7 +420,7 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
     }
   }, [])
 
-  // 搜索防抖：输入停止 250ms 后遍历所有会话搜索，新输入会取消上一次
+  // 搜索防抖：本地搜本地库，本地 DS 账号走官方全文搜索，中继账号展开服务端命中会话
   useEffect(() => {
     const keyword = query.trim()
     if (!keyword) {
@@ -255,20 +428,26 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
       setSearching(false)
       return
     }
+    // 新搜索先清掉上一次的结果和临时命中，避免旧内容继续显示
+    useSources.getState().clearExtraSessions(activeSource)
+    setResults([])
     setSearching(true)
     const controller = new AbortController()
-    const serverMode = useRelay.getState().serverMode
     const timer = setTimeout(() => {
-      // 服务器优先模式先问服务器，失败再回退本地
-      const task = serverMode
-        ? searchRemote(keyword, controller.signal).then((remote) =>
-            remote ?? searchHistory(keyword, controller.signal)
-          )
-        : searchHistory(keyword, controller.signal)
+      const task = localMode
+        ? searchHistory(keyword, controller.signal)
+        : nativeDsMode
+          ? searchNativeDsHistory(activeSource, keyword, t('untitledChat'), controller.signal)
+          : searchRemoteHistory(activeSource, keyword, controller.signal)
       task
         .then((matches) => {
           if (!controller.signal.aborted) {
             setResults(matches)
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            setResults([])
           }
         })
         .finally(() => {
@@ -281,11 +460,64 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
       clearTimeout(timer)
       controller.abort()
     }
-  }, [query])
+  }, [query, localMode, nativeDsMode, activeSource, t])
 
-  const openResult = (sessionId: string) => {
-    revealSiderSession(sessionId)
-    selectSession(sessionId)
+  // 换源后旧的搜索词属于上一个源，清掉重新开始；列表回到顶部并按首页渲染
+  useEffect(() => {
+    setQuery('')
+    setVisibleCount(SIDER_PAGE_SIZE)
+    listRef.current?.scrollTo({ top: 0 })
+  }, [activeSource])
+
+  // 换源后多选状态也属于上一个源，直接退出选择
+  useEffect(() => {
+    setSelectionMode(false)
+    setSelectedIds([])
+  }, [activeSource])
+
+  const openResult = (match: SearchMatch) => {
+    const source = useSources.getState().activeSource
+    const state = useSources.getState()
+    const info = state.sources.find((item) => item.id === source)
+    // 搜索可能命中尚未加载进侧边栏的旧会话，补一条摘要后定位才有目标
+    state.ensureSessionSummary(source, {
+      id: match.sessionId,
+      title: match.sessionTitle,
+      source,
+      sourceKind: info?.kind ?? 'relay',
+      sourceLabel: info?.label ?? '',
+      createdAt: match.updatedAt,
+      updatedAt: match.updatedAt,
+      size: 0,
+      messageCount: 0,
+      attachmentCount: 0,
+      pinned: false,
+      imported: false,
+    })
+    if (mobile) {
+      openRevealRef.current = match.sessionId
+    } else {
+      revealSiderSession(match.sessionId)
+    }
+    if (source === 'local') {
+      selectSession(match.sessionId)
+    } else {
+      selectRemoteSession(source, match.sessionId)
+    }
+    if (match.messageId) {
+      const messageId = match.messageId
+      let tries = 0
+      const jump = () => {
+        if (document.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`)) {
+          scrollToMessage(messageId)
+          return
+        }
+        if (tries++ < 60) {
+          window.setTimeout(jump, 150)
+        }
+      }
+      window.setTimeout(jump, 150)
+    }
     closeMobileSider()
     setQuery('')
   }
@@ -363,7 +595,14 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
     }
 
     const runRefresh = async () => {
-      if (refreshingRef.current || useRelay.getState().servers.length === 0) {
+      const source = activeSourceRef.current
+      // 本地账号没有可下拉刷新的服务端列表
+      if (source === 'local') {
+        reset(true)
+        return
+      }
+      // 非本地源：下拉 = 强制刷新当前账号的列表（搜索走独立面板，不再复用列表接口）
+      if (refreshingRef.current) {
         refreshingRef.current = false
         indicator.dataset.spinning = 'false'
         reset(true)
@@ -373,16 +612,22 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
       indicator.dataset.spinning = 'true'
       spin()
       try {
-        const results = await syncAllRelays()
-        const pulled = results.reduce((sum, item) => sum + item.pulled, 0)
-        const pushed = results.reduce((sum, item) => sum + item.pushed, 0)
-        showToast({ key: 'relaySynced', params: { pulled: String(pulled), pushed: String(pushed) } })
-      } catch (error) {
-        showToast({
-          key: 'relaySyncFailed',
-          params: { message: error instanceof Error ? error.message : String(error) },
-          type: 'error',
-        })
+        if (!hasClientServer() && !isNativeDsSource(source)) {
+          return
+        }
+        // 下拉刷新就是用户主动要求回源：API 账号直接向服务器重新取列表，
+        // DS 账号（本地/服务器）都重新向官方拉一次历史对话列表。
+        await useSources.getState().refreshSessions(source, { force: true })
+        const state = useSources.getState().sessions[source]
+        if (state?.error) {
+          showToast({
+            key: 'sourceSessionsRefreshFailed',
+            params: { message: state.error },
+            type: 'error',
+          })
+        } else {
+          showToast({ key: 'sourceSessionsRefreshed' })
+        }
       } finally {
         refreshingRef.current = false
         indicator.dataset.spinning = 'false'
@@ -394,6 +639,10 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
     let touchId: number | null = null
 
     const onStart = (event: TouchEvent) => {
+      // 本地账号不提供下拉刷新（没有服务端列表）
+      if (activeSourceRef.current === 'local') {
+        return
+      }
       if (refreshingRef.current || list.scrollTop > 0 || touchId !== null) {
         return
       }
@@ -500,18 +749,56 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
   /** 滚动到当前对话（平滑滚动，不直接跳） */
   const locateActive = () => {
     const list = listRef.current
-    if (!list || !activeId) {
+    if (!list || !activeRowId) {
       return
     }
-    const target = list.querySelector<HTMLElement>(`[data-session-id="${activeId}"]`)
+    const target = list.querySelector<HTMLElement>(`[data-session-id="${activeRowId}"]`)
     target?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }
 
-  // 点击列表里的某个会话：位置不用管，列表一直在，浏览器自然记得
+  // 搜索结果 / 跳转消息后，侧边栏也同步定位到当前会话
+  useEffect(() => {
+    if (!activeRowId) {
+      return
+    }
+    const timer = window.setTimeout(locateActive, 180)
+    return () => window.clearTimeout(timer)
+  }, [activeRowId])
+
+  // 点击列表里的某个会话：本地与远端共用同一套会话视图，只是加载/发送的数据源不同
   const handleSessionSelect = useCallback((sessionId: string) => {
+    const source = useSources.getState().activeSource
+    if (source !== 'local') {
+      selectRemoteSession(source, sessionId)
+      closeMobileSider()
+      return
+    }
     selectSession(sessionId)
     closeMobileSider()
   }, [])
+
+  /** 非本地源列表的重试：强制拉一次 */
+  const retryRemote = () => {
+    const source = useSources.getState().activeSource
+    void useSources.getState().refreshSessions(source, { force: true })
+  }
+
+  /** 非本地源的空 / 加载 / 失败态 */
+  const clientReady = useSources((state) => state.ready)
+  const activeSourceInfo = useSources(
+    (state) => state.sources.find((item) => item.id === state.activeSource) ?? null
+  )
+  const remoteLoading =
+    !localMode && remoteSessions.length === 0 && (remoteList?.loading === true || !clientReady)
+  const remoteError = localMode ? '' : (remoteList?.error ?? '')
+  const remoteEmpty =
+    !localMode && !remoteLoading && !remoteError && remoteSessions.length === 0
+  const remoteStale = !localMode && remoteList?.stale === true && !remoteLoading
+  /** 中继源可能是 error 状态（例如未配置上游 Key）：空列表时把服务端原因显示出来 */
+  const remoteStatusMessage =
+    !localMode && activeSourceInfo?.status?.state === 'error'
+      ? activeSourceInfo.status.message || activeSourceInfo.status.lastError || ''
+      : ''
 
   // 每行都是 memo 的，回调必须保持引用稳定，否则列表一重渲染就是几百个子组件全跑一遍
   const sessionsRef = useRef(sessions)
@@ -525,7 +812,7 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
   const handleMultiSelect = useCallback(() => setSelectionMode(true), [])
 
   return (
-    <div className={clsx(styles.sider, mobile && styles.mobile)}>
+    <div className={clsx(styles.sider, mobile && styles.mobile)} data-tour="sider">
       <div className={styles.top}>
         <div className={styles.searchBox}>
           <span className={styles.searchIcon}>
@@ -555,6 +842,8 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
           />
         </div>
       </div>
+      {/* 搜索框下方：本地 / 中继名称 → API + DS 账号 的账号切换器 */}
+      <SourceSwitcher />
       {selectionMode ? (
         <div className={styles.selectionBar}>
           <div className={styles.selectionHead}>
@@ -590,6 +879,14 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
             </button>
             <button
               type="button"
+              className={styles.selectionAction}
+              disabled={selectedIds.length === 0}
+              onClick={openBulkTransfer}
+            >
+              {t('sessionMenuTransfer')}
+            </button>
+            <button
+              type="button"
               className={clsx(styles.selectionAction, styles.selectionDanger)}
               disabled={selectedIds.length === 0}
               onClick={() => setBulkDeleteOpen(true)}
@@ -618,7 +915,7 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
                   key={`${match.sessionId}:${match.kind}:${index}`}
                   type="button"
                   className={styles.searchItem}
-                  onClick={() => openResult(match.sessionId)}
+                  onClick={() => openResult(match)}
                 >
                   <div className={styles.searchItemHead}>
                     <span className={styles.searchItemTitle}>{match.sessionTitle}</span>
@@ -641,6 +938,40 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
             ref={listRef}
             onScroll={onListScroll}
           >
+            {remoteLoading ? (
+              <div className={styles.listState}>{t('sourceSessionsLoading')}</div>
+            ) : null}
+            {remoteError ? (
+              remoteSessions.length === 0 ? (
+                <div className={styles.listState}>
+                  <span>{t('sourceSessionsLoadFailed')}</span>
+                  <span className={styles.listStateDetail}>{remoteError}</span>
+                  <Button variant="outlined" size="s" onClick={retryRemote}>
+                    {t('retry')}
+                  </Button>
+                </div>
+              ) : (
+                <div className={styles.listErrorBanner} role="alert">
+                  <span>{t('sourceSessionsLoadFailed')}</span>
+                  <button type="button" className={styles.listErrorRetry} onClick={retryRemote}>
+                    {t('retry')}
+                  </button>
+                </div>
+              )
+            ) : null}
+            {remoteEmpty ? (
+              <div className={styles.listState}>
+                <span>{t('sourceSessionsEmpty')}</span>
+                {remoteStatusMessage ? (
+                  <span className={styles.listStateError}>
+                    {t('sourceStatusError')}：{remoteStatusMessage}
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+            {remoteStale && !remoteEmpty ? (
+              <div className={styles.listStale}>{t('sourceListStale')}</div>
+            ) : null}
             {listReady
               ? limitedGroups.map((group) => (
                   <div
@@ -652,7 +983,7 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
                       <SessionItem
                         key={session.id}
                         session={session}
-                        active={session.id === activeId}
+                        active={session.id === activeRowId}
                         selectionMode={selectionMode}
                         selected={selectedIds.includes(session.id)}
                         onToggleSelect={toggleSelected}
@@ -668,7 +999,7 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
             <div className={styles.listEndSpacer} aria-hidden />
           </div>
         )}
-        {activeId ? (
+        {activeRowId ? (
           <button
             type="button"
             className={styles.locateButton}
@@ -681,7 +1012,12 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
       </div>
       <AccountFooter />
       <div className={styles.bottom}>
-        <button type="button" className={styles.settings} onClick={() => openSettings('general')}>
+        <button
+          type="button"
+          className={styles.settings}
+          data-tour="open-settings"
+          onClick={() => openSettings('general')}
+        >
           <span className={styles.settingsIcon}>
             <IconSettingsOutline16 />
           </span>

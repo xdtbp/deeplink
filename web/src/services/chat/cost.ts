@@ -49,7 +49,8 @@ export const estimateCost = (
   model: string | null | undefined,
   at: number | Date = Date.now()
 ): number => {
-  const key: ChatModelId = model === 'deepseek-v4-pro' ? 'deepseek-v4-pro' : 'deepseek-flash'
+  // 中继模型名可能带前缀（如 xxx-pro），按名字里有没有 pro 归到对应价位
+  const key: ChatModelId = /pro/i.test(model ?? '') ? 'deepseek-v4-pro' : 'deepseek-flash'
   const price = isPeakTime(at) ? PRICE[key].peak : PRICE[key].offPeak
   // 新写入缓存的输入按未命中价计，读缓存按命中价计
   const missInput = usage.input_tokens + usage.cache_creation_input_tokens
