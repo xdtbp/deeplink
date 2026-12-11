@@ -1100,6 +1100,48 @@ export const loadRemoteSession = async (source: string, id: string): Promise<voi
   }
 }
 
+/**
+ * 官方详情与当前会话结构一一对应时，只替换回答内容并保留本地消息 id：
+ * DS 流结束后回源补引用/版本时，不会因为 id 变化把最后一条消息整块重挂，
+ * 从而避免界面在输出完成瞬间跳一下。
+ */
+const mergeOfficialIntoCurrent = (current: Session, detail: Session): Session | null => {
+  if (current.messages.length !== detail.messages.length) {
+    return null
+  }
+  const messages: Message[] = []
+  for (let index = 0; index < current.messages.length; index += 1) {
+    const local = current.messages[index]
+    const official = detail.messages[index]
+    if (local.role !== official.role) {
+      return null
+    }
+    if (local.role === 'user') {
+      if (official.role !== 'user') {
+        return null
+      }
+      messages.push(local)
+      continue
+    }
+    if (official.role !== 'assistant') {
+      return null
+    }
+    messages.push({
+      ...local,
+      blocks: official.blocks,
+      status: official.status,
+      remoteMessageId: official.remoteMessageId ?? local.remoteMessageId,
+      remoteVersionId: official.remoteVersionId ?? local.remoteVersionId,
+    })
+  }
+  return {
+    ...current,
+    title: detail.title || current.title,
+    updatedAt: detail.updatedAt || current.updatedAt,
+    messages,
+  }
+}
+
 /** 远端详情直接替换内存副本；远端会话不写入本机数据库 */
 const replaceRemoteSession = (session: Session) => {
   touchSession(session.id)
@@ -1146,7 +1188,7 @@ const refreshDsSessionFromOfficial = async (source: string, id: string) => {
         hasOfficialAnswer(detail) &&
         !(current && detail.messages.length < current.messages.length)
       ) {
-        replaceRemoteSession(detail)
+        replaceRemoteSession((current && mergeOfficialIntoCurrent(current, detail)) || detail)
         return
       }
     } catch {
@@ -1328,11 +1370,22 @@ const createReplyStream = (sessionId: string, initial: AssistantMessage) => {
   let currentId = sessionId
   let reply = initial
   let frame = 0
+  // DS 账号的官方流经常按字符推送；先攒到一帧再合并，避免每个字符都复制一遍 blocks
+  const pendingParts: { kind: 'text' | 'thinking'; text: string }[] = []
   set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
 
+  const applyPending = () => {
+    if (pendingParts.length === 0) {
+      return
+    }
+    for (const part of pendingParts.splice(0)) {
+      reply = appendReplyPart(reply, part.kind, part.text)
+    }
+  }
   const flush = () => {
     cancelAnimationFrame(frame)
     frame = 0
+    applyPending()
     updateReply(currentId, reply)
   }
   const schedule = () => {
@@ -1348,11 +1401,15 @@ const createReplyStream = (sessionId: string, initial: AssistantMessage) => {
     }
   }
   const appendPart = (kind: 'text' | 'thinking', delta: string) => {
-    const next = appendReplyPart(reply, kind, delta)
-    if (next === reply) {
+    if (!delta) {
       return
     }
-    reply = next
+    const last = pendingParts.at(-1)
+    if (last && last.kind === kind) {
+      last.text += delta
+    } else {
+      pendingParts.push({ kind, text: delta })
+    }
     schedule()
   }
   const searchSeen = new Set<string>()
@@ -1363,6 +1420,8 @@ const createReplyStream = (sessionId: string, initial: AssistantMessage) => {
       return
     }
     searchSeen.add(parsed.key)
+    // 搜索块有固定顺序：先把已收到的文字落进 blocks，再插搜索结果
+    applyPending()
     const blocks = buildSearchToolBlocks({
       kind: parsed.kind,
       queries: parsed.queries,
@@ -1380,10 +1439,12 @@ const createReplyStream = (sessionId: string, initial: AssistantMessage) => {
     reply = { ...reply, ...patch }
   }
   const finish = () => {
+    applyPending()
     reply = { ...reply, status: 'done' }
     flush()
   }
   const fail = (error: unknown, label: string) => {
+    applyPending()
     const aborted = controller.signal.aborted
     const message = aborted ? '' : error instanceof Error ? error.message : String(error)
     // 只有真正的传输失败才显示“网络异常”；官方/服务端给的业务原因原样展示

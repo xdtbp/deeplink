@@ -11,8 +11,8 @@ android {
         applicationId = "com.dschat.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 65
-        versionName = "1.1.2"
+        versionCode = 66
+        versionName = "1.1.3"
     }
 
     buildTypes {

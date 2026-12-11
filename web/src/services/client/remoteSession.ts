@@ -94,6 +94,11 @@ export const toLocalMessage = (message: ApiSessionMessage): Message => {
  * 服务端会话详情 → 本地 Session。
  * 2.20.7 的回答版本展开成同一提问下的兄弟消息，复用本地分支切换逻辑。
  */
+const cleanSessionTitle = (value: string | null | undefined) => {
+  const title = String(value ?? '').trim()
+  return title && title !== 'null' && title !== 'undefined' ? title : ''
+}
+
 export const toLocalSession = (detail: SessionDetail): Session => {
   const output: Message[] = []
   const chain: Message[] = []
@@ -167,7 +172,7 @@ export const toLocalSession = (detail: SessionDetail): Session => {
   }
   return {
     id: detail.session.id,
-    title: detail.session.title,
+    title: cleanSessionTitle(detail.session.title),
     createdAt: detail.session.createdAt,
     updatedAt: detail.session.updatedAt,
     pinned: detail.session.pinned,

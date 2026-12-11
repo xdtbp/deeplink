@@ -82,6 +82,7 @@ export const MessageList = ({
   // 是否贴底的计算，否则追不上内容增长时会被误判成用户上滑而中断跟随。
   const rafRef = useRef(0)
   const animatingRef = useRef(false)
+  const previousSessionRef = useRef<string | null>(null)
 
   const stopFollow = useCallback(() => {
     if (rafRef.current) {
@@ -197,12 +198,22 @@ export const MessageList = ({
         scroll.scrollTop += switcher.getBoundingClientRect().top - anchor.top
       }
       restoreScrollRef.current = null
+      previousSessionRef.current = session.id
       return
     }
-    stickyRef.current = true
-    // 切换会话/新增消息先直接贴底，避免从上一段位置滑过去
-    jumpToBottom()
-  }, [session.id, lastMessageId, jumpToBottom])
+    const switched = previousSessionRef.current !== session.id
+    previousSessionRef.current = session.id
+    if (switched) {
+      stickyRef.current = true
+      // 只有切换会话才直接贴底；同一会话新增/替换消息交给平滑跟随，
+      // 否则 DS 回源替换消息 id 时会把界面生硬地拽到底部。
+      jumpToBottom()
+      return
+    }
+    if (stickyRef.current) {
+      scrollToBottom()
+    }
+  }, [session.id, lastMessageId, jumpToBottom, scrollToBottom])
 
   useEffect(closeSearchPanel, [session.id, lastMessageId])
 
