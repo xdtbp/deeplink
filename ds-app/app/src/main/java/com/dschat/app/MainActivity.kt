@@ -518,6 +518,7 @@ class MainActivity : Activity() {
             "dsProfile" -> "__dsDsProfile"
             "dsSearch" -> "__dsDsSearch"
             "dsUsage" -> "__dsDsUsage"
+            "dsAction" -> "__dsDsAction"
             else -> return
         }
         runOnUiThread {
