@@ -584,6 +584,11 @@ class LocalAccounts(
 
     fun dsList(accountId: String, cursor: String, requestId: String) {
         worker.execute {
+            val startedAt = System.currentTimeMillis()
+            android.util.Log.i(
+                "DSList",
+                "start account=$accountId cursor=${cursor.isNotBlank()} req=$requestId"
+            )
             try {
                 val account = find(load(), accountId) ?: throw IllegalStateException("账号不存在")
                 val token = account.optString("token")
@@ -614,7 +619,8 @@ class LocalAccounts(
                         )
                     }
                 }
-                if (cursor.isBlank()) append(dsPage(token, "", true))
+                val pinned = if (cursor.isBlank()) dsPage(token, "", true) else null
+                pinned?.let { append(it) }
                 val normal = dsPage(token, cursor, false)
                 append(normal)
                 val normalList = normal.optJSONArray("chat_sessions") ?: JSONArray()
@@ -631,6 +637,13 @@ class LocalAccounts(
                     )
                 val out = JSONArray()
                 sorted.forEach { out.put(it) }
+                android.util.Log.i(
+                    "DSList",
+                    "ok account=$accountId pinned=${pinned?.optJSONArray("chat_sessions")?.length() ?: -1} " +
+                        "normal=${normalList.length()} total=${out.length()} " +
+                        "hasMore=${normal.optBoolean("has_more", false)} " +
+                        "ms=${System.currentTimeMillis() - startedAt}"
+                )
                 emit(
                     "dsList",
                     JSONObject()
@@ -641,6 +654,10 @@ class LocalAccounts(
                         .put("sourceLabel", label)
                 )
             } catch (e: Exception) {
+                android.util.Log.w(
+                    "DSList",
+                    "fail account=$accountId ms=${System.currentTimeMillis() - startedAt} ${e.message}"
+                )
                 emit(
                     "dsList",
                     JSONObject()

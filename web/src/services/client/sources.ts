@@ -251,9 +251,9 @@ export const useSources = create<SourcesState>((set, get) => ({
         serverVersion: bootstrap.server?.version ?? '',
         activeSource: exists ? active : (bootstrap.defaults?.source ?? sources[0]?.id ?? 'local'),
       })
-      // 首屏之后按需加载当前源的数据；已就绪时切源由 setActiveSource 自己刷新，
-      // 避免这里再发一次自动刷新和它抢结果。
-      if (!wasReady) {
+      // 本地 DS 账号不依赖中继：不在首屏连接里等 bootstrap，
+      // 由 App 启动时直接触发一次拉取，避免中继慢/离线时侧边栏空白。
+      if (!wasReady && !isNativeDsSource(get().activeSource)) {
         void get().refreshActive()
       }
     } catch (error) {

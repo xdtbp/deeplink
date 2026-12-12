@@ -62,6 +62,7 @@ import {
 import { MobileSider, Sider } from '../components/sider/Sider.js'
 import { SYNC_DISABLED, syncServer, useRelay } from '../services/relay.js'
 import { useSources } from '../services/client/sources.js'
+import { isNativeDsSource } from '../services/client/dsWeb.js'
 import { LOCAL_ACCOUNTS_EVENT, syncAmbientLocalAuth } from '../services/localAccounts.js'
 import { SessionMetaDialog } from '../components/client/SessionMetaDialog.js'
 import { TransferDialog } from '../components/client/TransferDialog.js'
@@ -465,6 +466,20 @@ export const App = () => {
       return
     }
     useSources.getState().syncNativeSources()
+  }, [disclaimerAccepted])
+
+  // 启动时如果停在本地 DS 账号，立即独立拉一次历史列表。
+  // 不能等 connect/bootstrap：中继慢或离线时会把 DS 列表一直拖成空白。
+  useEffect(() => {
+    if (!disclaimerAccepted) {
+      return
+    }
+    const source = useSources.getState().activeSource
+    if (!isNativeDsSource(source)) {
+      return
+    }
+    void useSources.getState().refreshSessions(source)
+    void useSources.getState().loadModels(source)
   }, [disclaimerAccepted])
 
   // v3 数据源：免责同意后拉一次 bootstrap（账号列表 / 身份 / 迁移矩阵）
