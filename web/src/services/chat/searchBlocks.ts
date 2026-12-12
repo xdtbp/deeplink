@@ -131,6 +131,55 @@ export const buildSearchToolBlocks = ({
   ]
 }
 
+export type OpenPageInput = {
+  id?: string
+  url: string
+  title?: string
+  siteIcon?: string | null
+}
+
+/** 官方“已浏览页面” → 与 deep_search 相同的原生 tool 块，复用阅读链接/页面列表渲染 */
+export const buildOpenToolBlocks = ({
+  pages,
+  toolId,
+}: {
+  pages: OpenPageInput[]
+  toolId: string
+}): AssistantMessage['blocks'] => {
+  const blocks: AssistantMessage['blocks'] = []
+  pages.forEach((page, index) => {
+    if (!page.url) {
+      return
+    }
+    const id = `${toolId}-${page.id ?? index}`
+    blocks.push({
+      type: 'server_tool_use',
+      id,
+      name: 'deepseek_read_url',
+      input: { action: 'open_page', url: page.url },
+      caller: { type: 'direct' },
+      kind: 'read_link',
+    })
+    blocks.push({
+      type: 'web_fetch_tool_result',
+      tool_use_id: id,
+      content: {
+        type: 'web_fetch_result',
+        url: page.url,
+        content: {
+          type: 'document',
+          source: { type: 'text', media_type: 'text/plain', data: '' },
+          title: (page.title || page.url).slice(0, 160),
+        },
+        published_at: null,
+        ...(page.siteIcon ? { site_icon: page.siteIcon } : {}),
+      },
+      kind: 'read_link',
+    } as AssistantMessage['blocks'][number])
+  })
+  return blocks
+}
+
 /** 服务端历史里的简化块（thinking 用 text、search 用 query/results）→ 本地渲染块 */
 export const normalizeHistoryBlocks = (raw: unknown): AssistantMessage['blocks'] => {
   if (!Array.isArray(raw)) {
@@ -154,6 +203,10 @@ export const normalizeHistoryBlocks = (raw: unknown): AssistantMessage['blocks']
       if (thinking) {
         blocks.push({ type: 'thinking', thinking })
       }
+      continue
+    }
+    if (type === 'server_tool_use' || type === 'web_search_tool_result' || type === 'web_fetch_tool_result') {
+      blocks.push(item as AssistantMessage['blocks'][number])
       continue
     }
     if (type === 'search' || type === 'image_search') {

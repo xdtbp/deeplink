@@ -41,6 +41,8 @@ import { Toast } from '../components/base/Toast.js'
 import { showToast } from '../components/base/toastState.js'
 import { SessionErrorBoundary } from '../components/base/SessionErrorBoundary.js'
 import { onUploadNotice } from '../services/attachments.js'
+import { downloadFileUrl } from '../services/fileDownload.js'
+import { IconDownloadOutline16 } from '../components/base/icons.js'
 import { log, logError } from '../services/log.js'
 import { Button } from '../components/base/Button.js'
 import { stopReadAloud } from '../services/speech/readAloud.js'
@@ -114,7 +116,7 @@ export const App = () => {
     state.activeId === null ? false : Object.hasOwn(state.streaming, state.activeId)
   )
   const activeId = useChatStore((state) => state.activeId)
-  const [previewImage, setPreviewImage] = useState<string | null>(null)
+  const [previewImage, setPreviewImage] = useState<{ url: string; name: string } | null>(null)
   // 启动检查更新：发现更高版本时弹窗，可更新 / 稍后 / 跳过此版本
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null)
   const updateChecked = useRef(false)
@@ -181,7 +183,10 @@ export const App = () => {
       }
       event.preventDefault()
       event.stopPropagation()
-      setPreviewImage(img.src)
+      setPreviewImage({
+        url: img.src,
+        name: img.dataset.dsImageName || img.alt || 'image',
+      })
     }
     document.addEventListener('click', handler, true)
     return () => document.removeEventListener('click', handler, true)
@@ -488,33 +493,6 @@ export const App = () => {
   }, [syncServerId])
 
   // 回到前台时刷新账号列表与当前源数据
-  /**
-   * 切换账号会清空选中（避免两个源串会话），但回到本地账号时应回到上次打开的会话：
-   * 非本地期间记住最后一个本地会话，切回本地时恢复。
-   */
-  const lastLocalIdRef = useRef<string | null>(null)
-  useEffect(
-    () =>
-      useChatStore.subscribe((state) => {
-        if (useSources.getState().activeSource === 'local' && state.activeId) {
-          lastLocalIdRef.current = state.activeId
-        }
-      }),
-    []
-  )
-  useEffect(() => {
-    if (activeSource !== 'local') {
-      return
-    }
-    const target = lastLocalIdRef.current
-    if (!target) {
-      return
-    }
-    const state = useChatStore.getState()
-    if (state.activeId === null && Object.hasOwn(state.sessionCache, target)) {
-      selectSession(target)
-    }
-  }, [activeSource])
   useEffect(() => {
     const onVisible = () => {
       if (document.visibilityState !== 'visible') {
@@ -623,7 +601,7 @@ export const App = () => {
   }, [])
 
   // 图片预览是否打开（返回键优先关闭它）
-  const previewRef = useRef<string | null>(null)
+  const previewRef = useRef<{ url: string; name: string } | null>(null)
   useEffect(() => {
     previewRef.current = previewImage
   }, [previewImage])
@@ -794,7 +772,21 @@ export const App = () => {
           data-ds-no-swipe=""
           onClick={() => setPreviewImage(null)}
         >
-          <img src={previewImage} alt="" data-ds-no-swipe="" />
+          <img src={previewImage.url} alt={previewImage.name} data-ds-no-swipe="" />
+          <button
+            type="button"
+            className={styles.previewDownload}
+            aria-label={t('downloadFile')}
+            title={t('downloadFile')}
+            onClick={(event) => {
+              event.stopPropagation()
+              void downloadFileUrl(previewImage.url, previewImage.name).catch(() => {
+                showToast({ key: 'downloadFailed', type: 'error' })
+              })
+            }}
+          >
+            <IconDownloadOutline16 />
+          </button>
         </div>
       ) : null}
       <Toast />

@@ -615,6 +615,7 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
         if (!hasClientServer() && !isNativeDsSource(source)) {
           return
         }
+        const before = useSources.getState().sessions[source]?.refreshedAt ?? 0
         // 下拉刷新就是用户主动要求回源：API 账号直接向服务器重新取列表，
         // DS 账号（本地/服务器）都重新向官方拉一次历史对话列表。
         await useSources.getState().refreshSessions(source, { force: true })
@@ -625,6 +626,11 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
             params: { message: state.error },
             type: 'error',
           })
+        } else if (state && (state.items?.length ?? 0) === 0) {
+          showToast({ key: 'sourceSessionsRefreshStale', type: 'error' })
+        } else if (state && before > 0 && state.refreshedAt === before) {
+          // 官方没给出新列表（保留旧列表兜底），别假装刷新成功
+          showToast({ key: 'sourceSessionsRefreshStale', type: 'error' })
         } else {
           showToast({ key: 'sourceSessionsRefreshed' })
         }
@@ -744,7 +750,9 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
       list.removeEventListener('touchend', onEnd)
       list.removeEventListener('touchcancel', onCancel)
     }
-  }, [])
+    // 进入/退出搜索时列表节点会重新挂载，手势监听必须跟着绑到新节点上，
+    // 否则搜索一次后下拉刷新就彻底失灵（监听还挂在已卸载的旧节点上）。
+  }, [searchingMode])
 
   /** 滚动到当前对话（平滑滚动，不直接跳） */
   const locateActive = () => {

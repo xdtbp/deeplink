@@ -30,7 +30,7 @@ import {
   prepareDraftMessage,
 } from './drafts.js'
 import { createLatestReminder } from './latestReminder.js'
-import { buildSearchToolBlocks, normalizeSearchFragment } from './searchBlocks.js'
+import { buildOpenToolBlocks, buildSearchToolBlocks, normalizeSearchFragment } from './searchBlocks.js'
 import { appendReplyPart } from './replyAccumulator.js'
 import { fetchRemoteSession } from '../syncStore.js'
 import {
@@ -1413,8 +1413,43 @@ const createReplyStream = (sessionId: string, initial: AssistantMessage) => {
     schedule()
   }
   const searchSeen = new Set<string>()
+  const openSeen = new Set<string>()
   let searchSeq = 0
+  let openSeq = 0
   const appendSearch = (fragment: Record<string, unknown>) => {
+    const kind = String(fragment.type ?? '')
+    if (kind === 'open' || kind === 'TOOL_OPEN') {
+      const rawPages = Array.isArray(fragment.pages)
+        ? fragment.pages
+        : Array.isArray(fragment.results)
+          ? fragment.results
+          : fragment.result && typeof fragment.result === 'object'
+            ? [fragment.result]
+            : []
+      const pages = rawPages
+        .map((page) => {
+          const item = page as Record<string, unknown>
+          return {
+            id: item.id == null ? undefined : String(item.id),
+            url: String(item.url ?? item.source_page_url ?? ''),
+            title: String(item.title ?? ''),
+            siteIcon: String(item.site_icon ?? item.siteIcon ?? '') || null,
+          }
+        })
+        .filter((page) => page.url)
+      const key = pages.map((page) => page.url).join('|')
+      if (!pages.length || openSeen.has(key)) {
+        return
+      }
+      openSeen.add(key)
+      applyPending()
+      const blocks = buildOpenToolBlocks({ pages, toolId: `remote-open-${++openSeq}` })
+      if (blocks.length > 0) {
+        reply = { ...reply, blocks: [...reply.blocks, ...blocks] }
+        schedule()
+      }
+      return
+    }
     const parsed = normalizeSearchFragment(fragment)
     if (!parsed || searchSeen.has(parsed.key)) {
       return

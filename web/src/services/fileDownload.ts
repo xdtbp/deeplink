@@ -1,0 +1,88 @@
+/**
+ * 附件下载：Android 交给原生弹系统「保存到哪里」选择器；
+ * 网页环境退回浏览器下载（支持 File System Access 时也弹保存框）。
+ */
+
+type SaveBridge = {
+  saveFile?: (base64: string, name: string, mime: string) => void
+}
+
+const bridge = (): SaveBridge | undefined =>
+  (window as unknown as { AndroidFile?: SaveBridge }).AndroidFile
+
+export const safeFileName = (name: string): string =>
+  name.replace(/[\\/:*?"<>|]/g, '_').trim() || 'file'
+
+const blobToBase64 = (blob: Blob): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const dataUrl = reader.result as string
+      const comma = dataUrl.indexOf(',')
+      resolve(comma >= 0 ? dataUrl.slice(comma + 1) : '')
+    }
+    reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'))
+    reader.readAsDataURL(blob)
+  })
+
+type SavePickerWindow = Window & {
+  showSaveFilePicker?: (options: {
+    suggestedName?: string
+    types?: { description: string; accept: Record<string, string[]> }[]
+  }) => Promise<{
+    createWritable: () => Promise<{ write: (data: Blob) => Promise<void>; close: () => Promise<void> }>
+  }>
+}
+
+const pickAndSave = async (blob: Blob, name: string): Promise<boolean> => {
+  const picker = (window as SavePickerWindow).showSaveFilePicker
+  if (!picker) {
+    return false
+  }
+  const handle = await picker({ suggestedName: name })
+  const writable = await handle.createWritable()
+  await writable.write(blob)
+  await writable.close()
+  return true
+}
+
+const anchorDownload = (blob: Blob, name: string) => {
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = name
+  anchor.rel = 'noopener'
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
+}
+
+export const saveBlob = async (blob: Blob, name: string, mime = ''): Promise<void> => {
+  const safeName = safeFileName(name)
+  const api = bridge()
+  if (api?.saveFile) {
+    api.saveFile(await blobToBase64(blob), safeName, mime || blob.type || '')
+    return
+  }
+  try {
+    if (await pickAndSave(blob, safeName)) {
+      return
+    }
+  } catch (error) {
+    // 用户取消保存不算失败；其他情况（无用户手势、浏览器不支持）退回 <a download>
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return
+    }
+  }
+  anchorDownload(blob, safeName)
+}
+
+/** 下载附件原件：先取回 blob，再交给原生 / 浏览器保存 */
+export const downloadFileUrl = async (url: string, name: string): Promise<void> => {
+  const response = await fetch(url)
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`)
+  }
+  await saveBlob(await response.blob(), name)
+}

@@ -83,6 +83,8 @@ export const MessageList = ({
   const rafRef = useRef(0)
   const animatingRef = useRef(false)
   const previousSessionRef = useRef<string | null>(null)
+  const streamingRef = useRef(streaming)
+  streamingRef.current = streaming
 
   const stopFollow = useCallback(() => {
     if (rafRef.current) {
@@ -147,6 +149,14 @@ export const MessageList = ({
       const target = node.scrollHeight - node.clientHeight
       const delta = target - node.scrollTop
       if (delta <= 0.5) {
+        node.scrollTop = target
+        scrollTopRef.current = node.scrollTop
+        rafRef.current = 0
+        animatingRef.current = false
+        return
+      }
+      // 生成中直接钉在底部：内容每长一行就顶上去，避免缓动追赶时出现“一顿一顿”的抽搐
+      if (streamingRef.current) {
         node.scrollTop = target
         scrollTopRef.current = node.scrollTop
         rafRef.current = 0

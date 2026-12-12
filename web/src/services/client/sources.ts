@@ -160,6 +160,38 @@ const emptyModels = () => ({ items: [], dsChat: null, loading: false, error: '' 
 
 const sourceOfServer = (): SourceId => 'relay'
 
+/**
+ * 每个源的列表刷新序号：只允许最新一次刷新的结果落到状态里。
+ * DS 官方列表偶发慢/空响应，切源和下拉刷新同时发起时，
+ * 旧请求晚回来会把新结果覆盖成空列表——这正是「偶发刷不出历史」的来源。
+ */
+const refreshTokens = new Map<SourceId, number>()
+const beginRefresh = (id: SourceId): number => {
+  const next = (refreshTokens.get(id) ?? 0) + 1
+  refreshTokens.set(id, next)
+  return next
+}
+const refreshCurrent = (id: SourceId, token: number): boolean =>
+  (refreshTokens.get(id) ?? 0) === token
+
+const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
+
+/**
+ * 空列表自动重试：官方偶发返回空页时，不要求用户手动下拉或切账号，
+ * 后台隔几秒再补一次。只在当前源仍然激活时执行，最多两轮。
+ */
+const emptyRetryTimers = new Map<SourceId, number>()
+const emptyRetryCounts = new Map<SourceId, number>()
+
+const clearEmptyRetry = (id: SourceId) => {
+  const timer = emptyRetryTimers.get(id)
+  if (timer) {
+    window.clearTimeout(timer)
+    emptyRetryTimers.delete(id)
+  }
+  emptyRetryCounts.delete(id)
+}
+
 export const useSources = create<SourcesState>((set, get) => ({
   ready: false,
   loading: false,
@@ -198,6 +230,7 @@ export const useSources = create<SourcesState>((set, get) => ({
     if (get().loading) {
       return
     }
+    const wasReady = get().ready
     set({ loading: true, error: '' })
     try {
       const bootstrap = await clientRequest<BootstrapInfo>(
@@ -218,8 +251,11 @@ export const useSources = create<SourcesState>((set, get) => ({
         serverVersion: bootstrap.server?.version ?? '',
         activeSource: exists ? active : (bootstrap.defaults?.source ?? sources[0]?.id ?? 'local'),
       })
-      // 首屏之后按需加载当前源的数据
-      void get().refreshActive()
+      // 首屏之后按需加载当前源的数据；已就绪时切源由 setActiveSource 自己刷新，
+      // 避免这里再发一次自动刷新和它抢结果。
+      if (!wasReady) {
+        void get().refreshActive()
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       log.warn('client', '加载客户端启动信息失败', { error: message })
@@ -330,7 +366,24 @@ export const useSources = create<SourcesState>((set, get) => ({
     if (id === 'local' || (!hasClientServer() && !native)) {
       return
     }
-    const current = get().sessions[id] ?? emptySessions()
+    const token = beginRefresh(id)
+    const scheduleEmptyRetry = () => {
+      const count = (emptyRetryCounts.get(id) ?? 0) + 1
+      if (count > 2 || emptyRetryTimers.has(id)) {
+        return
+      }
+      emptyRetryCounts.set(id, count)
+      const timer = window.setTimeout(() => {
+        emptyRetryTimers.delete(id)
+        const state = get()
+        if (state.activeSource !== id) {
+          emptyRetryCounts.delete(id)
+          return
+        }
+        void state.refreshSessions(id, { force: true })
+      }, count === 1 ? 5000 : 12000)
+      emptyRetryTimers.set(id, timer)
+    }
     set((state) => ({
       sessions: {
         ...state.sessions,
@@ -340,32 +393,43 @@ export const useSources = create<SourcesState>((set, get) => ({
     try {
       if (native) {
         let page = await fetchDsWebList(id)
-        if (!page.items.length) {
-          // 官方列表偶发返回空页：短暂重试一次，避免把已有历史清空
-          await new Promise((resolve) => window.setTimeout(resolve, 600))
+        // 官方列表偶发返回空页（限流 / 网关抖动）：多试两次，别把已有历史清空。
+        // 只有确实一直为空时才接受空列表，避免「偶发刷不出历史 → 只能切账号恢复」。
+        for (const delay of [700, 1600]) {
+          if (page.items.length > 0) {
+            break
+          }
+          await sleep(delay)
           try {
             const retry = await fetchDsWebList(id)
             if (retry.items.length > 0) {
               page = retry
+              break
             }
           } catch {
             // 保留首次结果，交给下面的缓存兜底
           }
         }
-        if (!page.items.length && current.items.length > 0) {
+        if (!refreshCurrent(id, token)) {
+          return
+        }
+        if (!page.items.length) {
+          const latest = get().sessions[id] ?? emptySessions()
           set((state) => ({
             sessions: {
               ...state.sessions,
               [id]: {
-                ...current,
+                ...(state.sessions[id] ?? latest),
                 loading: false,
-                stale: true,
+                stale: latest.items.length > 0,
                 loadingMore: false,
               },
             },
           }))
+          scheduleEmptyRetry()
           return
         }
+        clearEmptyRetry(id)
         const items = page.items
         const nextCursor = page.nextCursor || ''
         set((state) => ({
@@ -407,25 +471,36 @@ export const useSources = create<SourcesState>((set, get) => ({
         )
       let data = await request()
       let items = Array.isArray(data.sessions) ? data.sessions : []
-      if (items.length === 0 && current.items.length > 0) {
+      if (items.length === 0) {
         // 服务端偶发返回空页时先重试一次，避免把已有列表清空
-        await new Promise((resolve) => window.setTimeout(resolve, 600))
+        await sleep(600)
         try {
           data = await request()
           items = Array.isArray(data.sessions) ? data.sessions : []
         } catch {
           // 保持空结果，下面走缓存兜底
         }
-        if (items.length === 0) {
-          set((state) => ({
-            sessions: {
-              ...state.sessions,
-              [id]: { ...current, loading: false, stale: true, loadingMore: false },
-            },
-          }))
-          return
-        }
       }
+      if (!refreshCurrent(id, token)) {
+        return
+      }
+      if (items.length === 0) {
+        const latest = get().sessions[id] ?? emptySessions()
+        set((state) => ({
+          sessions: {
+            ...state.sessions,
+            [id]: {
+              ...(state.sessions[id] ?? latest),
+              loading: false,
+              stale: latest.items.length > 0,
+              loadingMore: false,
+            },
+          },
+        }))
+        scheduleEmptyRetry()
+        return
+      }
+      clearEmptyRetry(id)
       set((state) => ({
         sessions: {
           ...state.sessions,
@@ -445,6 +520,9 @@ export const useSources = create<SourcesState>((set, get) => ({
         ),
       }))
     } catch (error) {
+      if (!refreshCurrent(id, token)) {
+        return
+      }
       const message = error instanceof Error ? error.message : String(error)
       set((state) => ({
         sessions: {
@@ -474,9 +552,13 @@ export const useSources = create<SourcesState>((set, get) => ({
         [id]: { ...current, loadingMore: true },
       },
     }))
+    const tokenAtStart = refreshTokens.get(id) ?? 0
     try {
       if (native) {
         const page = await fetchDsWebList(id, current.nextCursor || '')
+        if ((refreshTokens.get(id) ?? 0) !== tokenAtStart) {
+          return
+        }
         set((state) => {
           const latest = state.sessions[id] ?? emptySessions()
           const known = new Set(latest.items.map((item) => item.id))
@@ -511,6 +593,9 @@ export const useSources = create<SourcesState>((set, get) => ({
         }),
         { timeoutMs: 30000 }
       )
+      if ((refreshTokens.get(id) ?? 0) !== tokenAtStart) {
+        return
+      }
       set((state) => {
         const latest = state.sessions[id] ?? emptySessions()
         const known = new Set(latest.items.map((item) => item.id))

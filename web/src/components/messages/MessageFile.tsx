@@ -6,6 +6,8 @@ import { loadFile, saveFiles } from '../../services/chat/db.js'
 import { resolveStorageUrl } from '../../services/relayFiles.js'
 import { isImageAttachment } from '../../utils/fileType.js'
 import { fetchRemoteBlob } from '../../services/remoteFiles.js'
+import { downloadFileUrl } from '../../services/fileDownload.js'
+import { showToast } from '../base/toastState.js'
 import type { FileAttachment } from '../../services/chat/types.js'
 import { IconPhotoErrorFill20, IconRefreshOutline16 } from '../base/icons.js'
 import { Tooltip } from '../base/Tooltip.js'
@@ -122,37 +124,13 @@ const useInViewport = (rootMargin = '240px') => {
   return { setNode, visible }
 }
 
-/** blob 转 base64，交给原生用系统应用打开 */
-const blobToBase64 = (blob: Blob): Promise<string> =>
-  new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      const dataUrl = reader.result as string
-      const comma = dataUrl.indexOf(',')
-      resolve(comma >= 0 ? dataUrl.slice(comma + 1) : '')
-    }
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(blob)
-  })
-
-/** 打开附件：优先交给原生用系统应用打开，没有原生能力时退回新窗口 */
-const openMessageFile = async (file: FileAttachment, url: string) => {
-  const bridge = (
-    window as unknown as {
-      AndroidFile?: { openFile?: (base64: string, name: string, mime: string) => void }
-    }
-  ).AndroidFile
-  if (bridge?.openFile) {
-    try {
-      const blob = await fetch(url).then((response) => response.blob())
-      const base64 = await blobToBase64(blob)
-      bridge.openFile(base64, file.name, file.mimeType ?? '')
-      return
-    } catch {
-      /* 原生打开失败时退回新窗口 */
-    }
+/** 下载附件：点击文件卡片立即取回原件，由系统弹保存位置 */
+const downloadMessageFile = async (file: FileAttachment, url: string) => {
+  try {
+    await downloadFileUrl(url, file.name)
+  } catch {
+    showToast({ key: 'downloadFailed', type: 'error' })
   }
-  window.open(url, '_blank', 'noreferrer')
 }
 
 /** 历史或失效附件的补传状态：只在还没有 serverId 时显示 */
@@ -278,6 +256,7 @@ export const MessageFile = ({
         href={url}
         title={file.name}
         data-ds-image-preview=""
+        data-ds-image-name={file.name}
         onClick={(event) => event.preventDefault()}
       >
         {preview}
@@ -296,7 +275,7 @@ export const MessageFile = ({
       error={errorText}
       onRetry={retry ?? undefined}
       nodeRef={setNode}
-      onOpen={url && !upload ? () => void openMessageFile(file, url) : undefined}
+      onOpen={url && !upload ? () => void downloadMessageFile(file, url) : undefined}
     />
   )
 }

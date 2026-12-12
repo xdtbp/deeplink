@@ -792,6 +792,31 @@ class MainActivity : Activity() {
                 }
             }
 
+            REQ_SAVE_FILE -> {
+                val uri = data?.data
+                val bytes = pendingSaveBytes
+                val name = pendingSaveName
+                pendingSaveBytes = null
+                pendingSaveName = ""
+                if (resultCode == RESULT_OK && uri != null && bytes != null) {
+                    try {
+                        contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        record("file", "附件已保存 name=$name size=${bytes.size}")
+                        android.widget.Toast.makeText(
+                            this@MainActivity,
+                            "已保存：$name",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    } catch (e: Exception) {
+                        android.widget.Toast.makeText(
+                            this@MainActivity,
+                            "保存失败：${e.message ?: "未知错误"}",
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            }
+
             REQ_CAMERA -> {
                 val uri = cameraPhotoUri
                 if (resultCode == RESULT_OK && uri != null) {
@@ -1528,7 +1553,42 @@ class MainActivity : Activity() {
             record("file", "保存中止")
             closeSaveStream()
         }
+
+        /** 附件下载：拉起系统「保存到哪里」选择器，用户选完目录再写入 */
+        @android.webkit.JavascriptInterface
+        fun saveFile(base64: String, name: String, mime: String) {
+            runOnUiThread {
+                try {
+                    val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
+                    val safeName = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifEmpty { "file" }
+                    val type = mime.ifBlank {
+                        val ext = safeName.substringAfterLast('.', "").lowercase()
+                        android.webkit.MimeTypeMap.getSingleton()
+                            .getMimeTypeFromExtension(ext)
+                            ?: "application/octet-stream"
+                    }
+                    pendingSaveBytes = bytes
+                    pendingSaveName = safeName
+                    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        setType(type)
+                        putExtra(Intent.EXTRA_TITLE, safeName)
+                    }
+                    startActivityForResult(intent, REQ_SAVE_FILE)
+                } catch (e: Exception) {
+                    pendingSaveBytes = null
+                    android.widget.Toast.makeText(
+                        this@MainActivity,
+                        "保存失败：${e.message ?: "未知错误"}",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        }
     }
+
+    private var pendingSaveBytes: ByteArray? = null
+    private var pendingSaveName = ""
 
     private var wakeLock: android.os.PowerManager.WakeLock? = null
     private var saveStream: java.io.OutputStream? = null
@@ -2038,6 +2098,7 @@ class MainActivity : Activity() {
         private const val RECORD_RATE = 16000
         private const val MAX_RECORD_MS = 120_000L
         private const val REQ_PICK_ARCHIVE = 1004
+        private const val REQ_SAVE_FILE = 1008
         /** 原生日志环形缓冲的行数上限 */
         private const val NATIVE_LOG_MAX = 400
     }

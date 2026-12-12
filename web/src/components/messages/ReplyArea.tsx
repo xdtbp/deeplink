@@ -116,7 +116,7 @@ export const ReplyArea = memo(function ReplyArea({
     update()
     const frame = window.requestAnimationFrame(update)
     return () => window.cancelAnimationFrame(frame)
-  }, [view.steps, thinkingDisplay, needsHeight])
+  }, [view.steps, thinkingDisplay, needsHeight, expanded, latestOnly])
   // 必须在提前 return 之前调用，否则重新生成时从空回复变成有内容会触发 hooks 数量变化
   const stepsContent = useMemo(
     () =>

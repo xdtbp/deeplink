@@ -122,6 +122,34 @@
   animation: previewZoom 0.22s var(--ds-ease-in-out);
 }
 
+.previewDownload {
+  position: absolute;
+  right: 24px;
+  bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: #fff;
+  background-color: rgba(255, 255, 255, 0.16);
+  cursor: pointer;
+  transition: background-color var(--ds-transition-duration) var(--ds-ease-in-out);
+
+  svg {
+    width: 20px;
+    height: 20px;
+  }
+}
+
+.previewDownload:hover,
+.previewDownload:active {
+  background-color: rgba(255, 255, 255, 0.28);
+}
+
 @keyframes previewIn {
   from {
     opacity: 0;

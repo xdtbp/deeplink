@@ -1198,6 +1198,48 @@ private val dsStatusRegex = Regex(
                         )
                     }
                 }
+                "TOOL_OPEN" -> {
+                    val result = fragment.optJSONObject("result") ?: continue
+                    val url = result.optString("url")
+                    if (url.isBlank()) continue
+                    val toolId = "ds-open-$index-$f"
+                    val title = result.optString("title").ifBlank { url }.take(160)
+                    blocks.put(
+                        JSONObject()
+                            .put("type", "server_tool_use")
+                            .put("id", toolId)
+                            .put("name", "deepseek_read_url")
+                            .put("input", JSONObject().put("action", "open_page").put("url", url))
+                            .put("caller", JSONObject().put("type", "direct"))
+                            .put("kind", "read_link")
+                    )
+                    blocks.put(
+                        JSONObject()
+                            .put("type", "web_fetch_tool_result")
+                            .put("tool_use_id", toolId)
+                            .put(
+                                "content",
+                                JSONObject()
+                                    .put("type", "web_fetch_result")
+                                    .put("url", url)
+                                    .put(
+                                        "content",
+                                        JSONObject()
+                                            .put("type", "document")
+                                            .put(
+                                                "source",
+                                                JSONObject()
+                                                    .put("type", "text")
+                                                    .put("media_type", "text/plain")
+                                                    .put("data", "")
+                                            )
+                                            .put("title", title)
+                                    )
+                                    .put("site_icon", result.optString("site_icon").ifBlank { null })
+                            )
+                            .put("kind", "read_link")
+                    )
+                }
                 "TOOL_SEARCH", "SEARCH", "TOOL_IMAGE_SEARCH" -> {
                     val image = type == "TOOL_IMAGE_SEARCH"
                     val kind = if (image) "image_search" else "search"
