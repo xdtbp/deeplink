@@ -4,13 +4,19 @@ import { IconCheckOutline16, IconCopyOutline16 } from '../base/icons.js'
 import { IconButton } from '../base/IconButton.js'
 import { showToast } from '../base/toastState.js'
 import { copyText } from '../../utils/clipboard.js'
+import { useUiElementVisible } from '../../services/settings.js'
 
 /** 复制成功后图标换成对勾 1 秒，期间再次点击不重复复制 */
 export const CopyButton = ({ text }: { text: string }) => {
   const t = useTranslate()
+  const visible = useUiElementVisible('copy')
   const [copied, setCopied] = useState(false)
   const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => () => clearTimeout(timerRef.current), [])
+
+  if (!visible) {
+    return null
+  }
 
   return (
     <IconButton

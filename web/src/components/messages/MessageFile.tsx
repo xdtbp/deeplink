@@ -34,13 +34,19 @@ const useFileUrl = (
     }
     let objectUrl: string | null = null
     let cancelled = false
-    void loadFile(id).then(async (blob) => {
+    let timer = 0
+    let retries = 0
+    const applyBlob = (blob: Blob) => {
+      objectUrl = URL.createObjectURL(blob)
+      setFileUrl({ key, url: objectUrl, mime: blob.type || '' })
+    }
+    const load = async (): Promise<void> => {
+      const blob = await loadFile(id)
       if (cancelled) {
         return
       }
       if (blob) {
-        objectUrl = URL.createObjectURL(blob)
-        setFileUrl({ key, url: objectUrl, mime: blob.type || '' })
+        applyBlob(blob)
         return
       }
       // v3 非本地源：服务端直接给签名直链，取回 blob 再用 object URL 显示
@@ -50,8 +56,7 @@ const useFileUrl = (
           if (cancelled) {
             return
           }
-          objectUrl = URL.createObjectURL(remoteBlob)
-          setFileUrl({ key, url: objectUrl, mime: remoteBlob.type || '' })
+          applyBlob(remoteBlob)
           await saveFiles([{ id, blob: remoteBlob }]).catch(() => undefined)
           return
         } catch {
@@ -63,28 +68,41 @@ const useFileUrl = (
         return
       }
       const remote = storageId ? await resolveStorageUrl(storageId) : null
+      if (cancelled) {
+        return
+      }
       if (remote) {
         // 直接用票据地址做 <img src> 在 WebView 里会失败（中继还要令牌），
         // 先按鉴权方式取回 blob 再用 object URL 显示，顺便缓存一份
         try {
-          const blob = await fetchRemoteBlob(remote)
+          const blob2 = await fetchRemoteBlob(remote)
           if (cancelled) {
             return
           }
-          objectUrl = URL.createObjectURL(blob)
-          setFileUrl({ key, url: objectUrl, mime: blob.type || '' })
-          await saveFiles([{ id, blob }]).catch(() => undefined)
+          applyBlob(blob2)
+          await saveFiles([{ id, blob: blob2 }]).catch(() => undefined)
           return
         } catch {
           // 取不回原件就退回票据地址，某些环境仍能直接显示
         }
-      }
-      if (!cancelled) {
         setFileUrl({ key, url: remote, mime: '' })
+        return
       }
-    })
+      // 本地附件刚发出时，blob 可能还在 IndexedDB 写入队列里：
+      // 稍等并重试，避免首帧取不到就永久显示占位/文件卡片。
+      if (retries < 16) {
+        retries += 1
+        timer = window.setTimeout(() => {
+          void load()
+        }, 300)
+        return
+      }
+      setFileUrl({ key, url: null, mime: '' })
+    }
+    void load()
     return () => {
       cancelled = true
+      window.clearTimeout(timer)
       if (objectUrl) {
         URL.revokeObjectURL(objectUrl)
       }

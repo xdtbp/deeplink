@@ -11,13 +11,29 @@ android {
         applicationId = "com.dschat.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 69
-        versionName = "1.1.6"
+        versionCode = 71
+        versionName = "1.1.8"
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "x86_64")
+            isUniversalApk = false
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -37,4 +53,5 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.webkit:webkit:1.12.1")
+    implementation(files("libs/lib-sherpa-onnx.aar"))
 }

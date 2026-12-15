@@ -21,6 +21,15 @@ type Bridge = {
     search: boolean,
     requestId: string
   ) => void
+  edit?: (
+    accountId: string,
+    sessionId: string,
+    messageId: string,
+    prompt: string,
+    thinking: boolean,
+    search: boolean,
+    requestId: string
+  ) => void
   stop?: (requestId: string) => void
   upload?: (
     accountId: string,
@@ -277,6 +286,54 @@ export const uploadDsWebFile = async (
  * 本地 DS 账号的重新生成：由原生层直接调官方 `/api/v0/chat/regenerate`，
  * 不经过中继服务器（中继拿不到本机令牌）。事件与发送共用同一套 waiters。
  */
+export const editDsWebChat = ({
+  source,
+  sessionId,
+  messageId,
+  prompt,
+  thinking,
+  search,
+  signal,
+  handlers,
+}: {
+  source: string
+  sessionId: string
+  messageId: string
+  prompt: string
+  thinking: boolean
+  search: boolean
+  signal: AbortSignal
+  handlers: Handlers
+}): Promise<void> => {
+  const api = bridge()
+  if (!api?.edit) {
+    return Promise.reject(new Error('DS 网页编辑需要原生环境'))
+  }
+  const requestId = `ds-edit:${++seq}`
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => fail(requestId, 'DS 网页编辑超时'), 5 * 60_000)
+    waiters.set(requestId, { handlers, resolve, reject, timer })
+    const onAbort = () => {
+      api.stop?.(requestId)
+      fail(requestId, '已停止')
+    }
+    if (signal.aborted) {
+      onAbort()
+      return
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    api.edit?.(
+      nativeDsAccountId(source),
+      sessionId,
+      messageId,
+      prompt,
+      thinking,
+      search,
+      requestId
+    )
+  })
+}
+
 export const regenerateDsWebChat = ({
   source,
   sessionId,

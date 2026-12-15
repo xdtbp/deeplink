@@ -7,6 +7,13 @@ import {
   type StorageUsage,
 } from '../../services/chat/db.js'
 import { useChatStore } from '../../services/chat/store.js'
+import {
+  clearNativeWebCache,
+  nativeStorageSupported,
+  readNativeStorage,
+  type NativeStorage,
+} from '../../services/nativeStorage.js'
+import { clearLocalAsrModels } from '../../services/localAsr.js'
 import { showToast } from '../base/toastState.js'
 import { SubPage } from './RelayPages.js'
 import styles from './Settings.module.css'
@@ -53,16 +60,20 @@ export const StoragePage = ({
   const t = useTranslate()
   const [usage, setUsage] = useState<StorageUsage | null>(null)
   const [quota, setQuota] = useState<{ usage: number; quota: number } | null>(null)
-  const [busy, setBusy] = useState<'cache' | 'local' | null>(null)
-  const confirmRef = useRef<{ kind: 'cache' | 'local' | null; timer: number | null }>({
+  const [native, setNative] = useState<NativeStorage | null>(null)
+  const [busy, setBusy] = useState<'cache' | 'local' | 'web' | 'asr' | null>(null)
+  const confirmRef = useRef<{ kind: 'cache' | 'local' | 'web' | 'asr' | null; timer: number | null }>({
     kind: null,
     timer: null,
   })
-  const [confirming, setConfirming] = useState<'cache' | 'local' | null>(null)
+  const [confirming, setConfirming] = useState<'cache' | 'local' | 'web' | 'asr' | null>(null)
 
   const loadDevice = useCallback(async () => {
     const local = await estimateStorage()
     setUsage(local)
+    if (nativeStorageSupported()) {
+      setNative(await readNativeStorage())
+    }
     try {
       if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
         const estimate = await navigator.storage.estimate()
@@ -83,7 +94,7 @@ export const StoragePage = ({
   const deviceTotal = localBytes + attachBytes
 
   /** 危险操作要连点两次：第一次变成「再点一次确认」，3 秒后自动复原 */
-  const armConfirm = (kind: 'cache' | 'local') => {
+  const armConfirm = (kind: 'cache' | 'local' | 'web' | 'asr') => {
     if (confirmRef.current.timer) {
       window.clearTimeout(confirmRef.current.timer)
     }
@@ -116,6 +127,49 @@ export const StoragePage = ({
     }
   }
 
+  const clearWeb = async () => {
+    if (confirmRef.current.kind !== 'web') {
+      armConfirm('web')
+      return
+    }
+    setConfirming(null)
+    confirmRef.current.kind = null
+    setBusy('web')
+    try {
+      clearNativeWebCache()
+      await new Promise((resolve) => window.setTimeout(resolve, 800))
+      await loadDevice()
+      showToast({ key: 'storageClearWebCacheDone' })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const clearAsr = async () => {
+    if (confirmRef.current.kind !== 'asr') {
+      armConfirm('asr')
+      return
+    }
+    setConfirming(null)
+    confirmRef.current.kind = null
+    if (!native?.asr) {
+      showToast({ key: 'storageAsrEmpty' })
+      return
+    }
+    setBusy('asr')
+    try {
+      const freed = clearLocalAsrModels()
+      await new Promise((resolve) => window.setTimeout(resolve, 300))
+      await loadDevice()
+      showToast({
+        key: 'storageClearAsrDone',
+        params: { size: formatBytes(freed || native.asr) },
+      })
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const clearLocal = async () => {
     if (confirmRef.current.kind !== 'local') {
       armConfirm('local')
@@ -137,11 +191,11 @@ export const StoragePage = ({
   return (
     <SubPage title={t('settingsStorageUsage')} onBack={onBack} closing={closing} zIndex={zIndex}>
       <div className={styles.subPageList}>
-        {/* 本机占用 */}
+        {/* 本机占用：合并成一个总计，下面只保留内容分类 */}
         <div className={styles.storageSection}>
           <div className={styles.storageHead}>
-            <span>{t('settingsStorageDevice')}</span>
-            <strong>{usage ? formatBytes(deviceTotal) : '…'}</strong>
+            <span>{native ? t('storageAndroidTotal') : t('settingsStorageDevice')}</span>
+            <strong>{usage ? formatBytes(native?.total ?? deviceTotal) : '…'}</strong>
           </div>
           {quota && quota.quota > 0 ? (
             <div className={styles.storageSub}>
@@ -151,7 +205,9 @@ export const StoragePage = ({
               })}
             </div>
           ) : null}
-          <div className={styles.storageSub}>{t('settingsStorageDeviceNote')}</div>
+          <div className={styles.storageSub}>
+            {native ? t('storageAndroidTotalHint') : t('settingsStorageDeviceNote')}
+          </div>
 
           <div className={styles.storageMetric}>
             <div className={styles.storageMetricHead}>
@@ -184,6 +240,44 @@ export const StoragePage = ({
               <span>{t('storageRun')}</span>
             </button>
           </div>
+
+          {native ? (
+            <div className={styles.storageMetric}>
+              <div className={styles.storageMetricHead}>
+                <span>{t('storageWebCache')}</span>
+                <b>{formatBytes(native.cache)}</b>
+              </div>
+              <div className={styles.storageSub}>{t('storageWebCacheHint')}</div>
+              <button
+                type="button"
+                className={styles.storageAction}
+                disabled={busy !== null}
+                onClick={() => void clearWeb()}
+              >
+                {confirming === 'web' ? t('storageConfirm') : t('storageClearWebCache')}
+                <span>{t('storageRun')}</span>
+              </button>
+            </div>
+          ) : null}
+
+          {native ? (
+            <div className={styles.storageMetric}>
+              <div className={styles.storageMetricHead}>
+                <span>{t('storageAsrModels')}</span>
+                <b>{formatBytes(native.asr)}</b>
+              </div>
+              <div className={styles.storageSub}>{t('storageAsrModelsHint')}</div>
+              <button
+                type="button"
+                className={styles.storageAction}
+                disabled={busy !== null}
+                onClick={() => void clearAsr()}
+              >
+                {confirming === 'asr' ? t('storageConfirm') : t('storageClearAsrModels')}
+                <span>{t('storageRun')}</span>
+              </button>
+            </div>
+          ) : null}
 
           <div className={styles.storageMetric}>
             <div className={styles.storageMetricHead}>

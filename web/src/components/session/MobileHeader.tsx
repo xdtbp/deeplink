@@ -13,6 +13,7 @@ import { scrollSiderToTop } from '../sider/siderListControl.js'
 import { IconButton } from '../base/IconButton.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { openMobileSider } from '../sider/mobileSiderState.js'
+import { useUiElementVisible } from '../../services/settings.js'
 import { scrollToMessage } from '../messages/scrollControl.js'
 import styles from './MobileHeader.module.css'
 
@@ -31,6 +32,7 @@ const userText = (message: Message): string => {
 /** 移动端顶栏：菜单开侧边栏；标题可展开「我发过的消息」列表；右侧新建对话与设置 */
 export const MobileHeader = ({ title, messages }: { title?: string; messages?: Message[] }) => {
   const t = useTranslate()
+  const showMainSettings = useUiElementVisible('mainSettings')
   const [open, setOpen] = useState(false)
   const [closing, setClosing] = useState(false)
   const headerRef = useRef<HTMLDivElement>(null)
@@ -138,17 +140,19 @@ export const MobileHeader = ({ title, messages }: { title?: string; messages?: M
             newChat()
           }}
         />
-        <IconButton
-          size="xl"
-          tone="primary"
-          icon={<IconSettingsOutline16 />}
-          aria-label={t('settings')}
-          data-tour="open-settings"
-          onClick={() => {
-            close()
-            openSettings('general')
-          }}
-        />
+        {showMainSettings ? (
+          <IconButton
+            size="xl"
+            tone="primary"
+            icon={<IconSettingsOutline16 />}
+            aria-label={t('settings')}
+            data-tour="open-settings"
+            onClick={() => {
+              close()
+              openSettings('general')
+            }}
+          />
+        ) : null}
       </div>
     </div>
   )

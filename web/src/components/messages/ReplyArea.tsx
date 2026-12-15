@@ -117,6 +117,10 @@ export const ReplyArea = memo(function ReplyArea({
     const frame = window.requestAnimationFrame(update)
     return () => window.cancelAnimationFrame(frame)
   }, [view.steps, thinkingDisplay, needsHeight, expanded, latestOnly])
+  // 未记录请求开关时，按是否有思考内容显示标题。
+  const title = hasThinking ? getAreaTitle(view, streaming, Date.now(), hasResponse) : null
+  const stopped = !streaming && !hasResponse
+  const preview = latestOnly && !expanded && title !== null
   // 必须在提前 return 之前调用，否则重新生成时从空回复变成有内容会触发 hooks 数量变化
   const stepsContent = useMemo(
     () =>
@@ -128,18 +132,16 @@ export const ReplyArea = memo(function ReplyArea({
           sources={view.sources}
           streaming={streaming}
           isLast={index === view.steps.length - 1}
+          thinkingTail={preview}
         />
       )),
-    [view.steps, view.sources, message, streaming]
+    [view.steps, view.sources, message, streaming, preview]
   )
   if (view.steps.length === 0 && !(message.thinking && streaming)) {
     return null
   }
-  // 未记录请求开关时，按是否有思考内容显示标题。
-  const title = hasThinking ? getAreaTitle(view, streaming, Date.now(), hasResponse) : null
-  const stopped = !streaming && !hasResponse
-  // 「仅展示最新」收起时展示 6 行预览；点标题展开完整内容
-  const preview = latestOnly && !expanded && title !== null
+  // 折叠/仅最新预览时不挂完整思考正文：历史超长思考的 Markdown 解析是最大开销
+  const renderSteps = !title || expanded || preview
   const toggleExpanded = () => {
     const next = !expanded
     setExpanded(next)
@@ -169,7 +171,7 @@ export const ReplyArea = memo(function ReplyArea({
         <div ref={stepsRef} className={styles.steps}>
           {stepsContent}
         </div>
-      ) : (
+      ) : renderSteps ? (
         <div
           className={styles.stepsViewport}
           style={{
@@ -184,7 +186,7 @@ export const ReplyArea = memo(function ReplyArea({
             {stepsContent}
           </div>
         </div>
-      )}
+      ) : null}
     </div>
   )
 })
@@ -200,22 +202,30 @@ const StepItem = ({
   sources,
   streaming,
   isLast,
+  thinkingTail,
 }: {
   step: Step
   message: AssistantMessage
   sources: Source[]
   streaming: boolean
   isLast: boolean
+  thinkingTail: boolean
 }) => {
   switch (step.type) {
     case 'thinking': {
       const lastBlock = step.blocks.at(-1)
       const thinking =
         streaming && lastBlock?.startedAt !== undefined && lastBlock.endedAt === undefined
+      const full = step.blocks.map((block) => block.thinking).join('')
+      // 「仅展示最新」预览只解析末尾一小段，超长思考不再拖慢首屏
+      const content =
+        thinkingTail && full.length > 1600
+          ? `…\n${full.slice(-1600).replace(/^[^\n]*\n?/, '')}`
+          : full
       return (
         <ContentItem isLast={isLast} active={thinking}>
           <Markdown
-            content={step.blocks.map((block) => block.thinking).join('')}
+            content={content}
             loading={streaming && isLast}
             cacheKey={`${message.id}-${step.key}`}
             disableLink

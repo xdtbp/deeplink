@@ -73,7 +73,26 @@ class MainActivity : Activity() {
 
     private lateinit var auth: DshAuth
     private lateinit var localAccounts: LocalAccounts
-    private lateinit var dsEngine: DsWebEngine
+    private var dsEngine: DsWebEngine? = null
+    private val localAsr: LocalAsr by lazy {
+        val asr = LocalAsr(this) { json ->
+            runOnUiThread {
+                webView.evaluateJavascript(
+                    "window.__dsLocalAsrStatus && window.__dsLocalAsrStatus($json)",
+                    null
+                )
+            }
+        }
+        asr.setResultSink { json ->
+            runOnUiThread {
+                webView.evaluateJavascript(
+                    "window.__dsLocalAsrResult && window.__dsLocalAsrResult($json)",
+                    null
+                )
+            }
+        }
+        asr
+    }
     private var pendingDsAccountId = ""
     private var pendingDshAdd = false
     private var lastImeBottom = -1
@@ -115,6 +134,8 @@ class MainActivity : Activity() {
         WebView.setWebContentsDebuggingEnabled(
             getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_WEBVIEW_DEBUG, false),
         )
+        // 导入/语音会在 files/shared 留下大文件，启动时清掉上一次的残留
+        cleanupSharedTemps()
 
         // 自己处理系统栏与输入法内边距，保证内容不会被状态栏或键盘遮挡
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -161,46 +182,6 @@ class MainActivity : Activity() {
             },
         )
         localAccounts = LocalAccounts(this) { event, json -> emitLocalEvent(event, json) }
-
-        dsEngine = DsWebEngine(
-            this,
-            root,
-            { id -> localAccounts.tokenFor(id) },
-            { requestId, sessionId -> emitDsChat("meta", JSONObject().put("requestId", requestId).put("sessionId", sessionId)) },
-            { requestId, kind, text ->
-                emitDsChat(
-                    "delta",
-                    JSONObject().put("requestId", requestId).put("kind", kind).put("text", text)
-                )
-            },
-            { requestId, fragment ->
-                emitDsChat(
-                    "search",
-                    JSONObject().put("requestId", requestId).put("fragment", fragment)
-                )
-            },
-            { requestId, usage ->
-                emitDsChat("done", JSONObject().put("requestId", requestId).put("usage", usage))
-            },
-            { requestId, message ->
-                emitDsChat("error", JSONObject().put("requestId", requestId).put("message", message))
-            },
-            { requestId, fileId ->
-                emitDsChat("uploaded", JSONObject().put("requestId", requestId).put("fileId", fileId))
-            },
-            { requestId, message ->
-                emitDsChat("uploadError", JSONObject().put("requestId", requestId).put("message", message))
-            },
-            { requestId, base64, mime ->
-                emitDsChat(
-                    "downloaded",
-                    JSONObject().put("requestId", requestId).put("base64", base64).put("mime", mime)
-                )
-            },
-            { requestId, message ->
-                emitDsChat("downloadError", JSONObject().put("requestId", requestId).put("message", message))
-            },
-        )
 
         webView.addJavascriptInterface(MediaBridge(), "AndroidMedia")
         webView.addJavascriptInterface(ThemeBridge(), "AndroidTheme")
@@ -565,6 +546,60 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 隐藏 DS 网页引擎按需创建：旧设备启动时不必多载入一个 chat.deepseek.com 页面 */
+    private fun dsEngine(): DsWebEngine {
+        dsEngine?.let { return it }
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            throw IllegalStateException("dsEngine must be created on main thread")
+        }
+        val engine = DsWebEngine(
+            this,
+            rootView,
+            { id -> localAccounts.tokenFor(id) },
+            { requestId, sessionId ->
+                emitDsChat("meta", JSONObject().put("requestId", requestId).put("sessionId", sessionId))
+            },
+            { requestId, kind, text ->
+                emitDsChat(
+                    "delta",
+                    JSONObject().put("requestId", requestId).put("kind", kind).put("text", text)
+                )
+            },
+            { requestId, fragment ->
+                emitDsChat(
+                    "search",
+                    JSONObject().put("requestId", requestId).put("fragment", fragment)
+                )
+            },
+            { requestId, usage ->
+                emitDsChat("done", JSONObject().put("requestId", requestId).put("usage", usage))
+            },
+            { requestId, message ->
+                emitDsChat("error", JSONObject().put("requestId", requestId).put("message", message))
+            },
+            { requestId, fileId ->
+                emitDsChat("uploaded", JSONObject().put("requestId", requestId).put("fileId", fileId))
+            },
+            { requestId, message ->
+                emitDsChat("uploadError", JSONObject().put("requestId", requestId).put("message", message))
+            },
+            { requestId, base64, mime ->
+                emitDsChat(
+                    "downloaded",
+                    JSONObject().put("requestId", requestId).put("base64", base64).put("mime", mime)
+                )
+            },
+            { requestId, message ->
+                emitDsChat(
+                    "downloadError",
+                    JSONObject().put("requestId", requestId).put("message", message)
+                )
+            },
+        )
+        dsEngine = engine
+        return engine
+    }
+
     private fun needsCamera() =
         ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
@@ -706,6 +741,14 @@ class MainActivity : Activity() {
                     }
                 }
             } else {
+                if (ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.WRITE_EXTERNAL_STORAGE
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    record("update", "APK 另存下载/跳过：无存储权限")
+                    return
+                }
                 val dir = File(
                     android.os.Environment.getExternalStoragePublicDirectory(
                         android.os.Environment.DIRECTORY_DOWNLOADS,
@@ -727,6 +770,24 @@ class MainActivity : Activity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_SAVE_IMAGE) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            val bytes = pendingAlbumBytes
+            val name = pendingAlbumName
+            pendingAlbumBytes = null
+            pendingAlbumName = ""
+            if (granted && bytes != null) {
+                Thread { saveImageToAlbumBytes(bytes, name) }.start()
+            } else if (!granted) {
+                android.widget.Toast.makeText(
+                    this,
+                    "需要存储权限才能保存到相册",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+            return
+        }
         if (requestCode == REQ_APP_PERMISSION) {
             val name = pendingAppPermission
             pendingAppPermission = null
@@ -1054,6 +1115,55 @@ class MainActivity : Activity() {
             "0.0.0"
         }
 
+        /** 记录界面语言，供 DS 官方登录页跟随（zh / en） */
+        @android.webkit.JavascriptInterface
+        fun setLocale(locale: String) {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("web_locale", locale).apply()
+            try {
+                dsEngine?.updateLocale(locale)
+            } catch (_: Exception) {
+            }
+        }
+
+        /** 分享文本/链接：target=wechat 优先微信，否则拉起系统分享面板 */
+        /** 离屏分享页：渲染精简长图并直接保存到系统相册 */
+        @android.webkit.JavascriptInterface
+        fun renderShareImage(payload: String, requestId: String): Boolean {
+            runOnUiThread {
+                try {
+                    startShareRender(payload, requestId)
+                } catch (e: Exception) {
+                    emitShareImageDone(false)
+                }
+            }
+            return true
+        }
+
+        @android.webkit.JavascriptInterface
+        fun shareText(text: String, title: String, target: String): Boolean {
+            return try {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, text)
+                    putExtra(Intent.EXTRA_SUBJECT, title)
+                }
+                runOnUiThread {
+                    if (target == "wechat") {
+                        try {
+                            startActivity(Intent(send).setPackage("com.tencent.mm"))
+                        } catch (_: Exception) {
+                            startActivity(Intent.createChooser(send, title.ifBlank { "分享" }))
+                        }
+                    } else {
+                        startActivity(Intent.createChooser(send, title.ifBlank { "分享" }))
+                    }
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
         /** WebView 调试当前是否开启 */
         @android.webkit.JavascriptInterface
         fun webviewDebugEnabled(): Boolean =
@@ -1351,6 +1461,16 @@ class MainActivity : Activity() {
         ) {
             localAccounts.dsAction(accountId, sessionId, action, title, pinned, requestId)
         }
+
+        @android.webkit.JavascriptInterface
+        fun dsShare(accountId: String, sessionId: String, messageIdsJson: String, requestId: String) {
+            localAccounts.dsShare(accountId, sessionId, messageIdsJson, requestId)
+        }
+
+        @android.webkit.JavascriptInterface
+        fun dsFeedback(accountId: String, sessionId: String, messageId: String, type: String, requestId: String) {
+            localAccounts.dsFeedback(accountId, sessionId, messageId, type, requestId)
+        }
     }
 
     /** DS 网页聊天：把页面请求转给隐藏 WebView 引擎 */
@@ -1365,7 +1485,9 @@ class MainActivity : Activity() {
             refFileIds: String,
             requestId: String,
         ) {
-            dsEngine.start(requestId, accountId, sessionId, prompt, thinking, search, refFileIds)
+            runOnUiThread {
+                dsEngine().start(requestId, accountId, sessionId, prompt, thinking, search, refFileIds)
+            }
         }
 
         /** 本地 DS 账号的「重新生成」：直接走官方接口，不经过中继服务器 */
@@ -1379,15 +1501,33 @@ class MainActivity : Activity() {
             search: Boolean,
             requestId: String,
         ) {
-            dsEngine.regenerate(
-                requestId,
-                accountId,
-                sessionId,
-                chatMessageId,
-                parentMessageId,
-                thinking,
-                search,
-            )
+            runOnUiThread {
+                dsEngine().regenerate(
+                    requestId,
+                    accountId,
+                    sessionId,
+                    chatMessageId,
+                    parentMessageId,
+                    thinking,
+                    search,
+                )
+            }
+        }
+
+        /** 本地 DS 账号的「编辑提问」 */
+        @android.webkit.JavascriptInterface
+        fun edit(
+            accountId: String,
+            sessionId: String,
+            messageId: String,
+            prompt: String,
+            thinking: Boolean,
+            search: Boolean,
+            requestId: String,
+        ) {
+            runOnUiThread {
+                dsEngine().edit(requestId, accountId, sessionId, messageId, prompt, thinking, search)
+            }
         }
 
         @android.webkit.JavascriptInterface
@@ -1398,17 +1538,23 @@ class MainActivity : Activity() {
             mime: String,
             requestId: String,
         ) {
-            dsEngine.upload(requestId, accountId, base64, name, mime)
+            runOnUiThread {
+                dsEngine().upload(requestId, accountId, base64, name, mime)
+            }
         }
 
         @android.webkit.JavascriptInterface
         fun download(url: String, requestId: String) {
-            dsEngine.download(url, requestId)
+            runOnUiThread {
+                dsEngine().download(url, requestId)
+            }
         }
 
         @android.webkit.JavascriptInterface
         fun stop(requestId: String) {
-            dsEngine.stop(requestId)
+            runOnUiThread {
+                dsEngine().stop(requestId)
+            }
         }
     }
 
@@ -1483,6 +1629,18 @@ class MainActivity : Activity() {
         @android.webkit.JavascriptInterface
         fun resetArchiveState() {
             archiveState = org.json.JSONObject().put("state", "idle").toString()
+        }
+
+        /** 前端已经读完导入包：立刻删掉私有目录里的副本，避免 100MB+ 常驻 */
+        @android.webkit.JavascriptInterface
+        fun releaseArchive() {
+            archiveState = org.json.JSONObject().put("state", "idle").toString()
+            Thread {
+                try {
+                    File(filesDir, "shared/import.zip").delete()
+                } catch (_: Exception) {
+                }
+            }.start()
         }
 
         @android.webkit.JavascriptInterface
@@ -1586,10 +1744,83 @@ class MainActivity : Activity() {
                 }
             }
         }
+
+        /** 存储分析：后台统计应用数据目录，避免在主线程遍历大目录 */
+        @android.webkit.JavascriptInterface
+        fun storageInfo(requestId: String) {
+            Thread {
+                fun sizeOf(file: java.io.File): Long {
+                    if (!file.exists()) return 0L
+                    if (file.isFile) return file.length()
+                    var sum = 0L
+                    file.listFiles()?.forEach { child -> sum += sizeOf(child) }
+                    return sum
+                }
+                try {
+                    val dataDir = java.io.File(applicationInfo.dataDir)
+                    val webview = sizeOf(java.io.File(dataDir, "app_webview"))
+                    val webviewDefault = java.io.File(dataDir, "app_webview/Default")
+                    val cacheBytes =
+                        sizeOf(cacheDir) +
+                            sizeOf(java.io.File(dataDir, "code_cache")) +
+                            sizeOf(java.io.File(webviewDefault, "Cache")) +
+                            sizeOf(java.io.File(webviewDefault, "Code Cache")) +
+                            sizeOf(java.io.File(webviewDefault, "GPUCache"))
+                    val json = org.json.JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", true)
+                        .put("total", sizeOf(dataDir))
+                        .put("webview", webview)
+                        .put("cache", cacheBytes)
+                        .put("asr", localAsr.totalBytes())
+                    runOnUiThread {
+                        webView.evaluateJavascript(
+                            "window.__dsStorageInfo && window.__dsStorageInfo($json)",
+                            null,
+                        )
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        webView.evaluateJavascript(
+                            "window.__dsStorageInfo && window.__dsStorageInfo(" +
+                                org.json.JSONObject()
+                                    .put("requestId", requestId)
+                                    .put("ok", false)
+                                    .put("error", e.message ?: "统计失败") +
+                                ")",
+                            null,
+                        )
+                    }
+                }
+            }.start()
+        }
+
+        @android.webkit.JavascriptInterface
+        fun clearWebCache() {
+            runOnUiThread {
+                try {
+                    webView.clearCache(true)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        /** 图片保存：直接进系统相册，不弹保存位置选择器 */
+        @android.webkit.JavascriptInterface
+        fun saveImageToAlbum(base64: String, name: String): Boolean {
+            return try {
+                val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
+                saveImageToAlbumBytes(bytes, name)
+            } catch (e: Exception) {
+                false
+            }
+        }
     }
 
     private var pendingSaveBytes: ByteArray? = null
     private var pendingSaveName = ""
+    private var pendingAlbumBytes: ByteArray? = null
+    private var pendingAlbumName = ""
 
     private var wakeLock: android.os.PowerManager.WakeLock? = null
     private var saveStream: java.io.OutputStream? = null
@@ -1599,6 +1830,79 @@ class MainActivity : Activity() {
     private var archiveState: String =
         org.json.JSONObject().put("state", "idle").toString()
 
+    /** 图片直接写入系统相册（Pictures/DeepSeek），不走“保存到哪里”选择器 */
+    private fun saveImageToAlbumBytes(bytes: ByteArray, name: String): Boolean {
+        val safe = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifEmpty { "image.png" }
+        if (Build.VERSION.SDK_INT <= 28 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+                PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingAlbumBytes = bytes
+            pendingAlbumName = safe
+            runOnUiThread {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                    REQ_SAVE_IMAGE
+                )
+            }
+            return false
+        }
+        return try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, safe)
+                    put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(
+                        android.provider.MediaStore.Images.Media.RELATIVE_PATH,
+                        android.os.Environment.DIRECTORY_PICTURES + "/DeepSeek"
+                    )
+                    put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val uri = contentResolver.insert(
+                    android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    values
+                ) ?: return false
+                contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                values.clear()
+                values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+                contentResolver.update(uri, values, null, null)
+            } else {
+                val dir = File(
+                    android.os.Environment.getExternalStoragePublicDirectory(
+                        android.os.Environment.DIRECTORY_PICTURES
+                    ),
+                    "DeepSeek"
+                ).apply { mkdirs() }
+                val file = File(dir, safe)
+                file.outputStream().use { it.write(bytes) }
+                android.media.MediaScannerConnection.scanFile(
+                    this@MainActivity,
+                    arrayOf(file.absolutePath),
+                    arrayOf("image/png"),
+                    null
+                )
+            }
+            runOnUiThread {
+                android.widget.Toast.makeText(
+                    this@MainActivity,
+                    "已保存到系统相册",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+            true
+        } catch (e: Exception) {
+            runOnUiThread {
+                android.widget.Toast.makeText(
+                    this@MainActivity,
+                    "保存图片失败：${e.message ?: "未知错误"}",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
+            false
+        }
+    }
+
     private fun closeSaveStream() {
         try {
             saveStream?.close()
@@ -1606,6 +1910,204 @@ class MainActivity : Activity() {
         }
         saveStream = null
         saveName = null
+    }
+
+    /** 清理 files/shared 下的导入包与语音临时文件（不占用户数据空间） */
+    private fun cleanupSharedTemps() {
+        Thread {
+            try {
+                val dir = File(filesDir, "shared")
+                File(dir, "import.zip").delete()
+                File(dir, "voice.wav").delete()
+            } catch (_: Exception) {
+            }
+        }.start()
+    }
+
+    private var shareRenderWebView: WebView? = null
+    private var shareRenderPayload = ""
+    private var shareRenderToken = 0
+    private var shareRenderTimeout: Runnable? = null
+    private val shareMaxHeightPx = 24000
+
+    private fun emitShareImageDone(ok: Boolean) {
+        runOnUiThread {
+            webView.evaluateJavascript(
+                "window.__dsShareImageDone && window.__dsShareImageDone($ok)",
+                null
+            )
+        }
+    }
+
+    private fun cleanupShareRender() {
+        val view = shareRenderWebView
+        shareRenderWebView = null
+        shareRenderTimeout?.let { runnable ->
+            try {
+                view?.removeCallbacks(runnable)
+            } catch (_: Exception) {
+            }
+        }
+        shareRenderTimeout = null
+        if (view != null) {
+            try {
+                (view.parent as? android.view.ViewGroup)?.removeView(view)
+            } catch (_: Exception) {
+            }
+            try {
+                view.destroy()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun startShareRender(payload: String, requestId: String) {
+        cleanupShareRender()
+        shareRenderPayload = payload
+        val token = ++shareRenderToken
+        val wv = WebView(this)
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = true
+            mediaPlaybackRequiresUserGesture = false
+            useWideViewPort = true
+            loadWithOverviewMode = false
+            textZoom = 100
+            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        }
+        val assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/local/", SharedFileHandler())
+            .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+        wv.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest,
+            ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
+        }
+        wv.addJavascriptInterface(object {
+            @android.webkit.JavascriptInterface
+            fun getPayload(): String = shareRenderPayload
+
+            @android.webkit.JavascriptInterface
+            fun ready(height: Int) {
+                runOnUiThread {
+                    if (shareRenderToken == token) {
+                        shareRenderTimeout?.let { runnable ->
+                            try {
+                                wv.removeCallbacks(runnable)
+                            } catch (_: Exception) {
+                            }
+                        }
+                        shareRenderTimeout = null
+                        captureShareRender(wv, height, token)
+                    }
+                }
+            }
+        }, "AndroidShare")
+        val dm = resources.displayMetrics
+        val widthPx = Math.round(360f * dm.density)
+        val content = findViewById<android.view.ViewGroup>(android.R.id.content)
+        val params = android.widget.FrameLayout.LayoutParams(widthPx, 100)
+        content.addView(wv, params)
+        wv.translationX = 20000f
+        shareRenderWebView = wv
+        wv.loadUrl("https://appassets.androidplatform.net/www/index.html?shareRender=1")
+        val timeout = Runnable {
+            if (shareRenderToken == token && shareRenderWebView === wv) {
+                cleanupShareRender()
+                emitShareImageDone(false)
+            }
+        }
+        shareRenderTimeout = timeout
+        wv.postDelayed(timeout, 25000)
+    }
+
+    private fun captureShareRender(wv: WebView, heightCss: Int, token: Int, force: Boolean = false) {
+        if (shareRenderToken != token || shareRenderWebView !== wv) {
+            return
+        }
+        if (isFinishing || isDestroyed) {
+            cleanupShareRender()
+            emitShareImageDone(false)
+            return
+        }
+        val dm = resources.displayMetrics
+        val widthPx = Math.round(360f * dm.density)
+        val requestedHeightPx = Math.max(
+            200,
+            Math.ceil((Math.max(1, heightCss) * dm.density).toDouble()).toInt()
+        )
+        if (requestedHeightPx > shareMaxHeightPx && !force) {
+            try {
+                android.app.AlertDialog.Builder(this)
+                    .setTitle("对话过长")
+                    .setMessage("当前对话过长，导出将截断对话内容，是否继续？")
+                    .setPositiveButton("继续导出") { _, _ ->
+                        captureShareRender(wv, heightCss, token, true)
+                    }
+                    .setNegativeButton("取消") { _, _ ->
+                        if (shareRenderToken == token) {
+                            cleanupShareRender()
+                            emitShareImageDone(false)
+                        }
+                    }
+                    .setOnCancelListener {
+                        if (shareRenderToken == token) {
+                            cleanupShareRender()
+                            emitShareImageDone(false)
+                        }
+                    }
+                    .show()
+            } catch (_: Exception) {
+                cleanupShareRender()
+                emitShareImageDone(false)
+            }
+            return
+        }
+        val heightPx = Math.min(shareMaxHeightPx, requestedHeightPx)
+        wv.layoutParams = wv.layoutParams.apply {
+            width = widthPx
+            height = heightPx
+        }
+        wv.measure(
+            android.view.View.MeasureSpec.makeMeasureSpec(widthPx, android.view.View.MeasureSpec.EXACTLY),
+            android.view.View.MeasureSpec.makeMeasureSpec(heightPx, android.view.View.MeasureSpec.EXACTLY)
+        )
+        wv.layout(0, 0, widthPx, heightPx)
+        wv.postDelayed({
+            if (shareRenderToken != token) {
+                return@postDelayed
+            }
+            try {
+                val bitmap = android.graphics.Bitmap.createBitmap(
+                    widthPx,
+                    heightPx,
+                    android.graphics.Bitmap.Config.ARGB_8888
+                )
+                val canvas = android.graphics.Canvas(bitmap)
+                canvas.drawColor(Color.WHITE)
+                wv.draw(canvas)
+                val out = java.io.ByteArrayOutputStream()
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                val ok = saveImageToAlbumBytes(
+                    out.toByteArray(),
+                    "deepseek-share-${System.currentTimeMillis()}.png"
+                )
+                bitmap.recycle()
+                cleanupShareRender()
+                emitShareImageDone(ok)
+            } catch (e: Exception) {
+                cleanupShareRender()
+                android.widget.Toast.makeText(
+                    this,
+                    "生成图片失败：${e.message ?: "未知错误"}",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+                emitShareImageDone(false)
+            }
+        }, 280)
     }
 
     /** 把 /local/ 前缀映射到应用私有目录，供网页用 fetch 读取原生准备的文件 */
@@ -1734,6 +2236,27 @@ class MainActivity : Activity() {
      * 前端用 /local/voice.wav 取回。比 WebView 的 getUserMedia 在安卓上可靠。
      */
     inner class VoiceBridge {
+        @android.webkit.JavascriptInterface
+        fun localAsrStatus(modelId: String): String = localAsr.status(modelId).toString()
+
+        @android.webkit.JavascriptInterface
+        fun localAsrDownload(modelId: String) {
+            localAsr.ensureDownloaded(modelId)
+        }
+
+        @android.webkit.JavascriptInterface
+        fun localAsrTranscribe(base64: String, modelId: String, requestId: String) {
+            localAsr.transcribe(base64, modelId, requestId)
+        }
+
+        @android.webkit.JavascriptInterface
+        fun localAsrRelease() {
+            localAsr.release()
+        }
+
+        @android.webkit.JavascriptInterface
+        fun localAsrClear(): Long = localAsr.clearDownloaded()
+
         @android.webkit.JavascriptInterface
         fun hasPermission(): Boolean =
             ContextCompat.checkSelfPermission(
@@ -2100,6 +2623,7 @@ class MainActivity : Activity() {
         private const val MAX_RECORD_MS = 120_000L
         private const val REQ_PICK_ARCHIVE = 1004
         private const val REQ_SAVE_FILE = 1008
+        private const val REQ_SAVE_IMAGE = 1009
         /** 原生日志环形缓冲的行数上限 */
         private const val NATIVE_LOG_MAX = 400
     }

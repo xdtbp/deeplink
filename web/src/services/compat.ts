@@ -112,6 +112,37 @@ const installString = () => {
   define(proto, 'trimEnd', function (this: string) {
     return this.replace(/\s+$/, '')
   })
+  define(proto, 'replaceAll', function (this: string, search: unknown, replacement: unknown) {
+    if (search instanceof RegExp) {
+      const flags = search.flags.includes('g') ? search.flags : `${search.flags}g`
+      return this.replace(new RegExp(search.source, flags), replacement as string)
+    }
+    const needle = String(search)
+    return needle === '' ? this : this.split(needle).join(String(replacement))
+  })
+}
+
+const installCrypto = () => {
+  const holder = (typeof window !== 'undefined' ? window.crypto : undefined) as
+    | (Loose & { randomUUID?: () => string })
+    | undefined
+  if (!holder || typeof holder.randomUUID === 'function') {
+    return
+  }
+  define(holder, 'randomUUID', () => {
+    const bytes = new Uint8Array(16)
+    if (typeof holder.getRandomValues === 'function') {
+      ;(holder.getRandomValues as (arr: Uint8Array) => Uint8Array)(bytes)
+    } else {
+      for (let i = 0; i < 16; i += 1) {
+        bytes[i] = Math.floor(Math.random() * 256)
+      }
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40
+    bytes[8] = (bytes[8] & 0x3f) | 0x80
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+  })
 }
 
 const installPromise = () => {
@@ -386,6 +417,7 @@ export const installCompat = () => {
   installObject()
   installArray()
   installString()
+  installCrypto()
   installPromise()
   installBlob()
   installGlobals()

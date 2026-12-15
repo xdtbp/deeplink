@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createId } from '../../utils/id.js'
 import clsx from 'clsx'
 import { useTranslate } from '../../i18n/index.js'
@@ -24,6 +24,15 @@ import {
   resolveServiceRefs,
 } from '../../services/interfaceTargets.js'
 import type { InterfaceRef, ServiceKind } from '../../services/relay.js'
+import {
+  downloadLocalAsrModel,
+  LOCAL_ASR_MODELS,
+  LOCAL_DEFAULT_MODEL,
+  LOCAL_SPEECH_VALUE,
+  localAsrStatus,
+  localAsrSupported,
+  subscribeLocalAsrStatus,
+} from '../../services/localAsr.js'
 import styles from './Settings.module.css'
 
 /**
@@ -337,113 +346,91 @@ export const RoutesPage = ({
   const setInterfaceRoutes = useRelay((state) => state.setInterfaceRoutes)
   const dsSpeechRef = useRelay((state) => state.dsSpeechRef)
   const setDsSpeechRef = useRelay((state) => state.setDsSpeechRef)
+  const localAsrModel = useRelay((state) => state.localAsrModel)
+  const setLocalAsrModel = useRelay((state) => state.setLocalAsrModel)
   const [confirmOff, setConfirmOff] = useState(false)
   const options = interfaceOptions()
+  const dsSpeechOptions = [
+    ...options,
+    { value: LOCAL_SPEECH_VALUE, label: t('localSpeech'), ref: { kind: 'local' as const, id: 'local' } },
+  ]
   const defaultDsSpeech = resolveDsSpeechRef()
+  const offlineAuto = options.length === 0 && localAsrSupported()
   const configuredDsValue = dsSpeechRef ? interfaceRefValue(dsSpeechRef) : ''
   const dsSpeechValue =
-    configuredDsValue && options.some((option) => option.value === configuredDsValue)
+    configuredDsValue && dsSpeechOptions.some((option) => option.value === configuredDsValue)
       ? configuredDsValue
       : defaultDsSpeech
         ? interfaceRefValue(defaultDsSpeech)
-        : ''
+        : offlineAuto
+          ? LOCAL_SPEECH_VALUE
+          : ''
+  const localAsrSelected = dsSpeechValue === LOCAL_SPEECH_VALUE
+  const [asrStatus, setAsrStatus] = useState(() => localAsrStatus(localAsrModel))
 
-  const rowRefs = useRef(new Map<string, HTMLElement>())
-  const pendingFlip = useRef<{
-    positions: Map<string, number>
-  } | null>(null)
-
-  const captureRows = (kind: ServiceKind) => {
-    const positions = new Map<string, number>()
-    for (const [key, element] of rowRefs.current) {
-      if (key.startsWith(`${kind}:`)) {
-        positions.set(key, element.getBoundingClientRect().top)
-      }
-    }
-    return positions
-  }
-
-  useLayoutEffect(() => {
-    const pending = pendingFlip.current
-    if (!pending) {
+  useEffect(() => {
+    if (!offlineAuto) {
       return
     }
-    pendingFlip.current = null
-    for (const [key, previousTop] of pending.positions) {
-      const element = rowRefs.current.get(key)
-      if (!element) {
-        continue
-      }
-      const delta = previousTop - element.getBoundingClientRect().top
-      if (Math.abs(delta) > 0.5) {
-        element.animate(
-          [{ transform: `translateY(${delta}px)` }, { transform: 'translateY(0)' }],
-          { duration: 190, easing: 'cubic-bezier(.2,.8,.2,1)' }
-        )
-      }
+    if (localAsrModel !== LOCAL_DEFAULT_MODEL) {
+      setLocalAsrModel(LOCAL_DEFAULT_MODEL)
+      return
     }
-  }, [interfaceRoutes])
+    if (dsSpeechValue !== LOCAL_SPEECH_VALUE) {
+      setDsSpeechRef({ kind: 'local', id: 'local' })
+    }
+  }, [offlineAuto, localAsrModel, dsSpeechValue, setLocalAsrModel, setDsSpeechRef])
+
+  useEffect(() => {
+    if (!localAsrSelected) {
+      return
+    }
+    const refresh = () => setAsrStatus(localAsrStatus(localAsrModel))
+    refresh()
+    const unsubscribe = subscribeLocalAsrStatus((payload) => {
+      if (payload.modelId !== localAsrModel) {
+        return
+      }
+      setAsrStatus((prev) => ({
+        ...prev,
+        ready: payload.state === 'ready',
+        downloading: payload.state === 'downloading',
+        progress:
+          payload.state === 'ready' ? 100 : payload.progress ?? prev.progress,
+        error: payload.state === 'error' ? payload.error : undefined,
+      }))
+    })
+    const timer = window.setInterval(refresh, 1000)
+    return () => {
+      unsubscribe()
+      window.clearInterval(timer)
+    }
+  }, [localAsrSelected, localAsrModel])
+
+  useEffect(() => {
+    if (!localAsrSelected || !localAsrSupported()) {
+      return
+    }
+    if (offlineAuto && localAsrModel !== LOCAL_DEFAULT_MODEL) {
+      return
+    }
+    const status = localAsrStatus(localAsrModel)
+    if (!status.ready && !status.downloading) {
+      downloadLocalAsrModel(localAsrModel)
+      setAsrStatus(localAsrStatus(localAsrModel))
+    }
+  }, [localAsrSelected, localAsrModel, offlineAuto])
+
+  const selectLocalAsrModel = (modelId: string) => {
+    setLocalAsrModel(modelId)
+    if (localAsrSupported() && !localAsrStatus(modelId).ready) {
+      downloadLocalAsrModel(modelId)
+    }
+    setAsrStatus(localAsrStatus(modelId))
+  }
 
   const updateRefs = (kind: ServiceKind, refs: InterfaceRef[]) => {
-    pendingFlip.current = { positions: captureRows(kind) }
     setInterfaceRoutes(kind, refs)
-  }
-
-  const removeRef = (kind: ServiceKind, index: number) => {
-    const ref = interfaceRoutes[kind][index]
-    if (!ref) {
-      return
-    }
-    const key = `${kind}:${interfaceRefValue(ref)}`
-    const element = rowRefs.current.get(key)
-    const commit = () => {
-      updateRefs(
-        kind,
-        interfaceRoutes[kind].filter((_, item) => item !== index)
-      )
-    }
-    if (!element) {
-      commit()
-      return
-    }
-    const height = element.offsetHeight
-    element.style.height = `${height}px`
-    element.style.overflow = 'hidden'
-    element.style.transition =
-      'height .18s var(--ds-ease-in-out), opacity .18s, transform .18s'
-    void element.offsetHeight
-    element.style.height = '0px'
-    element.style.opacity = '0'
-    element.style.transform = 'scale(.98)'
-    window.setTimeout(commit, 180)
-  }
-
-  const addRef = (kind: ServiceKind) => {
-    const used = new Set(interfaceRoutes[kind].map(interfaceRefValue))
-    const next = options.find((option) => !used.has(option.value))
-    if (next) {
-      updateRefs(kind, [...interfaceRoutes[kind], next.ref])
-    }
-  }
-
-  const changeRef = (kind: ServiceKind, index: number, value: string) => {
-    const ref = parseInterfaceValue(value)
-    if (!ref) {
-      return
-    }
-    const next = [...interfaceRoutes[kind]]
-    next[index] = ref
-    updateRefs(kind, next)
-  }
-
-  const moveRef = (kind: ServiceKind, index: number, direction: -1 | 1) => {
-    const next = [...interfaceRoutes[kind]]
-    const target = index + direction
-    if (target < 0 || target >= next.length) {
-      return
-    }
-    ;[next[index], next[target]] = [next[target], next[index]]
-    updateRefs(kind, next)
   }
 
   const confirmDisableFollow = () => {
@@ -485,77 +472,36 @@ export const RoutesPage = ({
 
         {!followChatRoute ? (
           <>
-            {SERVICE_KINDS.map((kind) => (
-              <div key={kind} className={styles.routeService}>
-                <div className={styles.routeServiceHead}>
-                  <span className={styles.label}>
-                    {t(SERVICE_LABEL[kind])}
-                    <Hint text={t(SERVICE_HINT[kind])} />
-                  </span>
-                </div>
-                {interfaceRoutes[kind].map((ref, index) => {
-                  const value = interfaceRefValue(ref)
-                  const known = options.some((option) => option.value === value)
-                  return (
-                    <div
-                      key={`${kind}:${value}`}
-                      ref={(element) => {
-                        if (element) {
-                          rowRefs.current.set(`${kind}:${value}`, element)
-                        } else {
-                          rowRefs.current.delete(`${kind}:${value}`)
-                        }
-                      }}
-                      className={styles.routeInterfaceRow}
-                    >
-                      <span className={styles.routeIndex}>{index + 1}</span>
-                      <div className={styles.routeSelect}>
-                        <Select
-                          ariaLabel={t(SERVICE_LABEL[kind])}
-                          value={known ? value : options[0]?.value ?? ''}
-                          options={options}
-                          onChange={(next) => changeRef(kind, index, next)}
-                        />
-                      </div>
-                      <button
-                        type="button"
-                        className={styles.routeOrder}
-                        aria-label={t('relayInterfaceMoveUp')}
-                        disabled={index === 0}
-                        onClick={() => moveRef(kind, index, -1)}
-                      >
-                        ↑
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.routeOrder}
-                        aria-label={t('relayInterfaceMoveDown')}
-                        disabled={index === interfaceRoutes[kind].length - 1}
-                        onClick={() => moveRef(kind, index, 1)}
-                      >
-                        ↓
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.routeRemove}
-                        aria-label={t('delete')}
-                        onClick={() => removeRef(kind, index)}
-                      >
-                        ×
-                      </button>
+            {SERVICE_KINDS.map((kind) => {
+              const current = interfaceRoutes[kind][0]
+              const value = current ? interfaceRefValue(current) : options[0]?.value ?? ''
+              const known = options.some((option) => option.value === value)
+              return (
+                <div key={kind} className={styles.relayRouteRow}>
+                  <div className={styles.relayRouteText}>
+                    <div className={styles.label}>
+                      {t(SERVICE_LABEL[kind])}
+                      <Hint text={t(SERVICE_HINT[kind])} />
                     </div>
-                  )
-                })}
-                <button
-                  type="button"
-                  className={styles.routeAdd}
-                  disabled={options.length === 0 || interfaceRoutes[kind].length >= options.length}
-                  onClick={() => addRef(kind)}
-                >
-                  + {t('relayInterfaceAdd')}
-                </button>
-              </div>
-            ))}
+                  </div>
+                  {options.length > 0 ? (
+                    <div className={styles.routeDsSpeechSelect}>
+                      <Select
+                        ariaLabel={t(SERVICE_LABEL[kind])}
+                        value={known ? value : options[0].value}
+                        options={options}
+                        onChange={(next) => {
+                          const ref = parseInterfaceValue(next)
+                          if (ref) {
+                            updateRefs(kind, [ref])
+                          }
+                        }}
+                      />
+                    </div>
+                  ) : null}
+                </div>
+              )
+            })}
             {options.length === 0 ? (
               <div className={styles.subPageEmpty}>{t('relayInterfaceEmpty')}</div>
             ) : null}
@@ -569,22 +515,67 @@ export const RoutesPage = ({
               <Hint text={t('relayDsSpeechHint')} />
             </div>
           </div>
-          {options.length > 0 ? (
-            <div className={styles.routeDsSpeechSelect}>
-              <Select
-                ariaLabel={t('relayDsSpeech')}
-                value={dsSpeechValue}
-                options={options}
-                onChange={(value) => {
-                  const ref = parseInterfaceValue(value)
-                  if (ref) {
-                    setDsSpeechRef(ref)
-                  }
-                }}
-              />
-            </div>
-          ) : null}
+          <div className={styles.routeDsSpeechSelect}>
+            <Select
+              ariaLabel={t('relayDsSpeech')}
+              value={dsSpeechValue}
+              options={dsSpeechOptions}
+              onChange={(value) => {
+                const ref = parseInterfaceValue(value)
+                if (ref) {
+                  setDsSpeechRef(ref)
+                }
+              }}
+            />
+          </div>
         </div>
+        {localAsrSelected ? (
+          <>
+            <div className={styles.relayRouteRow}>
+              <div className={styles.relayRouteText}>
+                <div className={styles.label}>
+                  {t('localAsrConfig')}
+                  <Hint text={t('localAsrConfigHint')} />
+                </div>
+              </div>
+              <div className={styles.routeLocalAsrSelect}>
+                <Select
+                  ariaLabel={t('localAsrConfig')}
+                  value={localAsrModel}
+                  options={LOCAL_ASR_MODELS.map((model) => ({
+                    value: model.id,
+                    label: model.label,
+                  }))}
+                  onChange={selectLocalAsrModel}
+                />
+              </div>
+            </div>
+            <div className={styles.description}>
+              {!localAsrSupported()
+                ? t('localAsrUnsupported')
+                : asrStatus.ready
+                  ? t('localAsrReady')
+                  : asrStatus.downloading
+                    ? t('localAsrDownloading')
+                    : asrStatus.error
+                      ? `${t('localAsrNotReady')}（${asrStatus.error}）`
+                      : t('localAsrNotReady')}
+            </div>
+            {localAsrSupported() && asrStatus.downloading ? (
+              <div className={styles.localAsrProgress}>
+                <div className={styles.localAsrProgressTrack}>
+                  <span
+                    className={styles.localAsrProgressFill}
+                    style={{
+                      width: `${Math.max(2, Math.min(100, asrStatus.progress))}%`,
+                    }}
+                  />
+                </div>
+                <span className={styles.localAsrProgressText}>{asrStatus.progress}%</span>
+              </div>
+            ) : null}
+          </>
+        ) : null}
         {options.length === 0 ? (
           <div className={styles.description}>{t('relayInterfaceEmpty')}</div>
         ) : null}

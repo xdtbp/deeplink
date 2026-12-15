@@ -102,12 +102,14 @@ export const SessionItem = memo(function SessionItem({
     icon: <IconSelectAllOutline16 />,
     onSelect: () => onMultiSelect?.(session.id),
   })
-  options.push({
-    key: 'pin',
-    label: pinned ? t('sessionMenuUnpin') : t('sessionMenuPin'),
-    icon: <IconPinOutline16 />,
-    onSelect: () => toggleSessionPinned(session.id),
-  })
+  if (!selectionMode) {
+    options.push({
+      key: 'pin',
+      label: pinned ? t('sessionMenuUnpin') : t('sessionMenuPin'),
+      icon: <IconPinOutline16 />,
+      onSelect: () => toggleSessionPinned(session.id),
+    })
+  }
   if (!nativeDs) {
     options.push({
       key: 'details',

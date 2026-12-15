@@ -14,6 +14,32 @@ export type ThinkingDisplay = 'collapsed' | 'full' | 'latest'
 /** 对话通道：官方 API Key / Harness 登录账号 / 第三方 OpenAI 兼容服务 */
 export type AuthRoute = 'apikey' | 'account'
 
+/** 界面元素显示开关：主界面设置入口与消息操作图标 */
+export type UiElementKey =
+  | 'mainSettings'
+  | 'like'
+  | 'dislike'
+  | 'usage'
+  | 'voiceInput'
+  | 'readAloud'
+  | 'share'
+  | 'copy'
+  | 'regenerate'
+
+export type UiElements = Record<UiElementKey, boolean>
+
+export const UI_ELEMENT_KEYS: readonly UiElementKey[] = [
+  'mainSettings',
+  'like',
+  'dislike',
+  'usage',
+  'voiceInput',
+  'readAloud',
+  'share',
+  'copy',
+  'regenerate',
+]
+
 /** 当前选中的模型：官方 Flash / Pro，或中继自定义的模型名 */
 export type ChatModelId = string
 
@@ -47,6 +73,8 @@ type Settings = {
   siderCollapsed: boolean
   /** 思考过程展示方式 */
   thinkingDisplay: ThinkingDisplay
+  /** 各界面元素是否显示 */
+  uiElements: UiElements
 }
 
 const KEYS = {
@@ -69,6 +97,7 @@ const KEYS = {
   sourceModels: 'chat-demo:source-models',
   siderCollapsed: 'chat-demo:sider-collapsed',
   thinkingDisplay: 'chat-demo:thinking-display',
+  uiElements: 'chat-demo:ui-elements',
 } as const
 
 const read = (key: string) => {
@@ -139,6 +168,28 @@ const initialThinkingDisplay = (): ThinkingDisplay => {
     return legacy === 'false' ? 'full' : 'collapsed'
   }
   return 'latest'
+}
+
+/** 界面元素显示：未保存过的项默认全部显示 */
+const initialUiElements = (): UiElements => {
+  const defaults = Object.fromEntries(
+    UI_ELEMENT_KEYS.map((key) => [key, true])
+  ) as UiElements
+  try {
+    const parsed = JSON.parse(read(KEYS.uiElements) ?? 'null') as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return defaults
+    }
+    const source = parsed as Record<string, unknown>
+    for (const key of UI_ELEMENT_KEYS) {
+      if (typeof source[key] === 'boolean') {
+        defaults[key] = source[key] as boolean
+      }
+    }
+    return defaults
+  } catch {
+    return defaults
+  }
 }
 
 /** 推理强度默认 high，与服务端思考模式默认强度一致 */
@@ -212,6 +263,7 @@ export const useSettings = create<Settings>(() => ({
   sourceModels: initialSourceModels(),
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
   thinkingDisplay: initialThinkingDisplay(),
+  uiElements: initialUiElements(),
 }))
 
 export const setLocale = (locale: Locale) => {
@@ -303,3 +355,12 @@ export const setThinkingDisplay = (thinkingDisplay: ThinkingDisplay) => {
   write(KEYS.thinkingDisplay, thinkingDisplay)
   useSettings.setState({ thinkingDisplay })
 }
+
+export const setUiElementVisible = (key: UiElementKey, visible: boolean) => {
+  const next = { ...useSettings.getState().uiElements, [key]: visible }
+  write(KEYS.uiElements, JSON.stringify(next))
+  useSettings.setState({ uiElements: next })
+}
+
+export const useUiElementVisible = (key: UiElementKey): boolean =>
+  useSettings((state) => state.uiElements[key])

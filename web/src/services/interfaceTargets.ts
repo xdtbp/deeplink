@@ -25,7 +25,7 @@ export const parseInterfaceValue = (value: string): InterfaceRef | null => {
   }
   const kind = value.slice(0, index)
   const id = value.slice(index + 1)
-  if (!id || (kind !== 'dsh' && kind !== 'api' && kind !== 'relay')) {
+  if (!id || (kind !== 'dsh' && kind !== 'api' && kind !== 'relay' && kind !== 'local')) {
     return null
   }
   return { kind, id }
@@ -59,6 +59,9 @@ export const interfaceOptions = (): InterfaceOption[] => {
 }
 
 export const interfaceRefExists = (ref: InterfaceRef): boolean => {
+  if (ref.kind === 'local') {
+    return true
+  }
   if (ref.kind === 'relay') {
     return useRelay.getState().servers.some((server) => server.id === ref.id)
   }
@@ -112,7 +115,14 @@ export const resolveDsSpeechRef = (): InterfaceRef | null => {
     return { kind: 'dsh', id: dsh.id }
   }
   const api = accounts.find((account) => account.type === 'api')
-  return api ? { kind: 'api', id: api.id } : null
+  if (api) {
+    return { kind: 'api', id: api.id }
+  }
+  // 没有任何 DSH / API 账号与中继服务器时，语音识别只能走本地模型
+  if (interfaceOptions().length === 0) {
+    return { kind: 'local', id: 'local' }
+  }
+  return null
 }
 
 /** 某个接口的地址和鉴权头 */
@@ -120,6 +130,9 @@ export const authForInterface = async (
   ref: InterfaceRef,
   style: 'anthropic' | 'bearer'
 ): Promise<{ base: string | null; headers: Record<string, string> }> => {
+  if (ref.kind === 'local') {
+    throw new Error('本地 ASR 不走网络接口')
+  }
   if (ref.kind === 'relay') {
     const server = useRelay.getState().servers.find((item) => item.id === ref.id)
     if (!server) {

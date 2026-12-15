@@ -40,6 +40,16 @@ export const isPeakTime = (at: number | Date = Date.now()): boolean => {
 export const totalInputTokens = (usage: MessageUsage): number =>
   usage.input_tokens + usage.cache_creation_input_tokens + usage.cache_read_input_tokens
 
+/** 当前模型与时段对应的单价（元 / 百万 tokens） */
+export const priceFor = (
+  model: string | null | undefined,
+  at: number | Date = Date.now()
+): { peak: boolean; price: Price } => {
+  const key: ChatModelId = /pro/i.test(model ?? '') ? 'deepseek-v4-pro' : 'deepseek-flash'
+  const peak = isPeakTime(at)
+  return { peak, price: PRICE[key][peak ? 'peak' : 'offPeak'] }
+}
+
 /**
  * 按 token 用量与请求时间估算花费（人民币元）。
  * 未知模型按 Flash 计；at 缺失时按当前时间判断高峰 / 空闲。
@@ -49,9 +59,7 @@ export const estimateCost = (
   model: string | null | undefined,
   at: number | Date = Date.now()
 ): number => {
-  // 中继模型名可能带前缀（如 xxx-pro），按名字里有没有 pro 归到对应价位
-  const key: ChatModelId = /pro/i.test(model ?? '') ? 'deepseek-v4-pro' : 'deepseek-flash'
-  const price = isPeakTime(at) ? PRICE[key].peak : PRICE[key].offPeak
+  const { price } = priceFor(model, at)
   // 新写入缓存的输入按未命中价计，读缓存按命中价计
   const missInput = usage.input_tokens + usage.cache_creation_input_tokens
   const hitInput = usage.cache_read_input_tokens

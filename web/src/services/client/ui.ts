@@ -9,7 +9,6 @@ import type { SourceId } from './types.js'
  */
 
 export type SessionRef = { source: SourceId; id: string; title?: string }
-
 export type TransferRequestState = {
   source: SourceId
   /** 单个会话或多选批量迁移 */

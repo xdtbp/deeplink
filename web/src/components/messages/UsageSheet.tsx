@@ -1,0 +1,317 @@
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { useTranslate } from '../../i18n/index.js'
+import { priceFor, totalInputTokens } from '../../services/chat/cost.js'
+import { pushBackHandler } from '../../services/backStack.js'
+import type { AssistantMessage } from '../../services/chat/types.js'
+import styles from './UsageSheet.module.css'
+
+const formatAmount = (value: number): string => {
+  if (!Number.isFinite(value) || value <= 0) {
+    return '0'
+  }
+  return value.toFixed(8).replace(/0+$/, '').replace(/\.$/, '')
+}
+
+const formatPrice = (value: number): string => String(Number(value.toFixed(4)))
+const formatNumber = (value: number): string => Math.round(value).toLocaleString('en-US')
+
+type BreakdownCost = { label?: string | null; value?: string; currency?: string }
+type BreakdownItem = {
+  title?: string
+  subtitle?: string | null
+  unitPrice?: string
+  quantity?: string
+  cost?: string
+}
+type BreakdownSection = { title?: string; items?: BreakdownItem[] }
+type Breakdown = {
+  title?: string
+  description?: string
+  badges?: { text?: string; style?: string }[]
+  cost?: BreakdownCost[]
+  sections?: BreakdownSection[]
+  footer?: { text?: string; progress?: number }
+  notices?: { segments?: { text?: string }[] }[]
+}
+
+type Row = {
+  title: string
+  sub?: string
+  price: number
+  tokens: number
+  amount: number
+}
+
+const camelKey = (key: string) => key.replace(/_([a-z])/g, (_, char: string) => char.toUpperCase())
+const transferBreakdown = (value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    return value.map(transferBreakdown)
+  }
+  if (!value || typeof value !== 'object') {
+    return value
+  }
+  const out: Record<string, unknown> = {}
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    out[camelKey(key)] = transferBreakdown(child)
+  }
+  return out
+}
+
+export const UsageSheet = ({
+  message,
+  turnTokens,
+  onClose,
+}: {
+  message: AssistantMessage
+  turnTokens?: number
+  onClose: () => void
+}) => {
+  const t = useTranslate()
+  const [closing, setClosing] = useState(false)
+  const timerRef = useRef(0)
+  const close = () => {
+    if (closing) {
+      return
+    }
+    setClosing(true)
+    timerRef.current = window.setTimeout(onClose, 200)
+  }
+  useEffect(
+    () => () => {
+      window.clearTimeout(timerRef.current)
+    },
+    []
+  )
+
+  useEffect(() => {
+    if (closing) {
+      return
+    }
+    return pushBackHandler(close)
+  }, [closing, onClose])
+
+  const usage = message.usage
+  const breakdown = transferBreakdown(message.usageBreakdown) as Breakdown | undefined
+  if (!usage && !breakdown && !turnTokens) {
+    return null
+  }
+
+  const renderBreakdown = () => {
+    if (!breakdown) {
+      return null
+    }
+    const costs = (breakdown.cost ?? []).filter((item) => item?.value)
+    const costText = (item: BreakdownCost) => {
+      const value = item.value ?? ''
+      const hasUnit = /[元¥$€£]|CNY|USD/.test(value)
+      return `${item.label ? `${item.label} ` : ''}${value}${item.currency && !hasUnit ? ` ${item.currency}` : ''}`
+    }
+    const totalText = costs.length === 1 ? costText(costs[0]) : costs.map(costText).join(' / ')
+    const notices = (breakdown.notices ?? [])
+      .map((notice) => (notice.segments ?? []).map((segment) => segment.text ?? '').join(''))
+      .filter(Boolean)
+    return (
+      <>
+        <div className={styles.head}>
+          <div className={styles.headText}>
+            <span className={styles.title}>
+              {breakdown.title || t('usageTitle')}
+              {(breakdown.badges ?? []).map((badge, index) =>
+                badge?.text ? (
+                  <span key={index} className={styles.badge}>
+                    {badge.text}
+                  </span>
+                ) : null
+              )}
+            </span>
+            {breakdown.description ? (
+              <span className={styles.sub}>{breakdown.description}</span>
+            ) : null}
+          </div>
+          {totalText ? <span className={styles.total}>{totalText}</span> : null}
+        </div>
+        {(breakdown.sections ?? []).map((section, sectionIndex) => (
+          <div key={sectionIndex} className={styles.card}>
+            {section.title ? <div className={styles.sectionTitle}>{section.title}</div> : null}
+            {(section.items ?? []).map((item, itemIndex) => (
+              <div key={itemIndex} className={styles.row}>
+                {itemIndex > 0 ? <div className={styles.divider} /> : null}
+                <div className={styles.rowGrid}>
+                  <div className={styles.rowTitle}>
+                    <span>{item.title ?? ''}</span>
+                    {item.subtitle ? <span className={styles.rowSub}>{item.subtitle}</span> : null}
+                  </div>
+                  <div className={styles.fields}>
+                    {item.unitPrice ? (
+                      <div className={styles.field}>
+                        <span className={styles.fieldLabel}>{t('usageUnitPrice')}</span>
+                        <span className={styles.fieldValue}>{item.unitPrice}</span>
+                      </div>
+                    ) : null}
+                    {item.quantity ? (
+                      <div className={styles.field}>
+                        <span className={styles.fieldLabel}>{t('usageQuantity')}</span>
+                        <span className={styles.fieldValue}>{item.quantity}</span>
+                      </div>
+                    ) : null}
+                    {item.cost ? (
+                      <div className={styles.field}>
+                        <span className={styles.fieldLabel}>{t('usageAmount')}</span>
+                        <span className={styles.fieldValue}>{item.cost}</span>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        ))}
+        {notices.map((text, index) => (
+          <div key={index} className={styles.note}>
+            {text}
+          </div>
+        ))}
+        <div className={styles.footer}>
+          <span
+            className={styles.ring}
+            data-progress={typeof breakdown.footer?.progress === 'number' ? 'true' : 'false'}
+            aria-hidden
+          />
+          {breakdown.footer?.text ?? ''}
+        </div>
+      </>
+    )
+  }
+
+  const renderLocalUsage = () => {
+    if (!usage) {
+      return null
+    }
+    const { peak, price } = priceFor(message.model, message.createdAt)
+    const hitTokens = usage.cache_read_input_tokens
+    const missTokens = usage.input_tokens + usage.cache_creation_input_tokens
+    const outputTokens = usage.output_tokens
+    const amount = (tokens: number, unit: number) => (tokens * unit) / 1_000_000
+    const rows: Row[] = []
+    if (hitTokens > 0) {
+      rows.push({
+        title: t('usageInput'),
+        sub: t('usageCacheHit'),
+        price: price.cachedHit,
+        tokens: hitTokens,
+        amount: amount(hitTokens, price.cachedHit),
+      })
+    }
+    if (missTokens > 0) {
+      rows.push({
+        title: t('usageInput'),
+        sub: t('usageCacheMiss'),
+        price: price.cachedMiss,
+        tokens: missTokens,
+        amount: amount(missTokens, price.cachedMiss),
+      })
+    }
+    rows.push({
+      title: t('usageOutput'),
+      price: price.output,
+      tokens: outputTokens,
+      amount: amount(outputTokens, price.output),
+    })
+    const total = rows.reduce((sum, row) => sum + row.amount, 0)
+    const contextPercent = Math.min(100, Math.round((totalInputTokens(usage) / 1_000_000) * 100))
+    return (
+      <>
+        <div className={styles.head}>
+          <div className={styles.headText}>
+            <span className={styles.title}>{t('usageTitle')}</span>
+            <span className={styles.sub}>
+              {peak ? t('usagePricingPeak') : t('usagePricingOffPeak')}
+            </span>
+          </div>
+          <span className={styles.total}>{formatAmount(total)} 元</span>
+        </div>
+        <div className={styles.card}>
+          {rows.map((row, index) => (
+            <div key={`${row.title}-${row.sub ?? ''}`} className={styles.row}>
+              {index > 0 ? <div className={styles.divider} /> : null}
+              <div className={styles.rowGrid}>
+                <div className={styles.rowTitle}>
+                  <span>{row.title}</span>
+                  {row.sub ? <span className={styles.rowSub}>{row.sub}</span> : null}
+                </div>
+                <div className={styles.fields}>
+                  <div className={styles.field}>
+                    <span className={styles.fieldLabel}>{t('usageUnitPrice')}</span>
+                    <span className={styles.fieldValue}>
+                      {formatPrice(row.price)} 元 / 百万 tokens
+                    </span>
+                  </div>
+                  <div className={styles.field}>
+                    <span className={styles.fieldLabel}>{t('usageQuantity')}</span>
+                    <span className={styles.fieldValue}>{formatNumber(row.tokens)} tokens</span>
+                  </div>
+                  <div className={styles.field}>
+                    <span className={styles.fieldLabel}>{t('usageAmount')}</span>
+                    <span className={styles.fieldValue}>{formatAmount(row.amount)} 元</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+        {peak ? <div className={styles.note}>{t('usagePeakNote')}</div> : null}
+        <div className={styles.footer}>
+          <span className={styles.ring} aria-hidden />
+          {t('usageContextUsed', { percent: String(contextPercent) })}
+        </div>
+      </>
+    )
+  }
+
+  return createPortal(
+    <div
+      className={`${styles.backdrop} ${closing ? styles.backdropClosing : ''}`}
+      onClick={close}
+    >
+      <div
+        className={`${styles.sheet} ${closing ? styles.sheetClosing : ''}`}
+        role="dialog"
+        aria-label={t('usageTitle')}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className={styles.grabber} aria-hidden />
+        {breakdown ? (
+          renderBreakdown()
+        ) : usage ? (
+          renderLocalUsage()
+        ) : (
+          <>
+            <div className={styles.head}>
+              <div className={styles.headText}>
+                <span className={styles.title}>{t('usageTitle')}</span>
+                <span className={styles.sub}>官方未返回分项明细</span>
+              </div>
+            </div>
+            <div className={styles.card}>
+              <div className={styles.row}>
+                <div className={styles.rowGrid}>
+                  <div className={styles.rowTitle}>
+                    <span>本轮用量</span>
+                  </div>
+                  <div className={styles.fields}>
+                    <div className={styles.field}>
+                      <span className={styles.fieldLabel}>{t('usageQuantity')}</span>
+                      <span className={styles.fieldValue}>{formatNumber(turnTokens ?? 0)} tokens</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </div>,
+    document.body
+  )
+}

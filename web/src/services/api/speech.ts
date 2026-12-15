@@ -2,11 +2,22 @@ import { resolveAuth } from './auth.js'
 import { ApiError, API_ORIGIN, request } from './client.js'
 import { useSources } from '../client/sources.js'
 import { isDsSource } from '../client/dsWeb.js'
+import type { InterfaceRef } from '../relay.js'
 import {
   authForInterface,
+  interfaceOptions,
   resolveDsSpeechRef,
   resolveServiceRefs,
 } from '../interfaceTargets.js'
+import {
+  downloadLocalAsrModel,
+  ensureDefaultOfflineLocalAsr,
+  LOCAL_DEFAULT_MODEL,
+  localAsrStatus,
+  localAsrSupported,
+  selectedLocalAsrModel,
+  transcribeLocalAsr,
+} from '../localAsr.js'
 
 /**
  * 语音接口：
@@ -22,15 +33,28 @@ type SpeechAuth = { base: string | null; headers: Record<string, string> }
 const speechAuths = async (apiKey: string): Promise<SpeechAuth[]> => {
   const active = useSources.getState().activeSource
   const isDs = isDsSource(active)
-  const refs = isDs
-    ? [resolveDsSpeechRef()].filter((ref) => ref !== null)
-    : resolveServiceRefs('speech')
   const list: SpeechAuth[] = []
-  for (const ref of refs) {
+  const pushRef = async (ref: InterfaceRef | null) => {
+    if (!ref || ref.kind === 'local') {
+      return
+    }
     try {
       list.push(await authForInterface(ref, 'bearer'))
     } catch {
       // 单个接口不可用就继续下一个
+    }
+  }
+  if (isDs) {
+    await pushRef(resolveDsSpeechRef())
+    // 语音识别走本地时，朗读等语音合成仍使用普通语音服务出口
+    if (list.length === 0) {
+      for (const ref of resolveServiceRefs('speech')) {
+        await pushRef(ref)
+      }
+    }
+  } else {
+    for (const ref of resolveServiceRefs('speech')) {
+      await pushRef(ref)
     }
   }
   if (list.length === 0) {
@@ -51,6 +75,32 @@ export const transcribe = async (
   audio: Blob,
   signal?: AbortSignal
 ): Promise<string> => {
+  const active = useSources.getState().activeSource
+  if (isDsSource(active) && resolveDsSpeechRef()?.kind === 'local') {
+    const offlineOnly = interfaceOptions().length === 0
+    const modelId = offlineOnly ? LOCAL_DEFAULT_MODEL : selectedLocalAsrModel()
+    if (!localAsrSupported()) {
+      return transcribeLocalAsr(audio, modelId, signal)
+    }
+    if (offlineOnly) {
+      ensureDefaultOfflineLocalAsr()
+    }
+    let status = localAsrStatus(modelId)
+    if (!status.ready) {
+      if (!status.downloading) {
+        downloadLocalAsrModel(modelId)
+      }
+      status = localAsrStatus(modelId)
+      if (!status.ready) {
+        throw new Error(
+          status.downloading
+            ? '本地语音模型正在下载，请稍候再试'
+            : '本地语音模型下载失败，请到接口设置中重试'
+        )
+      }
+    }
+    return transcribeLocalAsr(audio, modelId, signal)
+  }
   const auths = await speechAuths(apiKey)
   let lastError: unknown = new Error('没有可用的语音接口')
   for (const auth of auths) {

@@ -4,6 +4,9 @@ import { useTranslate } from '../../i18n/index.js'
 import { clientErrorMessage, clientRequest } from '../../services/client/api.js'
 import type { SessionMeta } from '../../services/client/types.js'
 import { useClientUi } from '../../services/client/ui.js'
+import { useChatStore } from '../../services/chat/store.js'
+import { loadSession } from '../../services/chat/db.js'
+import type { Session } from '../../services/chat/types.js'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { formatBytes, formatDateTime } from './format.js'
@@ -29,7 +32,8 @@ const countText = (value: number | null | undefined): string =>
 
 const buildRows = (meta: SessionMeta, t: Translate): MetaRow[] => {
   const rows: MetaRow[] = []
-  const sourceLabel = meta.sourceLabel || meta.source
+  const sourceLabel =
+    meta.source === 'local' ? t('metaDialogLocalSource') : meta.sourceLabel || meta.source
   rows.push({
     label: t('metaDialogSource'),
     value:
@@ -71,6 +75,32 @@ const buildRows = (meta: SessionMeta, t: Translate): MetaRow[] => {
   return rows
 }
 
+/** 本地会话不走服务端：直接用 IndexedDB 里的正文与附件信息生成详情 */
+const buildLocalMeta = (session: Session): SessionMeta => {
+  const files = session.messages.flatMap((message) =>
+    message.role === 'user' ? message.files : []
+  )
+  const attachmentBytes = files.reduce((sum, file) => sum + (Number(file.size) || 0), 0)
+  const size = new TextEncoder().encode(JSON.stringify(session)).length
+  return {
+    id: session.id,
+    title: session.title,
+    source: 'local',
+    sourceLabel: '',
+    sourceKind: 'local',
+    size,
+    sizeText: formatBytes(size),
+    messageCount: session.messages.length,
+    attachmentCount: files.length,
+    attachmentBytes,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    imported: false,
+    link: null,
+    transferHistory: [],
+  }
+}
+
 export const SessionMetaDialog = () => {
   const meta = useClientUi((state) => state.meta)
   if (!meta) {
@@ -109,6 +139,14 @@ const MetaContent = ({
     setError('')
     void (async () => {
       try {
+        if (source === 'local') {
+          const session =
+            useChatStore.getState().sessionCache[sessionId] ?? (await loadSession(sessionId))
+          if (!cancelled) {
+            setData(session ? buildLocalMeta(session) : null)
+          }
+          return
+        }
         const detail = await clientRequest<SessionMeta>(metaPath(source, sessionId), {
           timeoutMs: 30000,
         })

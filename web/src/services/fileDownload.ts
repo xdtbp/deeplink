@@ -5,6 +5,7 @@
 
 type SaveBridge = {
   saveFile?: (base64: string, name: string, mime: string) => void
+  saveImageToAlbum?: (base64: string, name: string) => boolean
 }
 
 const bridge = (): SaveBridge | undefined =>
@@ -61,6 +62,13 @@ const anchorDownload = (blob: Blob, name: string) => {
 export const saveBlob = async (blob: Blob, name: string, mime = ''): Promise<void> => {
   const safeName = safeFileName(name)
   const api = bridge()
+  const isImage =
+    blob.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(safeName)
+  // 图片统一直接存系统相册，不弹保存位置选择器
+  if (api?.saveImageToAlbum && isImage) {
+    api.saveImageToAlbum(await blobToBase64(blob), safeName)
+    return
+  }
   if (api?.saveFile) {
     api.saveFile(await blobToBase64(blob), safeName, mime || blob.type || '')
     return

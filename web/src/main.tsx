@@ -2,6 +2,7 @@
 import './services/compat.js'
 import { createRoot } from 'react-dom/client'
 import { App } from './app/App.js'
+import { ShareRenderPage } from './components/client/ShareRenderPage.js'
 import { setupTheme } from './app/theme.js'
 import { ensureKatex } from './services/markdown/katex.js'
 import { installImeHook } from './services/keyboard.js'
@@ -21,4 +22,8 @@ installImeHook()
 ensureKatex()
 setupTheme()
 
-createRoot(document.getElementById('root') as HTMLElement).render(<App />)
+const shareRender = new URLSearchParams(window.location.search).has('shareRender')
+
+createRoot(document.getElementById('root') as HTMLElement).render(
+  shareRender ? <ShareRenderPage /> : <App />
+)

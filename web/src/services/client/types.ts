@@ -194,6 +194,8 @@ export type ApiSessionVersion = {
   createdAt?: number
   /** 该版本对应的官方消息 id（DS 重新生成要指向具体版本） */
   remoteMessageId?: string
+  usageBreakdown?: Record<string, unknown>
+  accumulatedTokenUsage?: number
 }
 
 export type ApiSessionMessage = {
@@ -211,6 +213,11 @@ export type ApiSessionMessage = {
   versions?: ApiSessionVersion[]
   /** 官方消息 id（DS 账号重新生成时使用；与客户端展示 id 区分） */
   remoteMessageId?: string
+  /** 官方反馈 */
+  feedback?: 'like' | 'dislike'
+  /** 官方 DS 用量明细 */
+  usageBreakdown?: Record<string, unknown>
+  accumulatedTokenUsage?: number
 }
 
 export type SessionDetail = {

@@ -47,11 +47,17 @@ class DsWebEngine(
         webView.alpha = 0.01f
         webView.isFocusable = false
         webView.isClickable = false
+        installLocaleScript()
         webView.addJavascriptInterface(Bridge(), "AndroidDsChat")
         webView.webChromeClient = WebChromeClient()
         webView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                // 老版本 WebView 不支持文档开始脚本时，在注入聊天脚本前补设浏览器语言
+                try {
+                    view?.evaluateJavascript(localeBootstrapScript(deepseekLanguage()), null)
+                } catch (_: Exception) {
+                }
                 view?.evaluateJavascript(script) {
                     ready = true
                     val queue = pending.toList()
@@ -88,6 +94,53 @@ class DsWebEngine(
             ViewGroup.LayoutParams(1, 1),
         )
         webView.loadUrl("https://chat.deepseek.com/")
+    }
+
+    private fun savedLocale(): String =
+        context.getSharedPreferences("ds_settings", Context.MODE_PRIVATE)
+            .getString("web_locale", "")
+            .orEmpty()
+
+    private fun deepseekLanguage(locale: String = savedLocale()): String =
+        if (locale.startsWith("en", ignoreCase = true)) "en-US" else "zh-CN"
+
+    private fun localeBootstrapScript(lang: String): String =
+        "(function(){try{" +
+            "window.__dsClientLocale=" + JSONObject.quote(lang) + ";" +
+            "Object.defineProperty(navigator,'language',{configurable:true,get:function(){return window.__dsClientLocale||" + JSONObject.quote(lang) + ";}});" +
+            "Object.defineProperty(navigator,'languages',{configurable:true,get:function(){return [window.__dsClientLocale||" + JSONObject.quote(lang) + "];}});" +
+            "}catch(e){}})();"
+
+    private fun installLocaleScript() {
+        val lang = deepseekLanguage()
+        val localeScript = localeBootstrapScript(lang)
+        try {
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                    androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT
+                )
+            ) {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                    webView,
+                    localeScript,
+                    setOf("https://chat.deepseek.com"),
+                )
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    /** 界面语言切换后同步隐藏 WebView 的浏览器语言，让官方接口按当前语言返回文案 */
+    fun updateLocale(locale: String) {
+        val lang = deepseekLanguage(locale)
+        webView.post {
+            try {
+                webView.evaluateJavascript(
+                    "(function(){try{window.__dsClientLocale=" + JSONObject.quote(lang) + ";}catch(e){}})()",
+                    null,
+                )
+            } catch (_: Exception) {
+            }
+        }
     }
 
     fun start(
@@ -168,14 +221,53 @@ class DsWebEngine(
         }
     }
 
+    /** 编辑提问并重新生成：官方 edit_message 会从该提问起建立新分支 */
+    fun edit(
+        requestId: String,
+        accountId: String,
+        sessionId: String,
+        messageId: String,
+        prompt: String,
+        thinking: Boolean,
+        search: Boolean,
+    ) {
+        val token = tokenOf(accountId)
+        if (token.isBlank()) {
+            onError(requestId, "DS 登录已失效，请在接口管理里重新登录")
+            return
+        }
+        if (sessionId.isBlank() || messageId.isBlank() || prompt.isBlank()) {
+            onError(requestId, "没有可修改的消息")
+            return
+        }
+        val payload = JSONObject()
+            .put("requestId", requestId)
+            .put("token", token)
+            .put("sessionId", sessionId)
+            .put("chatMessageId", messageId)
+            .put("prompt", prompt)
+            .put("thinking", thinking)
+            .put("search", search)
+            .toString()
+        webView.post {
+            if (!ready) {
+                pending.add("__edit__$payload")
+            } else {
+                webView.evaluateJavascript(
+                    "window.__dsWebEdit && window.__dsWebEdit($payload)",
+                    null,
+                )
+            }
+        }
+    }
+
     fun upload(
         requestId: String,
         accountId: String,
         base64: String,
         name: String,
         mime: String,
-    ) {
-        val token = tokenOf(accountId)
+    ) {        val token = tokenOf(accountId)
         if (token.isBlank()) {
             onUploadError(requestId, "DS 登录已失效，请在接口管理里重新登录")
             return

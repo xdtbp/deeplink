@@ -209,6 +209,17 @@ export const normalizeHistoryBlocks = (raw: unknown): AssistantMessage['blocks']
       blocks.push(item as AssistantMessage['blocks'][number])
       continue
     }
+    if (type === 'note') {
+      const text = String(block.text ?? '')
+      if (text) {
+        blocks.push({
+          type: 'note',
+          text,
+          style: typeof block.style === 'string' ? block.style : '',
+        })
+      }
+      continue
+    }
     if (type === 'search' || type === 'image_search') {
       const built = buildSearchToolBlocks({
         kind: type,
@@ -228,6 +239,7 @@ export const normalizeHistoryBlocks = (raw: unknown): AssistantMessage['blocks']
 const NATIVE_BLOCK_TYPES = new Set([
   'text',
   'thinking',
+  'note',
   'server_tool_use',
   'web_search_tool_result',
   'web_fetch_tool_result',
@@ -241,6 +253,7 @@ const isNativeBlock = (block: unknown): boolean => {
   if (!NATIVE_BLOCK_TYPES.has(type)) return false
   if (type === 'text') return typeof item.text === 'string'
   if (type === 'thinking') return typeof item.thinking === 'string'
+  if (type === 'note') return typeof item.text === 'string'
   if (type === 'server_tool_use') return typeof item.id === 'string'
   if (type === 'web_search_tool_result') return Array.isArray(item.content)
   if (type === 'web_fetch_tool_result') return typeof item.content === 'object'

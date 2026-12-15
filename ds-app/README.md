@@ -44,7 +44,7 @@ cp -r ../web/dist app/src/main/assets/www
 
 ```bash
 export ANDROID_HOME=/d/Android/Sdk
-./gradlew assembleDebug        # 产物 app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleDebug        # 产物 app/build/outputs/apk/debug/app-arm64-v8a-debug.apk（真机）/ app-x86_64-debug.apk（模拟器）
 ```
 
 > 注意：本机 SDK 的 platform 目录名为 `android-37.0`（非标准），已复制一份为 `android-37` 供 AGP 识别；

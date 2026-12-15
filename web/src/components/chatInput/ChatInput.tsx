@@ -17,7 +17,12 @@ import {
 } from '../base/icons-extra.js'
 import { ImageEditor } from './ImageEditor.js'
 import { pushBackHandler } from '../../services/backStack.js'
-import { setSearch, setThinking, useSettings } from '../../services/settings.js'
+import {
+  setSearch,
+  setThinking,
+  useSettings,
+  useUiElementVisible,
+} from '../../services/settings.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { useRelay } from '../../services/relay.js'
 import { isFlashLikeModel } from '../../services/relayModels.js'
@@ -41,7 +46,6 @@ import { useSources } from '../../services/client/sources.js'
 import { useGuide } from '../../services/guide.js'
 /** 发送前是否需要本地凭证：本地源要账号/API Key，中继 / DS 账号由中继侧鉴权 */
 const clientReady = () => useSources.getState().activeSource !== 'local' || ensureApiKey()
-import { DragMask, useFileDrop } from './DragMask.js'
 import { showToast } from '../base/toastState.js'
 import {
   ensurePhotoPermission,
@@ -105,6 +109,7 @@ export const ChatInput = memo(function ChatInput({ sessionId }: { sessionId: str
 
 const Input = ({ sessionId }: { sessionId: string | null }) => {
   const t = useTranslate()
+  const showVoiceInput = useUiElementVisible('voiceInput')
   const tourActive = useGuide((state) => state.tour)
   const draft = useDrafts((state) => state.drafts.get(sessionId) ?? EMPTY_DRAFT)
   const { text, attachments } = draft
@@ -335,7 +340,6 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     },
     [sessionId]
   )
-  const dragging = useFileDrop(acceptFiles)
 
   /** 转写结果插入到光标处，并把光标移到插入内容之后 */
   const voice = useVoiceInput((transcript) => {
@@ -501,23 +505,25 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
           </Tooltip>
         </div>
         <div className={styles.right}>
-          <VoiceButton
-            status={voice.status}
-            disabled={!voice.available}
-            seconds={voice.seconds}
-            onStart={() => {
-              if (!useChatStore.getState().importingHistory && clientReady()) {
-                void voice.start()
-              }
-            }}
-            onFinish={() => {
-              void voice.finish()
-            }}
-            onCancel={() => {
-              voice.cancel()
-              showToast({ key: 'voiceCancelled' })
-            }}
-          />
+          {showVoiceInput ? (
+            <VoiceButton
+              status={voice.status}
+              disabled={!voice.available}
+              seconds={voice.seconds}
+              onStart={() => {
+                if (!useChatStore.getState().importingHistory && clientReady()) {
+                  void voice.start()
+                }
+              }}
+              onFinish={() => {
+                void voice.finish()
+              }}
+              onCancel={() => {
+                voice.cancel()
+                showToast({ key: 'voiceCancelled' })
+              }}
+            />
+          ) : null}
           <IconButton
             size="m"
             tone="primary"
@@ -752,7 +758,6 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
           }}
         />
       ) : null}
-      {dragging ? <DragMask /> : null}
     </div>
   )
 }

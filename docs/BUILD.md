@@ -65,7 +65,7 @@ cd ds-app
 ./gradlew assembleDebug
 ```
 
-产物：`ds-app/app/build/outputs/apk/debug/app-debug.apk`
+产物：`ds-app/app/build/outputs/apk/debug/app-arm64-v8a-debug.apk（真机）/ app-x86_64-debug.apk（MuMu 模拟器）`
 
 ### 国内网络
 

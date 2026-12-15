@@ -65,8 +65,10 @@ import { useSources } from '../services/client/sources.js'
 import { isNativeDsSource } from '../services/client/dsWeb.js'
 import { LOCAL_ACCOUNTS_EVENT, syncAmbientLocalAuth } from '../services/localAccounts.js'
 import { SessionMetaDialog } from '../components/client/SessionMetaDialog.js'
+import { ShareSheet } from '../components/client/ShareSheet.js'
 import { TransferDialog } from '../components/client/TransferDialog.js'
 import { BalanceSheet } from '../components/sider/BalanceSheet.js'
+import { ensureDefaultOfflineLocalAsr } from '../services/localAsr.js'
 import styles from './App.module.css'
 
 export const App = () => {
@@ -165,6 +167,151 @@ export const App = () => {
     const timer = setTimeout(() => setLoadingExiting(false), 180)
     return () => clearTimeout(timer)
   }, [loadingExiting])
+
+  // 调试面板：强制预览更新弹窗（不写跳过版本，不触发真实下载）
+  useEffect(() => {
+    const openPreview = () => {
+      setUpdateInfo({
+        upToDate: false,
+        version: '9.9.9',
+        url: 'https://gitee.com/xdtbp/deeplink/releases',
+        links: [
+          { source: 'gitee', url: 'https://gitee.com/xdtbp/deeplink/releases' },
+          { source: 'github', url: 'https://github.com/xdtbp/deeplink/releases' },
+        ],
+        source: 'gitee',
+        apkUrl: '',
+        apkName: '',
+        apkSize: 0,
+        preview: true,
+      })
+    }
+    window.addEventListener('ds-preview-update', openPreview)
+    return () => window.removeEventListener('ds-preview-update', openPreview)
+  }, [])
+
+  // 文本选择限制在单条消息内：Android WebView 把选择柄拖到列表顶端时，
+  // 选区会跳到标题栏并扩展为「全选」；越界就恢复上一次合法选区。
+  // 恢复时必须把焦点放在用户正在拖动的那个端点（setBaseAndExtent 会把活动柄切到 focus）。
+  useEffect(() => {
+    let lastValid: Range | null = null
+    let lastMessage: HTMLElement | null = null
+    let lastFocusAtStart = true
+    let collapseTimer = 0
+    const clearLast = () => {
+      if (collapseTimer) {
+        window.clearTimeout(collapseTimer)
+        collapseTimer = 0
+      }
+      lastValid = null
+      lastMessage = null
+      lastFocusAtStart = true
+    }
+    const messageOf = (node: Node | null): HTMLElement | null => {
+      const element = node instanceof Element ? node : node?.parentElement ?? null
+      return element?.closest<HTMLElement>('[data-message-id]') ?? null
+    }
+    const inField = (node: Node | null) => {
+      const element = node instanceof Element ? node : node?.parentElement ?? null
+      return element?.closest('input, textarea, [contenteditable="true"]') !== null
+    }
+    const restoreLast = (selection: Selection, focusAtStart: boolean) => {
+      if (
+        !lastValid ||
+        !lastValid.startContainer.isConnected ||
+        !lastValid.endContainer.isConnected
+      ) {
+        clearLast()
+        return
+      }
+      const startNode = lastValid.startContainer
+      const startOffset = lastValid.startOffset
+      const endNode = lastValid.endContainer
+      const endOffset = lastValid.endOffset
+      try {
+        if (focusAtStart) {
+          // 拖动上柄：把 focus 放在选区起点，活动柄才不会切到下柄
+          selection.setBaseAndExtent(endNode, endOffset, startNode, startOffset)
+        } else {
+          selection.setBaseAndExtent(startNode, startOffset, endNode, endOffset)
+        }
+      } catch {
+        // 节点失效时忽略
+      }
+    }
+    const onSelectionChange = () => {
+      const selection = window.getSelection()
+      if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+        // 拖动选择柄的瞬间可能短暂收成光标；延迟清理，避免丢失上一次合法选区
+        if (lastValid && !collapseTimer) {
+          collapseTimer = window.setTimeout(() => {
+            collapseTimer = 0
+            const current = window.getSelection()
+            if (!current || current.rangeCount === 0 || current.isCollapsed) {
+              clearLast()
+            }
+          }, 600)
+        }
+        return
+      }
+      if (collapseTimer) {
+        window.clearTimeout(collapseTimer)
+        collapseTimer = 0
+      }
+      const range = selection.getRangeAt(0)
+      if (inField(range.startContainer) || inField(range.endContainer)) {
+        clearLast()
+        return
+      }
+      const scope = document.querySelector('[data-ds-selection-scope]')
+      const inScope = (node: Node | null) => {
+        const element = node instanceof Element ? node : node?.parentElement ?? null
+        return Boolean(element && scope && (scope === element || scope.contains(element)))
+      }
+      if (lastValid && lastMessage) {
+        const startOk =
+          inScope(range.startContainer) &&
+          messageOf(range.startContainer) === lastMessage
+        const endOk =
+          inScope(range.endContainer) && messageOf(range.endContainer) === lastMessage
+        if (!startOk || !endOk) {
+          // 判断用户正在拖动哪一端：起点越界=上柄，终点越界=下柄；两端都越界时沿用上一次方向
+          if (!startOk && endOk) {
+            lastFocusAtStart = true
+          } else if (startOk && !endOk) {
+            lastFocusAtStart = false
+          }
+          restoreLast(selection, lastFocusAtStart)
+          return
+        }
+      }
+      const start = messageOf(range.startContainer)
+      const end = messageOf(range.endContainer)
+      if (!scope || !inScope(range.startContainer) || !inScope(range.endContainer)) {
+        restoreLast(selection, lastFocusAtStart)
+        return
+      }
+      if (start && end === start) {
+        lastValid = range.cloneRange()
+        lastMessage = start
+        lastFocusAtStart =
+          selection.focusNode === range.startContainer &&
+          selection.focusOffset === range.startOffset
+        return
+      }
+      // 选区跨出单条消息：回退到上次合法范围，不调用 removeAllRanges（会丢选择柄）
+      if (lastValid) {
+        restoreLast(selection, lastFocusAtStart)
+      }
+    }
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange)
+      if (collapseTimer) {
+        window.clearTimeout(collapseTimer)
+      }
+    }
+  }, [])
 
   // 点击消息 / 附件里的图片，全屏预览
   useEffect(() => {
@@ -291,11 +438,11 @@ export const App = () => {
       const dx = touch.clientX - startX
       const dy = touch.clientY - startY
       if (!dragging) {
-        if (Math.abs(dx) < 8) {
+        if (Math.abs(dx) < 6) {
           return
         }
         // 纵向为主的手势交还给页面滚动
-        if (Math.abs(dx) < Math.abs(dy) * 1.2) {
+        if (Math.abs(dx) < Math.abs(dy)) {
           blocked = true
           return
         }
@@ -344,7 +491,7 @@ export const App = () => {
         return
       }
       // 快速轻扫（没进入跟手阶段）也允许开合
-      if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) {
+      if (Math.abs(dx) < 45 || Math.abs(dx) < Math.abs(dy) * 1.2) {
         return
       }
       const open = useMobileSider.getState().open
@@ -378,6 +525,12 @@ export const App = () => {
 
   useEffect(() => {
     document.documentElement.lang = locale
+    const bridge = (
+      window as unknown as {
+        AndroidApp?: { setLocale?: (locale: string) => void }
+      }
+    ).AndroidApp
+    bridge?.setLocale?.(locale)
   }, [locale])
 
   // 字号缩放交给原生 WebView 的 textZoom：只放大文字，不缩放布局，底部不会被裁掉
@@ -443,6 +596,7 @@ export const App = () => {
   // 中继连接性：启动检查一次，之后每 10 秒静默刷新状态
   useEffect(() => {
     startRelayHealthCheck()
+    ensureDefaultOfflineLocalAsr()
   }, [])
 
   // 本地源使用所选本地账号的凭证；远程源清空，避免附件上传串用本地账号
@@ -455,6 +609,7 @@ export const App = () => {
     const sync = () => {
       syncAmbientLocalAuth(useSources.getState().activeSource === 'local')
       useSources.getState().syncNativeSources()
+      ensureDefaultOfflineLocalAsr()
     }
     window.addEventListener(LOCAL_ACCOUNTS_EVENT, sync)
     return () => window.removeEventListener(LOCAL_ACCOUNTS_EVENT, sync)
@@ -767,6 +922,7 @@ export const App = () => {
       <SettingsDialog />
       {tourActive ? <InterfaceTour /> : null}
       <SessionMetaDialog />
+      <ShareSheet />
       <TransferDialog />
       <BalanceSheet />
       {updateInfo ? (
@@ -774,6 +930,10 @@ export const App = () => {
           info={updateInfo}
           onClose={() => setUpdateInfo(null)}
           onSkip={() => {
+            if (updateInfo.preview) {
+              setUpdateInfo(null)
+              return
+            }
             skipVersion(updateInfo.version)
             setUpdateInfo(null)
           }}

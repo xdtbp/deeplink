@@ -12,6 +12,7 @@ export type SettingsPage =
   | { key: 'profile' }
   | { key: 'model-config' }
   | { key: 'interface' }
+  | { key: 'ui-elements' }
   | { key: 'image-compress' }
   | { key: 'chat-compress' }
   | { key: 'relay' }

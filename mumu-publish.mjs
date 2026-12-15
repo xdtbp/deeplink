@@ -17,7 +17,7 @@ if (!VERSION) {
   console.error('读不到 versionName')
   process.exit(1)
 }
-const APK = 'ds-app/app/build/outputs/apk/debug/app-debug.apk'
+const APK = 'ds-app/app/build/outputs/apk/debug/app-arm64-v8a-debug.apk'
 const ASSET_NAME = `DaFeiYu-v${VERSION}.apk`
 
 const api = async (p, init = {}) => {

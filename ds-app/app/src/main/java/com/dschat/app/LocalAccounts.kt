@@ -669,6 +669,105 @@ class LocalAccounts(
         }
     }
 
+    fun dsShare(accountId: String, sessionId: String, messageIdsJson: String, requestId: String) {
+        worker.execute {
+            try {
+                val account = find(load(), accountId) ?: throw IllegalStateException("账号不存在")
+                val token = account.optString("token")
+                if (token.isBlank()) throw IllegalStateException("DS 登录已失效")
+                val ids = JSONArray()
+                val incoming = JSONArray(messageIdsJson)
+                for (i in 0 until incoming.length()) {
+                    val value = incoming.optString(i).trim()
+                    if (value.isEmpty()) continue
+                    ids.put(if (value.matches(Regex("^\\d+$"))) value.toLong() else value)
+                }
+                val body = JSONObject()
+                    .put("chat_session_id", numericId(sessionId))
+                    .put("message_ids", ids)
+                val raw = requestJson(
+                    "https://chat.deepseek.com/api/v0/share/create",
+                    "POST",
+                    mapOf(
+                        "Authorization" to "Bearer $token",
+                        "Content-Type" to "application/json",
+                        "Referer" to "https://chat.deepseek.com/",
+                        "x-client-platform" to "web",
+                        "x-client-version" to "1.0.0",
+                    ),
+                    body.toString(),
+                )
+                val data = unwrapBiz(raw)
+                val shareId = data.optString("share_id")
+                if (shareId.isBlank()) throw IllegalStateException("官方没有返回分享 id")
+                emit(
+                    "dsAction",
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", true)
+                        .put("url", "https://chat.deepseek.com/share/$shareId")
+                )
+            } catch (e: Exception) {
+                emit(
+                    "dsAction",
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", false)
+                        .put("error", e.message ?: "DS 分享失败")
+                )
+            }
+        }
+    }
+
+    fun dsFeedback(
+        accountId: String,
+        sessionId: String,
+        messageId: String,
+        type: String,
+        requestId: String,
+    ) {
+        worker.execute {
+            try {
+                val account = find(load(), accountId) ?: throw IllegalStateException("账号不存在")
+                val token = account.optString("token")
+                if (token.isBlank()) throw IllegalStateException("DS 登录已失效")
+                val feedback: Any = when (type) {
+                    "like" -> "GOOD"
+                    "dislike" -> "BAD"
+                    else -> JSONObject.NULL
+                }
+                val body = JSONObject()
+                    .put("chat_session_id", numericId(sessionId))
+                    .put("message_id", numericId(messageId))
+                    .put("feedback_type", feedback)
+                requestJson(
+                    "https://chat.deepseek.com/api/v0/chat/message_feedback",
+                    "POST",
+                    mapOf(
+                        "Authorization" to "Bearer $token",
+                        "Content-Type" to "application/json",
+                        "Referer" to "https://chat.deepseek.com/",
+                        "x-client-platform" to "web",
+                        "x-client-version" to "1.0.0",
+                    ),
+                    body.toString(),
+                )
+                emit("dsAction", JSONObject().put("requestId", requestId).put("ok", true))
+            } catch (e: Exception) {
+                emit(
+                    "dsAction",
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", false)
+                        .put("error", e.message ?: "DS 反馈失败")
+                )
+            }
+        }
+    }
+
+    private fun numericId(value: String): Any =
+        if (value.matches(Regex("^\\d+$"))) value.toLong() else value
+
     /** 今日用量：按官方每条 assistant 的累计 token 差值求和 */
     fun dsUsage(accountId: String, requestId: String) {
         worker.execute {
@@ -728,18 +827,26 @@ class LocalAccounts(
                         var previous = 0.0
                         for (i in 0 until messages.length()) {
                             val message = messages.optJSONObject(i) ?: continue
+                            if (message.optString("role").uppercase() != "ASSISTANT") continue
+                            val at = rawSeconds(message.opt("inserted_at"))
+                            val breakdown = message.optJSONObject("usage_breakdown")
+                            val breakdownTotal = if (breakdown != null) breakdownTokens(breakdown) else -1L
                             val usage = message.optDouble("accumulated_token_usage", -1.0)
-                            if (usage < 0) continue
-                            val role = message.optString("role").uppercase()
-                            if (role == "ASSISTANT") {
-                                val at = rawSeconds(message.opt("inserted_at"))
-                                val delta = usage - previous
-                                if (at >= dayStart && delta > 0) {
-                                    totalTokens += delta.toLong()
+                            if (breakdownTotal >= 0) {
+                                if (at >= dayStart && breakdownTotal > 0) {
+                                    totalTokens += breakdownTotal
                                     rounds += 1
                                 }
-                                previous = usage
+                                if (usage >= 0) previous = usage
+                                continue
                             }
+                            if (usage < 0) continue
+                            val delta = usage - previous
+                            if (at >= dayStart && delta > 0) {
+                                totalTokens += delta.toLong()
+                                rounds += 1
+                            }
+                            previous = usage
                         }
                     } catch (_: Exception) {
                         // 单个会话取不到不影响其他会话
@@ -765,6 +872,24 @@ class LocalAccounts(
                 )
             }
         }
+    }
+
+    /** 从官方 usage_breakdown 的分项 quantity（如 "9,987 tokens"）汇总本轮真实 tokens */
+    private fun breakdownTokens(breakdown: JSONObject): Long {
+        val sections = breakdown.optJSONArray("sections") ?: return 0L
+        val numberRegex = Regex("([0-9][0-9,]*(?:\\.[0-9]+)?)")
+        var sum = 0L
+        for (i in 0 until sections.length()) {
+            val section = sections.optJSONObject(i) ?: continue
+            val items = section.optJSONArray("items") ?: continue
+            for (j in 0 until items.length()) {
+                val item = items.optJSONObject(j) ?: continue
+                val matched = numberRegex.find(item.optString("quantity")) ?: continue
+                val value = matched.groupValues[1].replace(",", "").toDoubleOrNull() ?: continue
+                sum += value.toLong()
+            }
+        }
+        return sum
     }
 
     private fun startOfTodaySeconds(): Double {
@@ -815,8 +940,11 @@ class LocalAccounts(
                     setRequestProperty("Content-Type", "application/json")
                     setRequestProperty("Authorization", "Bearer $token")
                     setRequestProperty("Referer", "https://chat.deepseek.com/")
+                    setRequestProperty("x-client-bundle-id", "com.deepseek.chat")
                     setRequestProperty("x-client-platform", "web")
-                    setRequestProperty("x-client-version", "1.0.0")
+                    setRequestProperty("x-client-version", "2.10.2")
+                    setRequestProperty("x-client-locale", dsClientLocale())
+                    setRequestProperty("x-client-timezone-offset", dsClientTimezoneOffset())
                 }
                 try {
                     connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
@@ -1215,6 +1343,17 @@ private val dsStatusRegex = Regex(
                         )
                     }
                 }
+                "TIP", "CONTENT_RISK" -> {
+                    val text = stripDsStatus(raw)
+                    if (text.isNotBlank()) {
+                        blocks.put(
+                            JSONObject()
+                                .put("type", "note")
+                                .put("text", text)
+                                .put("style", if (type == "CONTENT_RISK") "warning" else "info")
+                        )
+                    }
+                }
                 "TOOL_OPEN" -> {
                     val result = fragment.optJSONObject("result") ?: continue
                     val url = result.optString("url")
@@ -1299,7 +1438,7 @@ private val dsStatusRegex = Regex(
         }
         if (content.isEmpty() && thinking.isEmpty() && blocks.length() == 0) return null
         val officialId = item.optLong("message_id", item.optLong("id", index.toLong())).toString()
-        return JSONObject()
+        val message = JSONObject()
             .put("id", officialId)
             .put("role", "assistant")
             .put("content", content.toString())
@@ -1308,6 +1447,19 @@ private val dsStatusRegex = Regex(
             .put("status", "done")
             .put("blocks", blocks)
             .put("remoteMessageId", officialId)
+        val feedbackRaw = item.optString("feedback_type")
+            .ifBlank { item.optJSONObject("feedback")?.optString("type").orEmpty() }
+            .ifBlank { item.optString("feedback") }
+        when {
+            feedbackRaw.contains("GOOD", true) || feedbackRaw.contains("LIKE", true) ->
+                message.put("feedback", "like")
+            feedbackRaw.contains("BAD", true) || feedbackRaw.contains("DISLIKE", true) ->
+                message.put("feedback", "dislike")
+        }
+        item.optJSONObject("usage_breakdown")?.let { message.put("usageBreakdown", it) }
+        val accumulated = item.optLong("accumulated_token_usage", 0)
+        if (accumulated > 0) message.put("accumulatedTokenUsage", accumulated)
+        return message
     }
 
     private fun dsHasAnswerText(message: JSONObject): Boolean {
@@ -1447,15 +1599,21 @@ private val dsStatusRegex = Regex(
                     for (index in versionIndexes) {
                         val version = built[index]
                         val versionOfficialId = version.optString("remoteMessageId")
-                        versions.put(
-                            JSONObject()
-                                .put("id", "v_$versionOfficialId")
-                                .put("content", version.optString("content"))
-                                .put("thinking", version.optString("thinking"))
-                                .put("blocks", version.optJSONArray("blocks") ?: JSONArray())
-                                .put("createdAt", version.optLong("createdAt"))
-                                .put("remoteMessageId", versionOfficialId)
-                        )
+                        val versionJson = JSONObject()
+                            .put("id", "v_$versionOfficialId")
+                            .put("content", version.optString("content"))
+                            .put("thinking", version.optString("thinking"))
+                            .put("blocks", version.optJSONArray("blocks") ?: JSONArray())
+                            .put("createdAt", version.optLong("createdAt"))
+                            .put("remoteMessageId", versionOfficialId)
+                        version.optJSONObject("usageBreakdown")?.let {
+                            versionJson.put("usageBreakdown", it)
+                        }
+                        val versionAccumulated = version.optLong("accumulatedTokenUsage", 0)
+                        if (versionAccumulated > 0) {
+                            versionJson.put("accumulatedTokenUsage", versionAccumulated)
+                        }
+                        versions.put(versionJson)
                     }
                     message.put("versions", versions)
                     message.put("activeVersionId", "v_" + message.optString("remoteMessageId"))
@@ -1466,12 +1624,34 @@ private val dsStatusRegex = Regex(
         return messages
     }
 
+    private fun dsClientLocale(): String {
+        val saved = context.getSharedPreferences("ds_settings", Context.MODE_PRIVATE)
+            .getString("web_locale", "")
+            .orEmpty()
+        if (saved.startsWith("en", ignoreCase = true)) return "en_US"
+        if (saved.startsWith("zh", ignoreCase = true)) return "zh_CN"
+        val tag = java.util.Locale.getDefault().toLanguageTag().replace('-', '_')
+        return if (tag.isBlank() || tag == "und") "zh_CN" else tag
+    }
+
+    private fun dsClientTimezoneOffset(): String {
+        val millis = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis())
+        return (millis / 1000).toString()
+    }
+
     private fun requestJson(
         url: String,
         method: String,
         headers: Map<String, String>,
         body: String? = null,
     ): JSONObject {
+        val merged = LinkedHashMap<String, String>()
+        merged.putAll(headers)
+        merged["x-client-bundle-id"] = "com.deepseek.chat"
+        merged["x-client-platform"] = "web"
+        merged["x-client-version"] = "2.10.2"
+        merged["x-client-locale"] = dsClientLocale()
+        merged["x-client-timezone-offset"] = dsClientTimezoneOffset()
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 12_000
@@ -1482,7 +1662,7 @@ private val dsStatusRegex = Regex(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 deeplink-app",
             )
-            headers.forEach { (key, value) -> setRequestProperty(key, value) }
+            merged.forEach { (key, value) -> setRequestProperty(key, value) }
         }
         try {
             if (body != null) {

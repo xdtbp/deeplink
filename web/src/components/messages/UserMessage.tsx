@@ -28,6 +28,7 @@ export const UserMessage = memo(function UserMessage({
   versions,
   onSelectVersion,
   readOnly = false,
+  canEdit = !readOnly,
 }: {
   sessionId: string
   message: UserMessageType
@@ -40,6 +41,8 @@ export const UserMessage = memo(function UserMessage({
   onSelectVersion: SelectMessageVersion
   /** 远端会话只读：不显示编辑与版本切换 */
   readOnly?: boolean
+  /** DS 账号可以编辑提问（本地 API 需要自己的 Key） */
+  canEdit?: boolean
 }) {
   const t = useTranslate()
   const [editing, setEditing] = useState(false)
@@ -57,7 +60,7 @@ export const UserMessage = memo(function UserMessage({
   }, [editing, draft])
 
   const sendEdit = () => {
-    if (canSend && ensureApiKey() && editMessage(sessionId, message.id, draft.trim())) {
+    if (canSend && (readOnly || ensureApiKey()) && editMessage(sessionId, message.id, draft.trim())) {
       stopReadAloud()
       setEditing(false)
     }
@@ -121,7 +124,7 @@ export const UserMessage = memo(function UserMessage({
           <div className={styles.bottom}>
             <div className={clsx(styles.actions, isLast && styles.alwaysShow)}>
               {message.content ? <CopyButton text={message.content} /> : null}
-              {readOnly ? null : (
+              {canEdit ? (
                 <IconButton
                   icon={<IconEditOutline16 />}
                   tooltip={t('editMessage')}
@@ -132,7 +135,7 @@ export const UserMessage = memo(function UserMessage({
                     setEditing(true)
                   }}
                 />
-              )}
+              ) : null}
             </div>
             {readOnly ? null : (
               <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />

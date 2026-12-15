@@ -63,9 +63,19 @@ export const VoiceButton = ({
           aria-pressed={recording}
           aria-disabled={disabled}
           data-tour="voice"
+          onMouseDown={(event) => {
+            // 保持输入框焦点与键盘展开状态，避免按钮在按下瞬间随布局收起而错位
+            event.preventDefault()
+          }}
           onPointerDown={(event) => {
             if (disabled || event.button !== 0) {
               return
+            }
+            event.preventDefault()
+            try {
+              event.currentTarget.setPointerCapture(event.pointerId)
+            } catch {
+              // 不支持 pointer capture 时退化为普通事件
             }
             startYRef.current = event.clientY
             cancelledRef.current = false
@@ -82,14 +92,28 @@ export const VoiceButton = ({
               onCancel()
             }
           }}
-          onPointerUp={() => {
+          onPointerUp={(event) => {
+            try {
+              if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                event.currentTarget.releasePointerCapture(event.pointerId)
+              }
+            } catch {
+              // 忽略释放失败
+            }
             const wasActive = startYRef.current !== null
             startYRef.current = null
             if (wasActive && !cancelledRef.current) {
               onFinish()
             }
           }}
-          onPointerCancel={() => {
+          onPointerCancel={(event) => {
+            try {
+              if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                event.currentTarget.releasePointerCapture(event.pointerId)
+              }
+            } catch {
+              // 忽略释放失败
+            }
             startYRef.current = null
             if (!cancelledRef.current) {
               onCancel()

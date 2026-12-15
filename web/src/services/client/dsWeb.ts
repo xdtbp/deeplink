@@ -111,6 +111,19 @@ type Bridge = {
     pinned: boolean,
     requestId: string
   ) => void
+  dsShare?: (
+    accountId: string,
+    sessionId: string,
+    messageIdsJson: string,
+    requestId: string
+  ) => void
+  dsFeedback?: (
+    accountId: string,
+    sessionId: string,
+    messageId: string,
+    type: string,
+    requestId: string
+  ) => void
 }
 
 const bridge = (): Bridge | undefined =>
@@ -119,7 +132,10 @@ const bridge = (): Bridge | undefined =>
 let seq = 0
 const listWaiters = new Map<string, (payload: ListPayload) => void>()
 const detailWaiters = new Map<string, (payload: DetailPayload) => void>()
-const actionWaiters = new Map<string, (payload: { requestId: string; ok: boolean; error?: string }) => void>()
+const actionWaiters = new Map<
+  string,
+  (payload: { requestId: string; ok: boolean; error?: string; url?: string }) => void
+>()
 type SearchPayload = {
   requestId: string
   ok: boolean
@@ -177,7 +193,12 @@ const installSinks = () => {
     }
   }
   const actionHolder = window as unknown as {
-    __dsDsAction?: (payload: { requestId: string; ok: boolean; error?: string }) => void
+    __dsDsAction?: (payload: {
+      requestId: string
+      ok: boolean
+      error?: string
+      url?: string
+    }) => void
   }
   actionHolder.__dsDsAction = (payload) => {
     const waiter = payload?.requestId ? actionWaiters.get(payload.requestId) : undefined
@@ -337,6 +358,63 @@ export const dsSessionAction = (
       action.action === 'pin' ? action.pinned : false,
       requestId
     )
+  })
+}
+
+/** 官方分享：返回可公开访问的分享链接 */
+export const dsShareSession = (
+  sourceId: string,
+  sessionId: string,
+  messageIds: string[]
+): Promise<string> => {
+  const api = bridge()
+  if (!api?.dsShare) {
+    return Promise.reject(new Error('DS 分享需要原生环境'))
+  }
+  const requestId = `ds-share:${++seq}`
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      actionWaiters.delete(requestId)
+      reject(new Error('DS 分享超时'))
+    }, 20_000)
+    actionWaiters.set(requestId, (payload) => {
+      window.clearTimeout(timer)
+      if (!payload.ok) {
+        reject(new Error(payload.error || 'DS 分享失败'))
+        return
+      }
+      resolve(payload.url || '')
+    })
+    api.dsShare?.(nativeDsAccountId(sourceId), sessionId, JSON.stringify(messageIds), requestId)
+  })
+}
+
+/** 回答反馈：like / dislike / null（取消） */
+export const dsFeedbackMessage = (
+  sourceId: string,
+  sessionId: string,
+  messageId: string,
+  type: 'like' | 'dislike' | null
+): Promise<void> => {
+  const api = bridge()
+  if (!api?.dsFeedback) {
+    return Promise.reject(new Error('DS 反馈需要原生环境'))
+  }
+  const requestId = `ds-feedback:${++seq}`
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      actionWaiters.delete(requestId)
+      reject(new Error('DS 反馈超时'))
+    }, 20_000)
+    actionWaiters.set(requestId, (payload) => {
+      window.clearTimeout(timer)
+      if (!payload.ok) {
+        reject(new Error(payload.error || 'DS 反馈失败'))
+        return
+      }
+      resolve()
+    })
+    api.dsFeedback?.(nativeDsAccountId(sourceId), sessionId, messageId, type ?? '', requestId)
   })
 }
 

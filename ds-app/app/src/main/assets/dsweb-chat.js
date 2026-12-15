@@ -6,14 +6,29 @@
   var controllers = {}
   var wasmPromise = null
 
-  function headers(token, extra) {
-    var base = {
+  function clientHeaders(token) {
+    var locale = 'zh_CN'
+    try {
+      var raw = String(navigator.language || 'zh-CN').replace('-', '_')
+      if (raw) locale = raw
+    } catch (e) {}
+    var offset = 28800
+    try {
+      offset = -new Date().getTimezoneOffset() * 60
+    } catch (e) {}
+    return {
       authorization: 'Bearer ' + token,
+      'x-client-bundle-id': 'com.deepseek.chat',
       'x-client-platform': 'web',
-      'x-client-version': '1.0.0',
-      'x-app-version': '20241129.1',
-      'content-type': 'application/json'
+      'x-client-version': '2.10.2',
+      'x-client-locale': locale,
+      'x-client-timezone-offset': String(offset)
     }
+  }
+
+  function headers(token, extra) {
+    var base = clientHeaders(token)
+    base['content-type'] = 'application/json'
     if (extra) for (var k in extra) base[k] = extra[k]
     return base
   }
@@ -121,6 +136,20 @@
     }
   }
 
+  function fragKind(f) {
+    var raw = String((f && f.type) || '')
+    if (raw === 'THINK') return 'THINK'
+    if (raw === 'RESPONSE' || raw === 'TEMPLATE_RESPONSE') return 'RESPONSE'
+    return raw || 'RESPONSE'
+  }
+  function isSpeakable(type) {
+    return type === 'THINK' || type === 'RESPONSE'
+  }
+  function isToolFragment(f) {
+    var t = String((f && f.type) || '')
+    return t.indexOf('TOOL_') === 0 || t === 'SEARCH' || t === 'READ_LINK'
+  }
+
   function applyPatch(state, payload) {
     if (!payload || typeof payload !== 'object') return
     if (payload.v && payload.v.response && !payload.p) {
@@ -128,11 +157,11 @@
       var fragments = Array.isArray(response.fragments) ? response.fragments : []
       for (var i = 0; i < fragments.length; i++) {
         var f = fragments[i]
-        var kind = f.type === 'THINK' ? 'THINK' : 'RESPONSE'
+        var kind = fragKind(f)
         var content = String(f.content || '')
         state.fragments.push({ type: kind, content: content })
-        if (content) state.delta(kind, content)
-        if (f.type && f.type.indexOf('TOOL_') === 0) state.tool(f)
+        if (content && isSpeakable(kind)) state.delta(kind, content)
+        if (isToolFragment(f)) state.tool(f)
       }
       state.usage = Number(response.accumulated_token_usage) || state.usage
       return
@@ -146,6 +175,22 @@
       }
       return
     }
+    if (payload.p && payload.p.indexOf('response/usage_breakdown') === 0) {
+      if (payload.p === 'response/usage_breakdown') {
+        state.usageBreakdown = payload.v || null
+      } else if (state.usageBreakdown && payload.v !== undefined) {
+        // 局部 patch：response/usage_breakdown/xxx
+        var keys = payload.p.slice('response/usage_breakdown/'.length).split('/')
+        var node = state.usageBreakdown
+        for (var ki = 0; ki < keys.length - 1; ki++) {
+          if (!node || typeof node !== 'object') break
+          if (node[keys[ki]] == null) node[keys[ki]] = {}
+          node = node[keys[ki]]
+        }
+        if (node && typeof node === 'object') node[keys[keys.length - 1]] = payload.v
+      }
+      return
+    }
     if (payload.p === 'response/status' && payload.v === 'FINISHED') {
       state.finished = true
       return
@@ -153,11 +198,11 @@
     if (payload.p === 'response/fragments' && Array.isArray(payload.v)) {
       for (var k = 0; k < payload.v.length; k++) {
         var frag = payload.v[k]
-        var type = frag.type === 'THINK' ? 'THINK' : 'RESPONSE'
+        var type = fragKind(frag)
         var text = String(frag.content || '')
         state.fragments.push({ type: type, content: text })
-        if (text) state.delta(type, text)
-        if (frag.type && frag.type.indexOf('TOOL_') === 0) state.tool(frag)
+        if (text && isSpeakable(type)) state.delta(type, text)
+        if (isToolFragment(frag)) state.tool(frag)
       }
       return
     }
@@ -169,14 +214,14 @@
       if (!target) return
       if (payload.o === 'APPEND') target.content += String(payload.v == null ? '' : payload.v)
       else if (payload.v !== undefined) target.content = String(payload.v)
-      if (payload.v) state.delta(target.type, String(payload.v))
+      if (payload.v && isSpeakable(target.type)) state.delta(target.type, String(payload.v))
       return
     }
     if (payload.v !== undefined && typeof payload.v === 'string' && state.path && state.path.indexOf('fragments') >= 0) {
       var last = state.fragments[state.fragments.length - 1]
       if (last) {
         last.content += payload.v
-        state.delta(last.type, payload.v)
+        if (isSpeakable(last.type)) state.delta(last.type, payload.v)
       }
     }
   }
@@ -191,6 +236,7 @@
     var token = payload.token
     var sessionId = payload.sessionId || ''
     var regenerating = payload.mode === 'regenerate'
+    var editing = payload.mode === 'edit'
     var controller = new AbortController()
     controllers[requestId] = controller
     var batch = { THINK: '', RESPONSE: '' }
@@ -214,7 +260,11 @@
         AndroidDsChat.onMeta(requestId, sessionId)
       }
       // 重新生成：替换同一提问下的回答（旧分支由官方保留），不新增用户消息
-      var endpoint = regenerating ? '/api/v0/chat/regenerate' : '/api/v0/chat/completion'
+      var endpoint = regenerating
+        ? '/api/v0/chat/regenerate'
+        : editing
+          ? '/api/v0/chat/edit_message'
+          : '/api/v0/chat/completion'
       var body
       if (regenerating) {
         var chatMessageId = payload.chatMessageId
@@ -228,6 +278,19 @@
           search_enabled: !!payload.search,
           thinking_enabled: !!payload.thinking,
           user_options: {}
+        }
+      } else if (editing) {
+        if (payload.chatMessageId == null || payload.chatMessageId === '') {
+          throw new Error('没有可修改的消息')
+        }
+        body = {
+          chat_session_id: sessionId,
+          message_id: numeric(payload.chatMessageId),
+          ref_file_ids: [],
+          prompt: payload.prompt,
+          search_enabled: !!payload.search,
+          thinking_enabled: !!payload.thinking,
+          action: null
         }
       } else {
         var parentId = payload.parentMessageId
@@ -267,6 +330,7 @@
         path: '',
         fragments: [],
         usage: 0,
+        usageBreakdown: null,
         finished: false,
         delta: delta,
         tool: function (fragment) {
@@ -325,6 +389,9 @@
       throw new Error('官方没有返回内容，请重试')
       }
       if (timer) { clearTimeout(timer); flush() }
+      if (state.usageBreakdown) {
+        AndroidDsChat.onSearch(requestId, JSON.stringify({ type: 'USAGE_BREAKDOWN', value: state.usageBreakdown }))
+      }
       AndroidDsChat.onDone(requestId, state.usage || 0)
     } catch (e) {
       if (timer) { clearTimeout(timer); flush() }
@@ -349,23 +416,20 @@
       var form = new FormData()
       var blob = base64ToBlob(payload.base64, payload.mime)
       form.append('file', blob, payload.name || 'file')
+      var uploadHeaders = clientHeaders(token)
+      uploadHeaders['user-agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'
+      uploadHeaders['x-ds-pow-response'] = pow
       var res = await fetch('/api/v0/file/upload_file', {
         method: 'POST',
-        headers: {
-          authorization: 'Bearer ' + token,
-          'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
-          'x-client-platform': 'web',
-          'x-client-version': '1.0.0',
-          'x-ds-pow-response': pow
-        },
+        headers: uploadHeaders,
         body: form
       })
       var json = await res.json().catch(function () { return null })
       var id = json && json.data && json.data.biz_data && json.data.biz_data.id
       if (!id) throw new Error((json && json.data && json.data.biz_msg) || (json && json.msg) || '附件上传失败')
-      // 等官方解析完成
-      for (var i = 0; i < 30; i++) {
-        await new Promise(function (r) { setTimeout(r, 500) })
+      // 等官方解析完成（250ms 轮询，缩短首字前等待）
+      for (var i = 0; i < 60; i++) {
+        await new Promise(function (r) { setTimeout(r, 250) })
         var fetchedRes = await fetch('/api/v0/file/fetch_files?file_ids=' + encodeURIComponent(id), {
           headers: headers(token)
         })
@@ -386,6 +450,10 @@
   window.__dsWebChat = function (payload) { run(payload) }
   window.__dsWebRegenerate = function (payload) {
     payload.mode = 'regenerate'
+    run(payload)
+  }
+  window.__dsWebEdit = function (payload) {
+    payload.mode = 'edit'
     run(payload)
   }
   window.__dsWebUpload = function (payload) { uploadOne(payload) }

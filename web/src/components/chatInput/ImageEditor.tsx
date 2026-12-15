@@ -501,13 +501,21 @@ export const ImageEditor = ({ file, onDone, onCancel }: Props) => {
             className={`${styles.iconButton} ${crop ? styles.iconButtonActive : ''}`}
             aria-label={t('editorCrop')}
             disabled={!ready}
-            onClick={() =>
-              setCrop(
-                crop
-                  ? null
-                  : { x: 0, y: 0, w: baseRef.current?.width ?? 0, h: baseRef.current?.height ?? 0 }
-              )
-            }
+            onClick={() => {
+              if (crop) {
+                setCrop(null)
+                setView({ scale: 1, x: 0, y: 0 })
+                return
+              }
+              // 进入裁切先把图像缩一点，四角的把手才不会贴屏幕边缘、难点也易误触侧滑
+              setView({ scale: 0.86, x: 0, y: 0 })
+              setCrop({
+                x: 0,
+                y: 0,
+                w: baseRef.current?.width ?? 0,
+                h: baseRef.current?.height ?? 0,
+              })
+            }}
           >
             <IconCropOutline20 />
           </button>
@@ -552,7 +560,14 @@ export const ImageEditor = ({ file, onDone, onCancel }: Props) => {
           {crop ? (
             <>
               <span className={styles.cropHint}>{t('editorCropHint')}</span>
-              <button type="button" className={styles.textButton} onClick={() => setCrop(null)}>
+              <button
+                type="button"
+                className={styles.textButton}
+                onClick={() => {
+                  setCrop(null)
+                  setView({ scale: 1, x: 0, y: 0 })
+                }}
+              >
                 {t('cancel')}
               </button>
               <button type="button" className={styles.confirmButton} onClick={applyCrop}>

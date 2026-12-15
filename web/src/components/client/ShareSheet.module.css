@@ -1,0 +1,154 @@
+.sheet {
+  position: fixed;
+  left: 50%;
+  bottom: 0;
+  z-index: 900;
+  width: min(100%, 560px);
+  box-sizing: border-box;
+  padding: 14px 18px calc(18px + env(safe-area-inset-bottom, 0px));
+  border-radius: 20px 20px 0 0;
+  background: var(--dsw-alias-bg-l1, #fff);
+  box-shadow: 0 -6px 30px rgba(0, 0, 0, 0.16);
+  transform: translateX(-50%);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 10px;
+}
+
+.all {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 14px;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+
+.checkbox {
+  position: relative;
+  width: 20px;
+  height: 20px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--dsw-alias-border-l2);
+  border-radius: 50%;
+}
+
+.checkbox[data-checked='true'] {
+  border-color: var(--dsw-alias-brand-text);
+}
+
+.checkbox[data-checked='true']::after {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  background: var(--dsw-alias-brand-text);
+}
+
+.count {
+  margin-left: auto;
+  font-size: 13px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.close {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  font-size: 24px;
+  line-height: 1;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.actions {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+  padding-top: 8px;
+}
+
+.action {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.action:disabled {
+  opacity: 0.55;
+}
+
+.bubble {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  color: #fff;
+}
+
+.image,
+.link {
+  background: linear-gradient(135deg, #6f8cff, #4d6bfe);
+}
+
+.wechat {
+  background: #07c160;
+}
+
+.more {
+  background: #eef1ff;
+  color: #4d6bfe;
+}
+
+.sheet {
+  animation: sheetIn 0.22s var(--ds-ease-in-out);
+}
+
+.sheetClosing {
+  animation: sheetOut 0.2s var(--ds-ease-in-out) forwards;
+  pointer-events: none;
+}
+
+@keyframes sheetIn {
+  from {
+    transform: translate(-50%, 100%);
+    opacity: 0.6;
+  }
+  to {
+    transform: translate(-50%, 0);
+    opacity: 1;
+  }
+}
+
+@keyframes sheetOut {
+  from {
+    transform: translate(-50%, 0);
+    opacity: 1;
+  }
+  to {
+    transform: translate(-50%, 100%);
+    opacity: 0;
+  }
+}

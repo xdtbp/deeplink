@@ -183,6 +183,26 @@ class DsWebLoginActivity : Activity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
+            val savedLocale = getSharedPreferences("ds_settings", MODE_PRIVATE)
+                .getString("web_locale", "") ?: ""
+            val deepseekLang = if (savedLocale.startsWith("en")) "en-US" else "zh-CN"
+            val localeScript = "(function(){try{" +
+                "Object.defineProperty(navigator,'language',{get:function(){return '$deepseekLang'}});" +
+                "Object.defineProperty(navigator,'languages',{get:function(){return ['$deepseekLang'];}});" +
+                "}catch(e){}})();"
+            try {
+                if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                        androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT
+                    )
+                ) {
+                    androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                        this,
+                        localeScript,
+                        setOf("https://chat.deepseek.com")
+                    )
+                }
+            } catch (_: Exception) {
+            }
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
@@ -238,7 +258,10 @@ class DsWebLoginActivity : Activity() {
         loaded = true
         webView.clearCache(true)
         webView.clearHistory()
-        webView.loadUrl("https://chat.deepseek.com/")
+        val savedLocale = getSharedPreferences("ds_settings", MODE_PRIVATE)
+            .getString("web_locale", "") ?: ""
+        val accept = if (savedLocale.startsWith("en")) "en-US,en;q=0.9" else "zh-CN,zh;q=0.9"
+        webView.loadUrl("https://chat.deepseek.com/", mapOf("Accept-Language" to accept))
     }
 
     /** 用同一 WebView（同源）实际请求一次列表，确认 token 可用，并顺手读取资料 */

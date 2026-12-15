@@ -1,15 +1,26 @@
 import { useTranslate } from '../../i18n/index.js'
 import clsx from 'clsx'
-import { memo, useEffect, useRef, useState } from 'react'
-import { IconRefreshOutline16, IconWarningOutline16 } from '../base/icons.js'
+import { memo, useState } from 'react'
+import { IconRefreshOutline16, IconWarningOutline16, IconDataOutline16 } from '../base/icons.js'
+import {
+  IconDislikeFill16,
+  IconDislikeLine16,
+  IconLikeFill16,
+  IconLikeLine16,
+  IconShare16,
+} from '../base/officialActionIcons.js'
 import { describeReply } from '../../services/chat/describe.js'
 import { canContinueReply } from '../../services/chat/reply.js'
-import { estimateCost, totalInputTokens } from '../../services/chat/cost.js'
-import { formatCost, formatTokens } from '../../utils/format.js'
-import { continueReply, regenerateAnswer } from '../../services/chat/store.js'
+import { continueReply, regenerateAnswer, setMessageFeedback } from '../../services/chat/store.js'
+import { feedbackClientMessage } from '../../services/client/remoteSession.js'
+import { isDsSource } from '../../services/client/dsWeb.js'
+import { useShareSelection } from '../../services/client/shareSelection.js'
+import { writeFeedback } from '../../services/client/feedbackCache.js'
+import { showToast } from '../base/toastState.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import type { AssistantMessage as AssistantMessageType } from '../../services/chat/types.js'
 import { openSettings } from '../settings/settingsDialogState.js'
+import { useUiElementVisible } from '../../services/settings.js'
 import { IconButton } from '../base/IconButton.js'
 import { Button } from '../base/Button.js'
 import { Markdown } from '../markdown/Markdown.js'
@@ -18,6 +29,7 @@ import { toggleSearchPanel, useSearchPanel } from '../search/searchPanelState.js
 import { ReadAloudButton } from './ReadAloudButton.js'
 import { CopyButton } from './CopyButton.js'
 import { ReplyArea } from './ReplyArea.js'
+import { UsageSheet } from './UsageSheet.js'
 import { useReplyView } from './useReplyView.js'
 import {
   BranchSwitcher,
@@ -38,6 +50,8 @@ export const AssistantMessage = memo(function AssistantMessage({
   onSelectVersion,
   readOnly = false,
   canRegenerate = true,
+  source = 'local',
+  turnTokens,
 }: {
   sessionId: string
   message: AssistantMessageType
@@ -50,6 +64,10 @@ export const AssistantMessage = memo(function AssistantMessage({
   readOnly?: boolean
   /** 该来源是否支持重新生成（本地 / 本地 DS / 中继都支持，见 store.regenerateAnswer） */
   canRegenerate?: boolean
+  /** 当前会话的数据源；DS 账号才提供分享与反馈 */
+  source?: string
+  /** 本轮累计 token 差值（官方未给分项时的兜底） */
+  turnTokens?: number
 }) {
   const t = useTranslate()
   const view = useReplyView(message, streaming)
@@ -62,10 +80,73 @@ export const AssistantMessage = memo(function AssistantMessage({
     .filter(Boolean)
     .join('\n\n')
   const copyText = responseText || notice?.text
+  const notes = message.blocks.filter(
+    (block): block is Extract<(typeof message.blocks)[number], { type: 'note' }> =>
+      block.type === 'note' && Boolean(block.text.trim())
+  )
+  const canDsActions = isDsSource(source) && Boolean(message.remoteMessageId)
+  const shareMode = useShareSelection(
+    (state) => state.active && state.sessionId === sessionId
+  )
+  const shareSelected = useShareSelection((state) => state.selected.has(message.id))
+  const [feedbackBusy, setFeedbackBusy] = useState(false)
+  const [usageOpen, setUsageOpen] = useState(false)
+  const showLike = useUiElementVisible('like')
+  const showDislike = useUiElementVisible('dislike')
+  const showUsage = useUiElementVisible('usage')
+  const showReadAloud = useUiElementVisible('readAloud')
+  const showShare = useUiElementVisible('share')
+  const showRegenerate = useUiElementVisible('regenerate')
+
+  const toggleFeedback = async (type: 'like' | 'dislike') => {
+    const remoteId = message.remoteMessageId
+    if (!remoteId || !canDsActions || feedbackBusy) {
+      return
+    }
+    const next = message.feedback === type ? undefined : type
+    setMessageFeedback(sessionId, message.id, next)
+    setFeedbackBusy(true)
+    try {
+      await feedbackClientMessage(source, sessionId, remoteId, next ?? null)
+      writeFeedback(source, sessionId, remoteId, next)
+    } catch {
+      setMessageFeedback(sessionId, message.id, message.feedback)
+      showToast({ key: 'feedbackFailed', type: 'error' })
+    } finally {
+      setFeedbackBusy(false)
+    }
+  }
+
+  const share = () => {
+    if (!canDsActions) {
+      return
+    }
+    useShareSelection.getState().open({
+      source,
+      sessionId,
+      messageId: message.id,
+    })
+  }
   const waiting = streaming && view.steps.length === 0 && !view.answer && !message.thinking
   const summaryEntry = `${message.id}-summary`
   return (
-    <div className={styles.message} data-message-id={message.id}>
+    <div
+      className={clsx(
+        styles.message,
+        shareMode && styles.shareMode,
+        shareMode && shareSelected && styles.shareSelected
+      )}
+      data-message-id={message.id}
+      onClickCapture={
+        shareMode
+          ? (event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              useShareSelection.getState().toggle(message.id)
+            }
+          : undefined
+      }
+    >
       {refused ? null : (
         <ReplyArea
           message={message}
@@ -146,40 +227,86 @@ export const AssistantMessage = memo(function AssistantMessage({
           </span>
         </div>
       ) : null}
-      {streaming ? null : (
-        <div className={styles.bottom}>
+      {notes.map((note, index) => (
+        <div
+          key={`note-${index}`}
+          className={clsx(
+            styles.note,
+            String(note.style ?? '').toLowerCase() === 'warning' && styles.noteWarning
+          )}
+          role="note"
+        >
+          <IconWarningOutline16 />
+          <span>{note.text}</span>
+        </div>
+      ))}
+      {shareMode ? null : (
+        <div
+          className={clsx(styles.bottom, streaming && styles.bottomPlaceholder)}
+          aria-hidden={streaming}
+        >
           {readOnly && !message.remoteMessageId ? null : (
             <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
           )}
           <div className={clsx(styles.actions, isLast && styles.alwaysShow)}>
             {copyText ? <CopyButton text={copyText} /> : null}
-            {responseText && !refused ? (
-              <ReadAloudButton messageId={message.id} text={responseText} />
-            ) : null}
-            {canRegenerate ? (
+            {canDsActions && showLike ? (
               <IconButton
-                icon={<IconRefreshOutline16 />}
-                tooltip={t('regenerate')}
+                icon={message.feedback === 'like' ? <IconLikeFill16 /> : <IconLikeLine16 />}
+                tooltip={t('feedbackLike')}
                 tooltipPlacement="bottom"
-                disabled={busy || refused}
-                onClick={() => {
-                  stopReadAloud()
-                  // 选路在 store 里做：本地 / 本地 DS / 中继各自走自己的通道
-                  regenerateAnswer(sessionId, message.id)
-                }}
+                disabled={feedbackBusy}
+                className={message.feedback === 'like' ? styles.feedbackActive : undefined}
+                onClick={() => void toggleFeedback('like')}
               />
             ) : null}
+            {canDsActions && showDislike ? (
+              <IconButton
+                icon={
+                  message.feedback === 'dislike' ? <IconDislikeFill16 /> : <IconDislikeLine16 />
+                }
+                tooltip={t('feedbackDislike')}
+                tooltipPlacement="bottom"
+                disabled={feedbackBusy}
+                className={message.feedback === 'dislike' ? styles.feedbackActive : undefined}
+                onClick={() => void toggleFeedback('dislike')}
+              />
+            ) : null}
+            {responseText && !refused && showReadAloud ? (
+              <ReadAloudButton messageId={message.id} text={responseText} />
+            ) : null}
+            {canDsActions && showShare ? (
+              <IconButton
+                icon={<IconShare16 />}
+                tooltip={t('shareSession')}
+                tooltipPlacement="bottom"
+                onClick={() => void share()}
+              />
+            ) : null}
+            {showUsage && (message.usage || message.usageBreakdown || turnTokens) ? (
+              <IconButton
+                icon={<IconDataOutline16 />}
+                tooltip={t('usageTitle')}
+                tooltipPlacement="bottom"
+                onClick={() => setUsageOpen(true)}
+              />
+            ) : null}
+            {canRegenerate && showRegenerate ? (
+              <span className={styles.actionRight}>
+                <IconButton
+                  icon={<IconRefreshOutline16 />}
+                  tooltip={t('regenerate')}
+                  tooltipPlacement="bottom"
+                  disabled={busy || refused}
+                  onClick={() => {
+                    stopReadAloud()
+                    // 选路在 store 里做：本地 / 本地 DS / 中继各自走自己的通道
+                    regenerateAnswer(sessionId, message.id)
+                  }}
+                />
+              </span>
+            ) : null}
           </div>
-          {message.usage ? (
-            <span className={styles.usage}>
-              {t('usageTokensCost', {
-                input: formatTokens(totalInputTokens(message.usage)),
-                output: formatTokens(message.usage.output_tokens),
-                cost: formatCost(estimateCost(message.usage, message.model, message.createdAt)),
-              })}
-              <CostHint />
-            </span>
-          ) : null}
           {!readOnly && isLast && canContinueReply(message) ? (
             <Button
               variant="outlined"
@@ -196,48 +323,13 @@ export const AssistantMessage = memo(function AssistantMessage({
           ) : null}
         </div>
       )}
+      {usageOpen ? (
+        <UsageSheet
+          message={message}
+          turnTokens={turnTokens}
+          onClose={() => setUsageOpen(false)}
+        />
+      ) : null}
     </div>
   )
 })
-
-/** 花费说明：点击问号在气泡里提示「仅供参考」 */
-const CostHint = () => {
-  const t = useTranslate()
-  const [open, setOpen] = useState(false)
-  const wrapRef = useRef<HTMLSpanElement>(null)
-
-  useEffect(() => {
-    if (!open) {
-      return
-    }
-    const onPointerDown = (event: PointerEvent) => {
-      if (!wrapRef.current?.contains(event.target as Node)) {
-        setOpen(false)
-      }
-    }
-    document.addEventListener('pointerdown', onPointerDown, true)
-    return () => document.removeEventListener('pointerdown', onPointerDown, true)
-  }, [open])
-
-  return (
-    <span ref={wrapRef} className={styles.costHelpWrap}>
-      <button
-        type="button"
-        className={styles.costHelp}
-        aria-label={t('costEstimateLabel')}
-        aria-expanded={open}
-        onClick={(event) => {
-          event.stopPropagation()
-          setOpen((value) => !value)
-        }}
-      >
-        ?
-      </button>
-      {open ? (
-        <span className={styles.costTip} role="tooltip">
-          {t('costEstimateHint')}
-        </span>
-      ) : null}
-    </span>
-  )
-}

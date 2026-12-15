@@ -1,9 +1,10 @@
 import clsx from 'clsx'
-import type { CSSProperties } from 'react'
+import { useEffect, type CSSProperties } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
 import { useTranslate } from '../../i18n/index.js'
 import { getVisibleMessages } from '../../services/chat/branches.js'
 import { useSources } from '../../services/client/sources.js'
+import { useShareSelection } from '../../services/client/shareSelection.js'
 import { useSettings } from '../../services/settings.js'
 import type { Session } from '../../services/chat/types.js'
 import { ChatInput } from '../chatInput/ChatInput.js'
@@ -25,6 +26,14 @@ export const SessionView = ({
   const isMobile = useIsMobile()
   /** 中继 / DS 账号：消息动作（编辑、重新生成等）服务端接口暂未提供，只保留复制 / 朗读 */
   const remote = useSources((state) => state.activeSource !== 'local')
+  const sharing = useShareSelection((state) => state.active)
+  const shareSessionId = useShareSelection((state) => state.sessionId)
+  const closeShare = useShareSelection((state) => state.close)
+  useEffect(() => {
+    if (sharing && shareSessionId && shareSessionId !== session.id) {
+      closeShare()
+    }
+  }, [sharing, shareSessionId, session.id, closeShare])
   const chatPageMargin = useSettings((state) => state.chatPageMargin)
   const pageStyle = chatPageMargin === null
     ? undefined
@@ -49,10 +58,14 @@ export const SessionView = ({
         streaming={streaming}
         readOnly={remote}
         footer={
-          <div className={styles.inputContainer}>
-            <ChatInput sessionId={session.id} />
-            <div className={styles.caveat}>{t('contentCaveat')}</div>
-          </div>
+          sharing ? (
+            <div />
+          ) : (
+            <div className={styles.inputContainer}>
+              <ChatInput sessionId={session.id} />
+              <div className={styles.caveat}>{t('contentCaveat')}</div>
+            </div>
+          )
         }
       />
     </div>

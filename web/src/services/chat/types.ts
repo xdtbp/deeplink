@@ -42,6 +42,8 @@ export type UserMessage = MessageBranch & {
   content: string
   files: FileAttachment[]
   createdAt: number
+  /** 官方消息 id（DS 账号分享/编辑时使用） */
+  remoteMessageId?: string
 }
 
 /** 思考块：thinking_delta 累积，签名随 signature_delta 到达；历史轮次的思考服务端会丢弃，不回传 */
@@ -67,7 +69,14 @@ export type TextPart = {
 }
 
 /** 服务端工具调用与结果块按协议原样保存；历史请求只回传 read_link 调用与结果 */
-export type ReplyBlock = ThinkingPart | TextPart | ServerToolBlock
+/** 官方提示块（TIP / CONTENT_RISK）：不作为正文，单独渲染成提示条 */
+export type NotePart = {
+  type: 'note'
+  text: string
+  style?: string
+}
+
+export type ReplyBlock = ThinkingPart | TextPart | ServerToolBlock | NotePart
 
 /**
  * pending：已发出请求，还没收到事件；streaming：正在接收；
@@ -93,12 +102,18 @@ export type AssistantMessage = MessageBranch & {
   /** 远端消息/版本标识：用于服务器切换回答版本 */
   remoteMessageId?: string
   remoteVersionId?: string
+  /** 官方反馈（赞/踩），仅 DS 账号使用 */
+  feedback?: 'like' | 'dislike'
   /** 可识别的内容块按接收顺序排列；续写产生的块追加在已有块之后 */
   blocks: ReplyBlock[]
   stopReason?: StopReason
   stopDetails?: StopDetails
   /** 最近一次请求的用量，续写后更新 */
   usage?: MessageUsage
+  /** 官方 DS 网页的用量明细（usage_breakdown） */
+  usageBreakdown?: Record<string, unknown>
+  /** 官方 DS 网页累计 token 用量（用于估算本轮差值） */
+  accumulatedTokenUsage?: number
   error?: {
     /** upload：发送前补传附件失败，请求没有发出 */
     kind: ApiErrorKind | 'upload'

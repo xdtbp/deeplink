@@ -40,7 +40,7 @@ export type RouteChoice = {
 
 /** 搜索 / 解析 / 语音可用的接口：DSH 账号、官方 API Key、中继服务器 */
 export type InterfaceRef = {
-  kind: 'dsh' | 'api' | 'relay'
+  kind: 'dsh' | 'api' | 'relay' | 'local'
   id: string
 }
 
@@ -53,6 +53,8 @@ type Persisted = {
   interfaceRoutes: Record<ServiceKind, InterfaceRef[]>
   /** DS 账号语音专用接口（只允许一个） */
   dsSpeechRef: InterfaceRef | null
+  /** 本地 ASR 模型 id */
+  localAsrModel: string
   /** 搜索/解析/语音是否跟随模型出口；默认开启，关闭后才能混搭 */
   followChatRoute: boolean
   /** 哪台中继负责聊天数据同步；null 表示用配置里的第一台 */
@@ -62,6 +64,11 @@ type Persisted = {
 }
 
 const KEY = 'chat-demo:relay'
+const LOCAL_ASR_MODEL_IDS = ['paraformer-zh-small', 'zipformer-small', 'sensevoice-int8']
+const normalizeLocalAsrModel = (value: unknown): string =>
+  typeof value === 'string' && LOCAL_ASR_MODEL_IDS.includes(value)
+    ? value
+    : 'paraformer-zh-small'
 
 const defaultRoutes = (): Record<ApiKind, RouteChoice> => ({
   chat: { target: 'account', relayId: null },
@@ -82,7 +89,7 @@ const isInterfaceRef = (value: unknown): value is InterfaceRef => {
   }
   const ref = value as Partial<InterfaceRef>
   return (
-    (ref.kind === 'dsh' || ref.kind === 'api' || ref.kind === 'relay') &&
+    (ref.kind === 'dsh' || ref.kind === 'api' || ref.kind === 'relay' || ref.kind === 'local') &&
     typeof ref.id === 'string'
   )
 }
@@ -138,6 +145,7 @@ const load = (): Persisted => {  try {
       routes,
       interfaceRoutes,
       dsSpeechRef: isInterfaceRef(parsed.dsSpeechRef) ? parsed.dsSpeechRef : null,
+      localAsrModel: normalizeLocalAsrModel(parsed.localAsrModel),
       followChatRoute: parsed.followChatRoute !== false,
       syncServerId: parsed.syncServerId ?? null,
       identitySource:
@@ -152,6 +160,7 @@ const load = (): Persisted => {  try {
       routes: defaultRoutes(),
       interfaceRoutes: defaultInterfaceRoutes(),
       dsSpeechRef: null,
+      localAsrModel: 'paraformer-zh-small',
       followChatRoute: true,
       syncServerId: null,
       identitySource: 'account',
@@ -175,6 +184,7 @@ type RelayState = Persisted & {
   setRoute: (kind: ApiKind, choice: RouteChoice) => void
   setInterfaceRoutes: (kind: ServiceKind, refs: InterfaceRef[]) => void
   setDsSpeechRef: (ref: InterfaceRef | null) => void
+  setLocalAsrModel: (model: string) => void
   setFollowChatRoute: (value: boolean) => void
   setSyncServer: (id: string | null) => void
   setIdentity: (source: 'account' | 'local' | 'relay', relayId: string | null) => void
@@ -186,6 +196,7 @@ const persist = (get: () => RelayState) => {
     routes,
     interfaceRoutes,
     dsSpeechRef,
+    localAsrModel,
     followChatRoute,
     syncServerId,
     identitySource,
@@ -196,6 +207,7 @@ const persist = (get: () => RelayState) => {
     routes,
     interfaceRoutes,
     dsSpeechRef,
+    localAsrModel,
     followChatRoute,
     syncServerId,
     identitySource,
@@ -247,6 +259,7 @@ export const useRelay = create<RelayState>((set) => ({
       interfaceRoutes: { ...state.interfaceRoutes, [kind]: refs },
     })),
   setDsSpeechRef: (dsSpeechRef) => set({ dsSpeechRef }),
+  setLocalAsrModel: (localAsrModel) => set({ localAsrModel }),
   setFollowChatRoute: (value) =>
     set((state) => {
       if (!value) {
@@ -401,7 +414,7 @@ export const testRelay = async (server: RelayServer): Promise<{ ok: boolean; mes
     // 浏览器的网络失败是不带原因的 “Failed to fetch”，这里补一句排查方向
     const message =
       raw === 'Failed to fetch'
-        ? '连不上中继：检查地址/端口是否可达，服务端 RELAY_ALLOWED_ORIGINS 是否允许 appassets 来源'
+        ? '无法连接中继服务器：检查地址/端口是否可达，服务端 RELAY_ALLOWED_ORIGINS 是否允许 appassets 来源'
         : raw
     useRelay.getState().patchServer(server.id, {
       lastStatus: 'error',

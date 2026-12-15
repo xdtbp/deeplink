@@ -386,7 +386,7 @@
   z-index: 800;
   touch-action: pan-y;
   transform: translateX(-300px);
-  transition: transform 0.24s var(--ds-ease-in-out);
+  transition: transform 0.2s var(--ds-ease-in-out);
 }
 
 /* 收起后抽屉仍在 DOM 里（保留滚动位置），只是移到屏幕外，不能再接点击 */

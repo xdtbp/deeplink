@@ -109,3 +109,15 @@
     transform: translateY(0);
   }
 }
+
+/* 选择只允许发生在单条消息正文里，消息之间的空白/列表容器不参与选择，
+   避免选择柄拖到顶端时把整段对话连成“全选”。 */
+.column {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.column [data-message-id] {
+  user-select: text;
+  -webkit-user-select: text;
+}

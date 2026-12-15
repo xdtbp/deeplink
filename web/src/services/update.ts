@@ -65,6 +65,8 @@ export type UpdateInfo = {
   apkName: string
   /** APK 字节数，用于进度兜底；未知为 0 */
   apkSize: number
+  /** 调试面板的预览弹窗：跳过/稍后只关闭，不写入已跳过版本 */
+  preview?: boolean
 }
 
 const releasePage = (source: UpdateSource, version: string): string =>

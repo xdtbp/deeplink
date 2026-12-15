@@ -1,11 +1,20 @@
 import clsx from 'clsx'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
+  IconCopyOutline16,
   IconDataOutline16,
   IconDownloadOutline16,
+  IconMicOutline16,
+  IconPlayMediaOutline16,
+  IconRefreshOutline16,
   IconSettingsOutline16,
   IconUploadOutline14,
 } from '../base/icons.js'
+import {
+  IconDislikeLine16,
+  IconLikeLine16,
+  IconShare16,
+} from '../base/officialActionIcons.js'
 import { BackupError, exportHistory } from '../../services/chat/backup.js'
 import { exportLogFile } from '../../services/log.js'
 import {
@@ -42,9 +51,11 @@ import {
   setThemePreference,
   setThinkingDisplay,
   setTtsVoice,
+  setUiElementVisible,
   useSettings,
   type ThemePreference,
   type ThinkingDisplay,
+  type UiElementKey,
 } from '../../services/settings.js'
 import type { ThinkingEffort } from '../../services/api/types.js'
 import { useTranslate, type TranslationKey, type TranslationMessage } from '../../i18n/index.js'
@@ -78,6 +89,7 @@ import { useSources } from '../../services/client/sources.js'
 import {
   IconSettingBolt,
   IconSettingCompress,
+  IconSettingElements,
   IconSettingFont,
   IconSettingGlobe,
   IconSettingIdentityCard,
@@ -345,6 +357,27 @@ const SettingsContent = () => {
                   <LocaleSetting />
                   <ThinkingDisplaySetting />
                   <TtsVoiceSetting />
+                  <SettingCell
+                    icon={<IconSettingElements />}
+                    label={t('settingsUiElements')}
+                    status={null}
+                    description={t('settingsUiElementsDesc')}
+                    action={<SubPageLink />}
+                    onClick={() => pushSettingsPage({ key: 'ui-elements' })}
+                  />
+                </SubPage>
+              )
+            }
+            if (page.key === 'ui-elements') {
+              return (
+                <SubPage
+                  key="ui-elements"
+                  title={t('settingsUiElements')}
+                  onBack={popSettingsPage}
+                  closing={closing}
+                  zIndex={zIndex}
+                >
+                  <UiElementsSetting />
                 </SubPage>
               )
             }
@@ -973,6 +1006,121 @@ const AboutSetting = () => {
   )
 }
 
+const DebugPanel = ({ onClose }: { onClose: () => void }) => {
+  const t = useTranslate()
+  const supported = webviewDebugSupported()
+  const [debugOn, setDebugOn] = useState(() => webviewDebugEnabled())
+  const [code, setCode] = useState(
+    "const app = window.AndroidApp\nreturn app && app.logDump ? String(app.logDump()).slice(0, 4000) : Object.keys(window).filter((k) => k.startsWith('Android'))"
+  )
+  const [output, setOutput] = useState('')
+  const [running, setRunning] = useState(false)
+
+  const format = (value: unknown): string => {
+    if (typeof value === 'string') {
+      return value
+    }
+    try {
+      return JSON.stringify(value, null, 2)
+    } catch {
+      return String(value)
+    }
+  }
+
+  const run = async () => {
+    if (running) {
+      return
+    }
+    setRunning(true)
+    setOutput('…')
+    try {
+      // 允许写 return；也支持直接调用原生桥（AndroidAccounts / AndroidFile / AndroidApp…）
+      const fn = new Function(`return (async () => {\n${code}\n})()`)
+      const result = await fn()
+      setOutput(format(result))
+    } catch (error) {
+      setOutput(String((error as Error)?.stack ?? error))
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  const toggleDebug = () => {
+    if (!supported) {
+      return
+    }
+    const next = !debugOn
+    setWebviewDebug(next)
+    setDebugOn(next)
+    showToast({ key: next ? 'webviewDebugOn' : 'webviewDebugOff' })
+  }
+
+  const previewUpdate = () => {
+    onClose()
+    closeSettings()
+    window.setTimeout(() => window.dispatchEvent(new Event('ds-preview-update')), 180)
+  }
+
+  const clearCache = () => {
+    ;(window as unknown as { AndroidFile?: { clearWebCache?: () => void } }).AndroidFile?.clearWebCache?.()
+    showToast({ key: 'storageClearWebCacheDone' })
+  }
+
+  return (
+    <Modal title={t('debugPanelTitle')} closable onClose={onClose}>
+      <div className={styles.debugList}>
+        <div className={styles.debugRow}>
+          <div className={styles.debugText}>
+            <div className={styles.debugLabel}>{t('debugWebviewTitle')}</div>
+            <div className={styles.debugHint}>
+              {supported ? t('debugWebviewHint') : t('debugWebviewUnsupported')}
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={debugOn}
+            disabled={!supported}
+            className={clsx(styles.switch, debugOn && styles.switchOn)}
+            onClick={toggleDebug}
+          >
+            <span className={styles.switchKnob} />
+          </button>
+        </div>
+
+        <div className={styles.debugActions}>
+          <Button size="s" variant="outlined" onClick={previewUpdate}>
+            {t('debugPreviewUpdateAction')}
+          </Button>
+          <Button size="s" variant="outlined" onClick={clearCache}>
+            {t('storageClearWebCache')}
+          </Button>
+          <Button size="s" variant="outlined" onClick={() => window.location.reload()}>
+            {t('debugReload')}
+          </Button>
+        </div>
+
+        <div className={styles.debugText}>
+          <div className={styles.debugLabel}>{t('debugConsoleTitle')}</div>
+          <div className={styles.debugHint}>{t('debugConsoleHint')}</div>
+        </div>
+        <textarea
+          className={styles.debugConsole}
+          value={code}
+          spellCheck={false}
+          onChange={(event) => setCode(event.target.value)}
+        />
+        <div className={styles.debugActions}>
+          <Button size="s" disabled={running} onClick={() => void run()}>
+            {t('debugRun')}
+          </Button>
+        </div>
+        <pre className={styles.debugOutput}>{output || t('debugOutputEmpty')}</pre>
+      </div>
+    </Modal>
+  )
+}
+
 const AboutDialog = ({ onClose }: { onClose: () => void }) => {
   const t = useTranslate()
   const [update, setUpdate] = useState<UpdateState>('idle')
@@ -1005,13 +1153,11 @@ const AboutDialog = ({ onClose }: { onClose: () => void }) => {
     }
   }, [])
 
-  // 连点作者头像 5 次：切换 WebView 调试（原「关于软件」里的开关入口）
+  // 连点作者头像 5 次进入调试面板（WebView 调试 / 控制台 / 更新预览）
+  const [debugOpen, setDebugOpen] = useState(false)
   const taps = useRef(0)
   const tapTimer = useRef<number | null>(null)
   const onAvatarTap = () => {
-    if (!webviewDebugSupported()) {
-      return
-    }
     taps.current += 1
     if (tapTimer.current) {
       window.clearTimeout(tapTimer.current)
@@ -1019,13 +1165,10 @@ const AboutDialog = ({ onClose }: { onClose: () => void }) => {
     tapTimer.current = window.setTimeout(() => {
       taps.current = 0
     }, 1500)
-    if (taps.current < 5) {
-      return
+    if (taps.current >= 5) {
+      taps.current = 0
+      setDebugOpen(true)
     }
-    taps.current = 0
-    const next = !webviewDebugEnabled()
-    setWebviewDebug(next)
-    showToast({ key: next ? 'webviewDebugOn' : 'webviewDebugOff' })
   }
 
   const onCheck = async () => {
@@ -1055,16 +1198,17 @@ const AboutDialog = ({ onClose }: { onClose: () => void }) => {
   }
 
   return (
-    <Modal title={t('settingsAbout')} closable className={styles.aboutDialog} onClose={onClose}>
-      <div className={styles.about}>
-        {/* 连点头像 5 次开关 WebView 调试：藏起来，避免误触 */}
-        <img
-          className={styles.aboutAvatar}
-          src={avatarUrl}
-          referrerPolicy="no-referrer"
-          alt=""
-          onClick={onAvatarTap}
-        />
+    <>
+      <Modal title={t('settingsAbout')} closable className={styles.aboutDialog} onClose={onClose}>
+        <div className={styles.about}>
+          {/* 点头像进入调试面板（避免普通用户误触，入口不做提示） */}
+          <img
+            className={styles.aboutAvatar}
+            src={avatarUrl}
+            referrerPolicy="no-referrer"
+            alt=""
+            onClick={onAvatarTap}
+          />
         <div className={styles.aboutName}>{t('aboutDeveloperName')}</div>
         <a className={styles.aboutProject} href={GITEE_HOME} target="_blank" rel="noreferrer">
           {t('aboutProject')}
@@ -1149,8 +1293,10 @@ const AboutDialog = ({ onClose }: { onClose: () => void }) => {
         {update === 'error' ? (
           <div className={styles.aboutUpdate}>{t('aboutCheckFailed')}</div>
         ) : null}
-      </div>
-    </Modal>
+        </div>
+      </Modal>
+      {debugOpen ? <DebugPanel onClose={() => setDebugOpen(false)} /> : null}
+    </>
   )
 }
 
@@ -1194,6 +1340,53 @@ const ModelConfigSetting = ({ onOpen }: { onOpen: () => void }) => {
       action={<SubPageLink />}
       onClick={onOpen}
     />
+  )
+}
+
+const UI_ELEMENT_OPTIONS: {
+  key: UiElementKey
+  label: TranslationKey
+  icon: ReactNode
+}[] = [
+  { key: 'mainSettings', label: 'uiElementMainSettings', icon: <IconSettingsOutline16 /> },
+  { key: 'like', label: 'uiElementLike', icon: <IconLikeLine16 /> },
+  { key: 'dislike', label: 'uiElementDislike', icon: <IconDislikeLine16 /> },
+  { key: 'usage', label: 'uiElementUsage', icon: <IconDataOutline16 /> },
+  { key: 'voiceInput', label: 'uiElementVoiceInput', icon: <IconMicOutline16 /> },
+  { key: 'readAloud', label: 'uiElementReadAloud', icon: <IconPlayMediaOutline16 /> },
+  { key: 'share', label: 'uiElementShare', icon: <IconShare16 /> },
+  { key: 'copy', label: 'uiElementCopy', icon: <IconCopyOutline16 /> },
+  { key: 'regenerate', label: 'uiElementRegenerate', icon: <IconRefreshOutline16 /> },
+]
+
+/** 界面设置 → 界面元素显示：逐项控制图标 / 按钮是否显示 */
+const UiElementsSetting = () => {
+  const t = useTranslate()
+  const uiElements = useSettings((state) => state.uiElements)
+  return (
+    <div className={styles.uiElementList}>
+      {UI_ELEMENT_OPTIONS.map(({ key, label, icon }) => {
+        const visible = uiElements[key]
+        return (
+          <div key={key} className={styles.uiElementRow}>
+            <span className={styles.uiElementIcon} aria-hidden>
+              {icon}
+            </span>
+            <span className={styles.uiElementLabel}>{t(label)}</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={visible}
+              aria-label={t(label)}
+              className={clsx(styles.switch, visible && styles.switchOn)}
+              onClick={() => setUiElementVisible(key, !visible)}
+            >
+              <span className={styles.switchKnob} />
+            </button>
+          </div>
+        )
+      })}
+    </div>
   )
 }
 

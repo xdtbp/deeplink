@@ -15,4 +15,5 @@ fi
 cd "$ROOT/ds-app"
 ./gradlew assembleDebug
 
-echo "==> 产物：ds-app/app/build/outputs/apk/debug/app-debug.apk"
+echo "==> 产物：ds-app/app/build/outputs/apk/debug/app-arm64-v8a-debug.apk（真机）"
+echo "          ds-app/app/build/outputs/apk/debug/app-x86_64-debug.apk（MuMu 模拟器）"

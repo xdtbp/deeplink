@@ -162,6 +162,8 @@
 
 .actions {
   display: flex;
+  flex: 1;
+  min-width: 0;
   align-items: center;
   gap: 10px;
   opacity: 0;
@@ -211,4 +213,62 @@
     background-color: var(--dsw-alias-interactive-bg-hover);
     --search-row-site-logo-color: var(--dsw-alias-interactive-bg-hover);
   }
+}
+
+/* 生成期间先占住操作区高度，完成时按钮出现不会把正文顶一下 */
+.bottomPlaceholder {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* 官方提示块（TIP / CONTENT_RISK），不并入正文 */
+.note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+
+  > svg {
+    flex-shrink: 0;
+    width: 14px;
+    height: 14px;
+    margin-top: 2px;
+  }
+
+  > span {
+    min-width: 0;
+    word-break: break-word;
+  }
+}
+
+.noteWarning {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/* 已选中的赞/踩 */
+.feedbackActive {
+  color: var(--dsw-alias-brand-text);
+}
+
+/* 分享多选：整块回答可点选，选中后淡蓝底 */
+.shareMode {
+  cursor: pointer;
+  border-radius: 16px;
+  padding: 12px;
+  margin: -12px;
+  transition: background-color 0.15s var(--ds-ease-in-out);
+}
+
+.shareSelected {
+  background: rgba(77, 107, 254, 0.09);
+}
+
+/* 重新生成固定靠最右 */
+.actionRight {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
 }

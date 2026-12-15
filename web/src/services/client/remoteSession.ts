@@ -4,7 +4,7 @@ import { fetchRemoteBlob } from '../remoteFiles.js'
 import { normalizeAnyBlocks } from '../chat/searchBlocks.js'
 import { isImageAttachment } from '../../utils/fileType.js'
 import { absoluteUrl, clientFetch, clientRequest } from './api.js'
-import { dsSessionAction, fetchDsWebDetail, isNativeDsSource } from './dsWeb.js'
+import { dsSessionAction, dsShareSession, dsFeedbackMessage, fetchDsWebDetail, isNativeDsSource } from './dsWeb.js'
 import type {
   ApiSessionFile,
   ApiSessionMessage,
@@ -67,6 +67,7 @@ export const toLocalMessage = (message: ApiSessionMessage): Message => {
       content: message.content ?? '',
       files: [...unique.values()].map(toFileAttachment),
       createdAt: message.createdAt ?? Date.now(),
+      ...(message.remoteMessageId ? { remoteMessageId: message.remoteMessageId } : {}),
     }
     return user
   }
@@ -87,6 +88,13 @@ export const toLocalMessage = (message: ApiSessionMessage): Message => {
     prefix: false,
     status: message.status === 'error' ? 'error' : 'done',
     blocks,
+    ...(message.feedback === 'like' || message.feedback === 'dislike'
+      ? { feedback: message.feedback }
+      : {}),
+    ...(message.usageBreakdown ? { usageBreakdown: message.usageBreakdown } : {}),
+    ...(typeof message.accumulatedTokenUsage === 'number'
+      ? { accumulatedTokenUsage: message.accumulatedTokenUsage }
+      : {}),
   }
 }
 
@@ -142,6 +150,10 @@ export const toLocalSession = (detail: SessionDetail): Session => {
           parentId: questionId,
           remoteMessageId: version.remoteMessageId || raw.remoteMessageId || raw.id,
           remoteVersionId: version.id,
+          ...(version.usageBreakdown ? { usageBreakdown: version.usageBreakdown } : {}),
+          ...(typeof version.accumulatedTokenUsage === 'number'
+            ? { accumulatedTokenUsage: version.accumulatedTokenUsage }
+            : {}),
         }
         output.push(message)
         if (isActive) {
@@ -297,6 +309,44 @@ export const clientSessionAction = async (
   })
 }
 
+/** 分享 DS 会话，返回公开链接 */
+export const shareClientSession = async (
+  source: SourceId,
+  id: string,
+  messageIds: string[]
+): Promise<string> => {
+  if (isNativeDsSource(source)) {
+    return dsShareSession(source, id, messageIds)
+  }
+  const result = await clientRequest<{ url?: string }>(
+    `/api/v1/client/sessions/${encodeURIComponent(source)}/${encodeURIComponent(id)}/actions`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ action: 'share', messageIds }),
+      timeoutMs: 30000,
+    }
+  )
+  return result.url || ''
+}
+
+/** 回答反馈：like / dislike / null */
+export const feedbackClientMessage = async (
+  source: SourceId,
+  id: string,
+  messageId: string,
+  type: 'like' | 'dislike' | null
+): Promise<void> => {
+  if (isNativeDsSource(source)) {
+    await dsFeedbackMessage(source, id, messageId, type)
+    return
+  }
+  await clientRequest(`/api/v1/client/sessions/${encodeURIComponent(source)}/${encodeURIComponent(id)}/actions`, {
+    method: 'POST',
+    body: JSON.stringify({ action: 'feedback', messageId, type }),
+    timeoutMs: 20000,
+  })
+}
+
 type ChatPayload = {
   sessionId?: string
   messageId?: string
@@ -410,6 +460,33 @@ export const regenerateClientSession = async ({
   postChatStream(
     `/api/v1/client/sessions/${encodeURIComponent(source)}/${encodeURIComponent(sessionId)}/regenerate`,
     { messageId, model, search, thinking, stream: true },
+    signal,
+    handlers
+  )
+
+/** 编辑 DS 提问并从该点重新生成 */
+export const editClientSession = async ({
+  source,
+  sessionId,
+  messageId,
+  prompt,
+  search,
+  thinking,
+  signal,
+  handlers,
+}: {
+  source: SourceId
+  sessionId: string
+  messageId: string
+  prompt: string
+  search: boolean
+  thinking: boolean
+  signal: AbortSignal
+  handlers: ClientChatHandlers
+}): Promise<void> =>
+  postChatStream(
+    `/api/v1/client/sessions/${encodeURIComponent(source)}/${encodeURIComponent(sessionId)}/edit`,
+    { messageId, prompt, search, thinking, stream: true },
     signal,
     handlers
   )

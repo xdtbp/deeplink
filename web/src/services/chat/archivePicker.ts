@@ -11,6 +11,7 @@ type AndroidFileBridge = {
   pickArchive?: () => void
   archiveState?: () => string
   resetArchiveState?: () => void
+  releaseArchive?: () => void
 }
 
 export type ArchiveHandlers = {
@@ -76,11 +77,15 @@ export const pickArchiveNative = async () => {
         handlers?.onReady(file)
       } catch (error) {
         handlers?.onError(error instanceof Error ? error.message : String(error))
+      } finally {
+        // 删除原生私有目录里的导入包副本（可能上百 MB）
+        native.releaseArchive?.()
       }
       return
     }
     if (state.state === 'error') {
       handlers?.onError(state.message ?? '读取文件失败')
+      native.releaseArchive?.()
       return
     }
     if (state.state === 'cancelled') {

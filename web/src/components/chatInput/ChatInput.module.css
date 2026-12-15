@@ -200,9 +200,9 @@
   }
 }
 
-/* 录音中由频谱接管第一行，隐藏正文但保留高度 */
+/* 录音中由频谱接管第一行：用透明隐藏正文，避免 visibility:hidden 让输入框失焦收起键盘 */
 .textareaHidden {
-  visibility: hidden;
+  opacity: 0;
 }
 
 @media not all and (min-width: 440px) {

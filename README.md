@@ -146,7 +146,7 @@ cd ds-app
 ./gradlew assembleDebug
 ```
 
-产物：`ds-app/app/build/outputs/apk/debug/app-debug.apk`。更完整的签名与 SDK 说明见 [docs/BUILD.md](docs/BUILD.md)。
+产物：`ds-app/app/build/outputs/apk/debug/app-arm64-v8a-debug.apk（真机）/ app-x86_64-debug.apk（MuMu 模拟器）`。更完整的签名与 SDK 说明见 [docs/BUILD.md](docs/BUILD.md)。
 
 ## 中继服务器（可选）
 

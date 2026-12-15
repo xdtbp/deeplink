@@ -1,4 +1,5 @@
 import { normalizeUrl, relayKey, syncServer, type RelayServer } from '../relay.js'
+import { useSettings } from '../settings.js'
 import type { ApiEnvelope, ClientErrorAction, ClientErrorBody } from './types.js'
 
 /**
@@ -111,6 +112,7 @@ export const clientRequest = async <T>(path: string, options: RequestOptions = {
         headers: {
           Accept: 'application/json',
           'x-relay-token': relayKey(server),
+          'x-app-locale': useSettings.getState().locale,
           ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
           ...options.headers,
         },
@@ -123,7 +125,7 @@ export const clientRequest = async <T>(path: string, options: RequestOptions = {
       }
       throw new ClientApiError({
         code: 'network',
-        message: '连不上中继，请检查地址与网络',
+        message: '无法连接中继服务器，请检查地址与网络',
         retryable: true,
       })
     }
@@ -156,6 +158,7 @@ export const clientFetch = async (path: string, options: RequestOptions = {}): P
   const base = normalizeUrl(server.url)
   const headers = new Headers(options.headers)
   headers.set('x-relay-token', relayKey(server))
+  headers.set('x-app-locale', useSettings.getState().locale)
   return fetch(`${base}${path}`, {
     method: options.method ?? 'GET',
     headers,

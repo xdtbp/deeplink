@@ -194,3 +194,13 @@ export const IconSettingSync = () => (
     <path d="M13.5 2.6v3.6H9.9" {...stroke} />
   </svg>
 )
+
+/** 界面元素显示：网格 */
+export const IconSettingElements = () => (
+  <svg {...base}>
+    <rect x="2.2" y="2.2" width="4.4" height="4.4" rx="1" {...stroke} />
+    <rect x="9.4" y="2.2" width="4.4" height="4.4" rx="1" {...stroke} />
+    <rect x="2.2" y="9.4" width="4.4" height="4.4" rx="1" {...stroke} />
+    <rect x="9.4" y="9.4" width="4.4" height="4.4" rx="1" {...stroke} />
+  </svg>
+)

@@ -128,31 +128,31 @@
 
 .handle {
   position: absolute;
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   border: 2px solid #fff;
   border-radius: 50%;
   background: var(--dsw-alias-button-primary-fill, #4d6bfe);
 }
 
 .handleNw {
-  left: -9px;
-  top: -9px;
+  left: -11px;
+  top: -11px;
 }
 
 .handleNe {
-  right: -9px;
-  top: -9px;
+  right: -11px;
+  top: -11px;
 }
 
 .handleSw {
-  left: -9px;
-  bottom: -9px;
+  left: -11px;
+  bottom: -11px;
 }
 
 .handleSe {
-  right: -9px;
-  bottom: -9px;
+  right: -11px;
+  bottom: -11px;
 }
 
 /* 底部动作行：普通模式只有右下角确认；裁切模式为提示 + 取消 + 应用 */

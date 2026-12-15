@@ -7,7 +7,7 @@ import {
   type MessageVersions,
 } from '../../services/chat/branches.js'
 import { selectMessageVersion } from '../../services/chat/store.js'
-import { canRegenerateSource } from '../../services/client/dsWeb.js'
+import { canRegenerateSource, isDsSource } from '../../services/client/dsWeb.js'
 import { useSources } from '../../services/client/sources.js'
 import type { Session } from '../../services/chat/types.js'
 import { closeSearchPanel } from '../search/searchPanelState.js'
@@ -60,6 +60,7 @@ export const MessageList = ({
   const [footerHeight, setFooterHeight] = useState(0)
   const stickyRef = useRef(true)
   const scrollTopRef = useRef(0)
+  const jumpSeqRef = useRef(0)
   const restoreScrollRef = useRef<{ messageId: string; top: number } | null>(null)
   const messages = getVisibleMessages(session)
   // 会话没带 source 时回落到当前源，避免「source 为空 → 按钮整块消失」；
@@ -82,6 +83,8 @@ export const MessageList = ({
   // 是否贴底的计算，否则追不上内容增长时会被误判成用户上滑而中断跟随。
   const rafRef = useRef(0)
   const animatingRef = useRef(false)
+  /** 生成结束后的短暂窗口内仍然直接贴底：官方回源替换正文会再次改变高度 */
+  const pinUntilRef = useRef(0)
   const previousSessionRef = useRef<string | null>(null)
   const streamingRef = useRef(streaming)
   streamingRef.current = streaming
@@ -111,20 +114,35 @@ export const MessageList = ({
    */
   const jumpToMessage = useCallback(
     (messageId: string) => {
-      const el = scrollRef.current
-      if (!el) {
-        return
+      const seq = jumpSeqRef.current + 1
+      jumpSeqRef.current = seq
+      const attempt = (tries: number) => {
+        if (jumpSeqRef.current !== seq) {
+          return
+        }
+        const el = scrollRef.current
+        if (!el) {
+          if (tries < 8) {
+            window.setTimeout(() => attempt(tries + 1), 80)
+          }
+          return
+        }
+        stopFollow()
+        stickyRef.current = false
+        const target = el.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`)
+        if (!target) {
+          // 消息还没渲染/布局完：短重试，避免偶发点击菜单没反应
+          if (tries < 8) {
+            window.setTimeout(() => attempt(tries + 1), 80)
+          }
+          return
+        }
+        const top = el.scrollTop + target.getBoundingClientRect().top - el.getBoundingClientRect().top - (el.clientHeight - target.offsetHeight) / 2
+        el.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+        scrollTopRef.current = el.scrollTop
+        setShowScrollButton(true)
       }
-      stopFollow()
-      stickyRef.current = false
-      const target = el.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`)
-      if (!target) {
-        return
-      }
-      const top = el.scrollTop + target.getBoundingClientRect().top - el.getBoundingClientRect().top - (el.clientHeight - target.offsetHeight) / 2
-      el.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
-      scrollTopRef.current = el.scrollTop
-      setShowScrollButton(true)
+      attempt(0)
     },
     [stopFollow]
   )
@@ -155,8 +173,9 @@ export const MessageList = ({
         animatingRef.current = false
         return
       }
-      // 生成中直接钉在底部：内容每长一行就顶上去，避免缓动追赶时出现“一顿一顿”的抽搐
-      if (streamingRef.current) {
+      // 生成中或刚结束的一小段时间内直接钉在底部：内容每长一行就顶上去，
+      // 官方回源/公式二次渲染造成的高度变化也不会触发缓动“抽搐”。
+      if (streamingRef.current || performance.now() < pinUntilRef.current) {
         node.scrollTop = target
         scrollTopRef.current = node.scrollTop
         rafRef.current = 0
@@ -218,14 +237,32 @@ export const MessageList = ({
       // 只有切换会话才直接贴底；同一会话新增/替换消息交给平滑跟随，
       // 否则 DS 回源替换消息 id 时会把界面生硬地拽到底部。
       jumpToBottom()
-      return
     }
-    if (stickyRef.current) {
-      scrollToBottom()
-    }
-  }, [session.id, lastMessageId, jumpToBottom, scrollToBottom])
+    // 同一会话内不再按 lastMessageId 主动滚动：消息替换/重新生成会让内容先变短，
+    // 手动贴底会表现为界面向上“抽搐”；真正的增长由 ResizeObserver 跟随。
+  }, [session.id, lastMessageId, jumpToBottom])
 
   useEffect(closeSearchPanel, [session.id, lastMessageId])
+
+  // 生成刚结束：如果仍在底部，直接贴底而不是走缓动。
+  // 完成时正文/引用/公式会再改变一次高度，缓动追赶会表现为“抽搐”。
+  const wasStreamingRef = useRef(streaming)
+  useLayoutEffect(() => {
+    const wasStreaming = wasStreamingRef.current
+    wasStreamingRef.current = streaming
+    if (!wasStreaming || streaming || !stickyRef.current) {
+      return
+    }
+    pinUntilRef.current = performance.now() + 2500
+    const el = scrollRef.current
+    if (!el) {
+      return
+    }
+    stopFollow()
+    el.scrollTop = el.scrollHeight
+    scrollTopRef.current = el.scrollTop
+    setShowScrollButton(false)
+  }, [streaming, stopFollow])
 
   const selectVersion = useCallback(
     (messageId: string, anchorTop: number) => {
@@ -263,22 +300,36 @@ export const MessageList = ({
       stickyRef.current = nearBottom
       setShowScrollButton(!nearBottom)
     }
-    // 手指按下的瞬间如果不在底部，就先松开跟随，避免手势与自动贴底互相拉扯
-    const onTouchStart = () => {
+    // 手指按下/滚轮滚动即视为用户接管：流式期间立即停止贴底，
+    // 否则每帧新增内容都会把视图拉回底部，用户根本划不上去看清楚。
+    const pauseFollow = () => {
       const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < STICKY_THRESHOLD
-      if (!nearBottom) {
+      if (!nearBottom || streamingRef.current) {
         stickyRef.current = false
+        if (streamingRef.current) {
+          setShowScrollButton(true)
+        }
       }
       // 用户接管滚动：立即停下跟随动画，别和手指抢
       stopFollow()
     }
+    const onTouchStart = () => {
+      pauseFollow()
+    }
+    const onWheel = (event: WheelEvent) => {
+      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < STICKY_THRESHOLD
+      if (!nearBottom || event.deltaY < 0) {
+        stickyRef.current = false
+      }
+      stopFollow()
+    }
     el.addEventListener('scroll', onScroll, { passive: true })
     el.addEventListener('touchstart', onTouchStart, { passive: true })
-    el.addEventListener('wheel', onTouchStart, { passive: true })
+    el.addEventListener('wheel', onWheel, { passive: true })
     return () => {
       el.removeEventListener('scroll', onScroll)
       el.removeEventListener('touchstart', onTouchStart)
-      el.removeEventListener('wheel', onTouchStart)
+      el.removeEventListener('wheel', onWheel)
     }
   }, [isMobile, scrollToBottom, stopFollow])
 
@@ -291,12 +342,24 @@ export const MessageList = ({
   }, [jumpToMessage])
 
   const lastIndex = messages.length - 1
+  const turnTokens = new Map<string, number>()
+  {
+    let previous = 0
+    for (const message of messages) {
+      if (message.role !== 'assistant') continue
+      const total = message.accumulatedTokenUsage ?? 0
+      if (total > 0) {
+        turnTokens.set(message.id, Math.max(0, total - previous))
+        previous = total
+      }
+    }
+  }
   const uploadRetryId = getUploadRetryId(messages, streaming)
   return (
     <ScrollToBottomContext.Provider value={scrollToBottom}>
       <div ref={isMobile ? undefined : scrollRef} className={styles.container}>
         <div ref={isMobile ? scrollRef : undefined} className={styles.scroll}>
-          <div ref={contentRef} className={styles.column}>
+          <div ref={contentRef} className={styles.column} data-ds-selection-scope="">
             {messages.map((message, index) =>
               message.role === 'user' ? (
                 <UserMessage
@@ -304,6 +367,7 @@ export const MessageList = ({
                   sessionId={session.id}
                   message={message}
                   readOnly={readOnly}
+                  canEdit={!readOnly || isDsSource(session.source ?? '')}
                   retryUploadId={uploadRetryId}
                   isFirst={index === 0}
                   isLast={index === lastIndex || index === lastIndex - 1}
@@ -316,6 +380,8 @@ export const MessageList = ({
                   key={message.id}
                   sessionId={session.id}
                   message={message}
+                  source={session.source ?? 'local'}
+                  turnTokens={turnTokens.get(message.id)}
                   readOnly={readOnly}
                   canRegenerate={canRegenerate}
                   isLast={index === lastIndex}
