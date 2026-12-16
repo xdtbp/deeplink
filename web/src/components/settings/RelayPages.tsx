@@ -20,14 +20,11 @@ import {
   interfaceOptions,
   interfaceRefValue,
   parseInterfaceValue,
-  resolveDsSpeechRef,
   resolveServiceRefs,
 } from '../../services/interfaceTargets.js'
 import type { InterfaceRef, ServiceKind } from '../../services/relay.js'
 import {
-  downloadLocalAsrModel,
   LOCAL_ASR_MODELS,
-  LOCAL_DEFAULT_MODEL,
   LOCAL_SPEECH_VALUE,
   localAsrStatus,
   localAsrSupported,
@@ -354,32 +351,13 @@ export const RoutesPage = ({
     ...options,
     { value: LOCAL_SPEECH_VALUE, label: t('localSpeech'), ref: { kind: 'local' as const, id: 'local' } },
   ]
-  const defaultDsSpeech = resolveDsSpeechRef()
-  const offlineAuto = options.length === 0 && localAsrSupported()
+  // 全新安装默认不写入任何 DS 语音接口，只有用户主动选择后才保存；运行时会按默认顺序回落
   const configuredDsValue = dsSpeechRef ? interfaceRefValue(dsSpeechRef) : ''
-  const dsSpeechValue =
-    configuredDsValue && dsSpeechOptions.some((option) => option.value === configuredDsValue)
-      ? configuredDsValue
-      : defaultDsSpeech
-        ? interfaceRefValue(defaultDsSpeech)
-        : offlineAuto
-          ? LOCAL_SPEECH_VALUE
-          : ''
+  const dsSpeechValue = dsSpeechOptions.some((option) => option.value === configuredDsValue)
+    ? configuredDsValue
+    : ''
   const localAsrSelected = dsSpeechValue === LOCAL_SPEECH_VALUE
   const [asrStatus, setAsrStatus] = useState(() => localAsrStatus(localAsrModel))
-
-  useEffect(() => {
-    if (!offlineAuto) {
-      return
-    }
-    if (localAsrModel !== LOCAL_DEFAULT_MODEL) {
-      setLocalAsrModel(LOCAL_DEFAULT_MODEL)
-      return
-    }
-    if (dsSpeechValue !== LOCAL_SPEECH_VALUE) {
-      setDsSpeechRef({ kind: 'local', id: 'local' })
-    }
-  }, [offlineAuto, localAsrModel, dsSpeechValue, setLocalAsrModel, setDsSpeechRef])
 
   useEffect(() => {
     if (!localAsrSelected) {
@@ -407,25 +385,8 @@ export const RoutesPage = ({
     }
   }, [localAsrSelected, localAsrModel])
 
-  useEffect(() => {
-    if (!localAsrSelected || !localAsrSupported()) {
-      return
-    }
-    if (offlineAuto && localAsrModel !== LOCAL_DEFAULT_MODEL) {
-      return
-    }
-    const status = localAsrStatus(localAsrModel)
-    if (!status.ready && !status.downloading) {
-      downloadLocalAsrModel(localAsrModel)
-      setAsrStatus(localAsrStatus(localAsrModel))
-    }
-  }, [localAsrSelected, localAsrModel, offlineAuto])
-
   const selectLocalAsrModel = (modelId: string) => {
     setLocalAsrModel(modelId)
-    if (localAsrSupported() && !localAsrStatus(modelId).ready) {
-      downloadLocalAsrModel(modelId)
-    }
     setAsrStatus(localAsrStatus(modelId))
   }
 

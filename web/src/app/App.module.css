@@ -16,7 +16,7 @@
   min-width: 0;
   touch-action: pan-y;
   /* 与抽屉的位移时长/曲线完全一致，开合过程中两者边缘不会错开 */
-  transition: transform 0.24s var(--ds-ease-in-out);
+  transition: transform 0.22s cubic-bezier(0.22, 0.8, 0.28, 1);
 }
 
 .content {
@@ -44,22 +44,6 @@
   display: flex;
   flex-direction: column;
   background-color: var(--dsw-alias-bg-base);
-}
-
-/* 加载完成：快速淡出，露出下方已渲染好的对话界面 */
-.loadingExit {
-  pointer-events: none;
-  animation: loadingFadeOut 0.18s var(--ds-ease-in-out) both;
-}
-
-@keyframes loadingFadeOut {
-  from {
-    opacity: 1;
-  }
-
-  to {
-    opacity: 0;
-  }
 }
 
 /* 旋转进度条：环形，随主题色 */

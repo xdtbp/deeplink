@@ -14,6 +14,7 @@
 }
 
 .navigation {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
@@ -23,7 +24,30 @@
   padding-top: 4px;
 }
 
+.navIndicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  border-radius: 12px;
+  background-color: var(--dsw-alias-interactive-bg-active);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 0.32s cubic-bezier(0.22, 0.8, 0.28, 1),
+    width 0.32s cubic-bezier(0.22, 0.8, 0.28, 1),
+    height 0.32s cubic-bezier(0.22, 0.8, 0.28, 1),
+    opacity 0.18s ease;
+  will-change: transform, width, height;
+}
+
+.navIndicatorVisible {
+  opacity: 1;
+}
+
 .navItem {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -66,9 +90,13 @@
 
 /* 选中态比 hover 更重：无论点选还是左右滑动切换，都只有当前分组高亮 */
 .navItem.navItemActive {
-  background-color: var(--dsw-alias-interactive-bg-active);
+  background-color: transparent;
   color: var(--dsw-alias-label-primary);
   font-weight: 500;
+}
+
+.navItem.navItemActive:hover {
+  background-color: transparent;
 }
 
 .content {
@@ -196,6 +224,7 @@
 
 /* 深色设置：分段选项卡（单个胶囊容器，选中段为白色 / 深灰） */
 .segmented {
+  position: relative;
   display: inline-flex;
   flex-shrink: 0;
   gap: 2px;
@@ -204,7 +233,33 @@
   background-color: var(--dsw-specific-selector);
 }
 
+.segmentIndicator {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 0;
+  z-index: 0;
+  border-radius: 8px;
+  background-color: var(--dsw-alias-bg-layer-2);
+  box-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.14),
+    0 2px 8px rgba(60, 110, 255, 0.1);
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, width;
+  transition:
+    transform 0.3s cubic-bezier(0.22, 0.8, 0.28, 1),
+    width 0.3s cubic-bezier(0.22, 0.8, 0.28, 1),
+    opacity 0.16s ease;
+}
+
+.segmentIndicatorVisible {
+  opacity: 1;
+}
+
 .segment {
+  position: relative;
+  z-index: 1;
   min-width: 52px;
   padding: 5px 10px;
   border: none;
@@ -220,14 +275,20 @@
   outline: none;
   transition:
     background-color var(--ds-transition-duration) var(--ds-ease-in-out),
-    color var(--ds-transition-duration) var(--ds-ease-in-out);
+    color var(--ds-transition-duration) var(--ds-ease-in-out),
+    box-shadow var(--ds-transition-duration) var(--ds-ease-in-out),
+    transform 0.14s cubic-bezier(0.22, 1.2, 0.36, 1);
+
+  &:active {
+    transform: scale(0.95);
+  }
 }
 
 .segmentActive {
-  background-color: var(--dsw-alias-bg-layer-2);
+  background-color: transparent;
   color: var(--dsw-alias-label-primary);
   font-weight: 500;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  box-shadow: none;
 }
 
 .segment:focus-visible {
@@ -520,15 +581,19 @@
   }
 }
 
-/* 切换分组时内容轻微上滑淡入，滑动切换与点标签都一致 */
-.content {
-  animation: settingsPanelIn 0.22s var(--ds-ease-in-out);
+/* 切换分组时内层内容淡入上移；动画放在 keyed 内层上，二级页返回时不会重播导致内容像从左上角飞入 */
+.contentInner {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  min-width: 0;
+  animation: settingsPanelIn 0.26s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes settingsPanelIn {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(8px);
   }
 
   to {
@@ -539,7 +604,7 @@
 
 /* 用户关闭动画偏好时不做位移 */
 @media (prefers-reduced-motion: reduce) {
-  .content {
+  .contentInner {
     animation: none;
   }
 }
@@ -649,7 +714,15 @@
   border-radius: 999px;
   background-color: var(--dsw-alias-interactive-bg-active);
   cursor: pointer;
-  transition: background-color var(--ds-transition-duration) var(--ds-ease-in-out);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.08);
+  transition:
+    background-color 0.22s var(--ds-ease-in-out),
+    box-shadow 0.22s var(--ds-ease-in-out),
+    transform 0.14s cubic-bezier(0.22, 1.2, 0.36, 1);
+
+  &:active:not(:disabled) {
+    transform: scale(0.96);
+  }
 }
 
 .switch:disabled {
@@ -659,6 +732,9 @@
 
 .switchOn {
   background-color: var(--dsw-alias-button-primary-fill);
+  box-shadow:
+    0 2px 8px rgba(60, 110, 255, 0.28),
+    inset 0 1px 1px rgba(255, 255, 255, 0.22);
 }
 
 .switchKnob {
@@ -667,8 +743,10 @@
   height: 21px;
   border-radius: 50%;
   background-color: #fff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
-  transition: transform var(--ds-transition-duration) var(--ds-ease-in-out);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.26);
+  transition:
+    transform 0.26s cubic-bezier(0.34, 1.56, 0.64, 1),
+    box-shadow 0.2s ease;
 }
 
 .switchOn .switchKnob {
@@ -1829,8 +1907,11 @@
 .interfaceModelChipOn {
   border-color: var(--dsw-alias-brand-primary);
   color: var(--dsw-alias-brand-primary);
-  background: var(--dsw-specific-sidebar-nav-item-hover);
-  animation: modelChipOn 0.2s var(--ds-ease-in-out);
+  background: var(--dsw-alias-button-ghost-active-fill);
+  box-shadow:
+    0 3px 10px rgba(60, 110, 255, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  animation: modelChipOn 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 @keyframes modelChipOn {

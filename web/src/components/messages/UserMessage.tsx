@@ -137,8 +137,10 @@ export const UserMessage = memo(function UserMessage({
                 />
               ) : null}
             </div>
-            {readOnly ? null : (
-              <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
+            {readOnly || versions.ids.length <= 1 ? null : (
+              <div className={styles.branchRow}>
+                <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
+              </div>
             )}
           </div>
         </>

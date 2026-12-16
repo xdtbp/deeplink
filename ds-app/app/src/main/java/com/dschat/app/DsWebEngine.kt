@@ -341,6 +341,15 @@ class DsWebEngine(
         }
     }
 
+    fun clearCache() {
+        webView.post {
+            try {
+                webView.clearCache(true)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun run(payload: String) {
         webView.evaluateJavascript("window.__dsWebChat && window.__dsWebChat($payload)", null)
     }

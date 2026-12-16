@@ -8,6 +8,8 @@ import {
   type ServiceKind,
 } from './relay.js'
 import { getActiveLocalAccount, listLocalAccounts } from './localAccounts.js'
+import { isDsSource } from './client/dsWeb.js'
+import { useSources } from './client/sources.js'
 import { useSettings } from './settings.js'
 
 export type InterfaceOption = {
@@ -103,12 +105,8 @@ export const resolveServiceRefs = (kind: ServiceKind): InterfaceRef[] => {
   return valid.length > 0 ? valid : autoRefs()
 }
 
-/** DS 账号语音接口：配置优先，否则第一个 DSH，再否则第一个 API */
-export const resolveDsSpeechRef = (): InterfaceRef | null => {
-  const configured = useRelay.getState().dsSpeechRef
-  if (configured && interfaceRefExists(configured)) {
-    return configured
-  }
+/** 语音服务默认出口：优先 DSH 账号，其次官方 API 账号，最后才是本地模型 */
+export const defaultSpeechRef = (): InterfaceRef => {
   const accounts = listLocalAccounts().filter((account) => account.enabled !== false)
   const dsh = accounts.find((account) => account.type === 'dsh')
   if (dsh) {
@@ -118,11 +116,32 @@ export const resolveDsSpeechRef = (): InterfaceRef | null => {
   if (api) {
     return { kind: 'api', id: api.id }
   }
-  // 没有任何 DSH / API 账号与中继服务器时，语音识别只能走本地模型
-  if (interfaceOptions().length === 0) {
-    return { kind: 'local', id: 'local' }
+  return { kind: 'local', id: 'local' }
+}
+
+/**
+ * DS 账号语音接口：用户手动配置过且仍有效时优先，
+ * 否则按 DSH 账号 → 官方 API → 本地模型的顺序取默认出口。
+ */
+export const resolveDsSpeechRef = (): InterfaceRef => {
+  const configured = useRelay.getState().dsSpeechRef
+  if (configured && interfaceRefExists(configured)) {
+    return configured
   }
-  return null
+  return defaultSpeechRef()
+}
+
+/** 当前源下实际生效的语音服务：DS 源走专用语音设置，其余源走语音接口路由，无配置时回落默认 */
+export const resolveVoiceServiceRef = (): InterfaceRef => {
+  const active = useSources.getState().activeSource
+  if (isDsSource(active)) {
+    return resolveDsSpeechRef()
+  }
+  const refs = resolveServiceRefs('speech')
+  if (refs.length > 0) {
+    return refs[0]
+  }
+  return defaultSpeechRef()
 }
 
 /** 某个接口的地址和鉴权头 */

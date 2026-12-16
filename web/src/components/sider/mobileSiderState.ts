@@ -7,7 +7,7 @@ export const SIDER_WIDTH = 300
 export const SETTLE_RATIO = 0.18
 
 /** 收起动画时长，与 CSS transition 保持一致 */
-const ANIM_MS = 210
+const ANIM_MS = 220
 
 type MobileSiderState = {
   open: boolean
@@ -61,9 +61,16 @@ const paint = (value: number, animate: boolean) => {
   // 整个交互期间都提示合成器：避免动画中途才提升图层导致掉帧
   const willChange = 'transform'
   if (drawerEl) {
+    const progress = Math.min(1, Math.max(0, value / SIDER_WIDTH))
     drawerEl.style.transition = transition
     drawerEl.style.willChange = willChange
     drawerEl.style.transform = `translateX(${value - SIDER_WIDTH}px)`
+    drawerEl.style.setProperty('--sider-p', progress.toFixed(3))
+    if (animate) {
+      delete drawerEl.dataset.dragging
+    } else {
+      drawerEl.dataset.dragging = 'true'
+    }
   }
   if (mainEl) {
     mainEl.style.transition = transition
@@ -116,6 +123,8 @@ export const snapMobileSiderClosed = () => {
     drawerEl.style.transition = 'none'
     drawerEl.style.transform = `translateX(${-SIDER_WIDTH}px)`
     drawerEl.style.willChange = ''
+    drawerEl.style.setProperty('--sider-p', '0')
+    delete drawerEl.dataset.dragging
   }
   if (mainEl) {
     mainEl.style.transition = 'none'

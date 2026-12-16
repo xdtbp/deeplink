@@ -1,6 +1,6 @@
-:global(html),
-:global(body),
-:global(#root) {
+:global(html[data-share-render]),
+:global(html[data-share-render] body),
+:global(html[data-share-render] #root) {
   height: auto !important;
   min-height: 0 !important;
   overflow: visible !important;
@@ -27,16 +27,14 @@
 .brand {
   display: flex;
   align-items: center;
-  gap: 6px;
-  color: #4d6bfe;
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: -0.3px;
 }
 
+/* 品牌图整体占图片宽度的一半（离屏页视口宽 360px） */
 .logo {
-  width: 30px;
-  height: 30px;
+  display: block;
+  width: 50vw;
+  max-width: 100%;
+  height: auto;
 }
 
 .title {
@@ -48,6 +46,11 @@
 
 .group {
   margin-top: 18px;
+}
+
+/* 品牌行与第一句提问之间留两行文字左右的距离 */
+.brand + .group {
+  margin-top: 52px;
 }
 
 .userRow {

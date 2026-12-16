@@ -35,9 +35,7 @@ export const SessionView = ({
     }
   }, [sharing, shareSessionId, session.id, closeShare])
   const chatPageMargin = useSettings((state) => state.chatPageMargin)
-  const pageStyle = chatPageMargin === null
-    ? undefined
-    : ({ '--chat-page-margin': `${chatPageMargin}px` } as CSSProperties)
+  const pageStyle = { '--chat-page-margin': `${chatPageMargin}px` } as CSSProperties
   const title = session.title || t('untitledChat')
   // 菜单只列当前分支的提问：MessageList 渲染的也是 getVisibleMessages，
   // 否则列到未选中分支的历史提问时，DOM 里没有对应节点，点了跳不过去。

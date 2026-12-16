@@ -34,7 +34,9 @@ const preventPageScroll = (event: TouchEvent) => {
 /** 阻止移动端整页滚动，保留内部可滚动区域的滚动和双指缩放。 */
 export const usePreventPageScroll = (enabled: boolean) => {
   useEffect(() => {
-    if (!enabled) {
+    // 原生壳里页面本身固定高度 + overflow hidden，不再挂非 passive 的 document touchmove；
+    // 否则 WebView 会把滚动滚离合成器快路径，带来额外卡顿。
+    if (!enabled || hasNativeShell()) {
       return
     }
     document.addEventListener('touchmove', preventPageScroll, { passive: false })

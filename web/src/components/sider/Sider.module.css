@@ -386,7 +386,7 @@
   z-index: 800;
   touch-action: pan-y;
   transform: translateX(-300px);
-  transition: transform 0.2s var(--ds-ease-in-out);
+  transition: transform 0.22s cubic-bezier(0.22, 0.8, 0.28, 1);
 }
 
 /* 收起后抽屉仍在 DOM 里（保留滚动位置），只是移到屏幕外，不能再接点击 */
@@ -487,6 +487,7 @@
   object-fit: cover;
 }
 
+
 .avatarFallback {
   font-size: 15px;
   font-weight: 600;
@@ -566,9 +567,11 @@
   touch-action: pan-y;
 }
 
-/* 下拉同步提示：贴着列表顶部，跟手位移 */
+/* 下拉刷新：仿 Android SwipeRefreshLayout 的圆形浮起指示器 */
 .pullIndicator {
   --p: 0;
+  --rot: 0deg;
+  --offset: 72;
   position: absolute;
   top: 0;
   left: 50%;
@@ -576,47 +579,45 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
-  margin-left: -18px;
+  width: 40px;
+  height: 40px;
+  margin-left: -20px;
   border-radius: 50%;
   background: var(--dsw-alias-bg-layer-2);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.18),
+    0 2px 6px rgba(0, 0, 0, 0.16),
+    0 4px 12px rgba(0, 0, 0, 0.1);
   opacity: 0;
   will-change: transform, opacity;
   pointer-events: none;
 }
 
 .pullRing {
-  width: 36px;
-  height: 36px;
-  transform: rotate(-90deg);
+  width: 24px;
+  height: 24px;
+  overflow: visible;
+  transform: rotate(var(--rot));
   transform-origin: center;
-}
-
-.pullTrack {
-  fill: none;
-  stroke: var(--dsw-alias-border-l2);
-  stroke-width: 3.2;
 }
 
 .pullArc {
   fill: none;
   stroke: var(--dsw-alias-brand-primary);
-  stroke-width: 3.2;
+  stroke-width: 2.6;
   stroke-linecap: round;
-  /* 半径 14 的周长 ≈ 88；--p 由触摸距离实时写入 */
-  stroke-dasharray: 88;
-  stroke-dashoffset: calc(88 - 88 * var(--p));
-  /* SVG 元素默认绕坐标原点（左上角）旋转，必须按自身边界框取圆心，否则转起来会甩出圆外 */
-  transform-box: fill-box;
-  transform-origin: center;
+  stroke-dasharray: 72 100;
+  stroke-dashoffset: var(--offset);
 }
 
-/* 刷新中：圆环变成不定长弧并持续旋转 */
+/* 刷新中：圆弧收紧并持续旋转 */
+.pullIndicator[data-spinning='true'] .pullRing {
+  animation: pullSpin 0.82s linear infinite;
+}
+
 .pullIndicator[data-spinning='true'] .pullArc {
-  stroke-dasharray: 26 62;
-  animation: pullSpin 0.9s linear infinite;
+  stroke-dasharray: 56 100;
+  stroke-dashoffset: 0;
 }
 
 @keyframes pullSpin {
@@ -650,15 +651,26 @@
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 50%;
   background: var(--dsw-alias-bg-layer-2);
-  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.14);
+  box-shadow:
+    0 5px 16px rgba(0, 0, 0, 0.16),
+    0 2px 8px rgba(60, 110, 255, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
   transition:
     opacity 0.16s var(--ds-ease-in-out),
-    transform 0.16s var(--ds-ease-in-out);
+    transform 0.16s cubic-bezier(0.22, 1.2, 0.36, 1),
+    box-shadow 0.18s var(--ds-ease-in-out);
+
+  &:hover {
+    box-shadow:
+      0 6px 18px rgba(0, 0, 0, 0.18),
+      0 3px 10px rgba(60, 110, 255, 0.2),
+      inset 0 1px 0 rgba(255, 255, 255, 0.4);
+  }
 
   &:active {
-    transform: scale(0.92);
+    transform: scale(0.88);
   }
 }
 
@@ -688,10 +700,18 @@
   text-align: left;
   cursor: pointer;
   user-select: none;
-  transition: background-color var(--ds-transition-duration) var(--ds-ease-in-out);
+  transition:
+    background-color var(--ds-transition-duration) var(--ds-ease-in-out),
+    box-shadow var(--ds-transition-duration) var(--ds-ease-in-out),
+    transform 0.14s cubic-bezier(0.22, 1.2, 0.36, 1);
 
   &:hover {
     background-color: var(--dsw-specific-sidebar-nav-item-hover);
+    box-shadow: 0 3px 10px rgba(60, 110, 255, 0.08);
+  }
+
+  &:active {
+    transform: scale(0.98);
   }
 }
 

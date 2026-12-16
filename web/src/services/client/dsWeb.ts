@@ -1,4 +1,5 @@
 import type { SessionDetail, SessionListItem } from './types.js'
+import { log } from '../log.js'
 
 /**
  * 本地 DS 网页账号：列表 / 正文由原生层请求官方接口后回传。
@@ -166,6 +167,14 @@ const installSinks = () => {
   }
   holder.__dsDsList = (payload) => {
     const waiter = payload?.requestId ? listWaiters.get(payload.requestId) : undefined
+    log.info('dsWeb', '收到原生 DS 列表回调', {
+      requestId: payload?.requestId,
+      ok: payload?.ok,
+      items: payload?.items?.length ?? 0,
+      hasCursor: Boolean(payload?.nextCursor),
+      matched: Boolean(waiter),
+      error: payload?.error,
+    })
     if (waiter) {
       listWaiters.delete(payload.requestId)
       waiter(payload)
@@ -220,24 +229,58 @@ export const fetchDsWebList = (
     return Promise.reject(new Error('DS 网页接口需要原生环境'))
   }
   const requestId = `ds-list:${++seq}`
+  const startedAt = Date.now()
+  const accountId = nativeDsAccountId(sourceId)
+  log.info('dsWeb', '发起原生 DS 列表请求', {
+    sourceId,
+    accountId,
+    requestId,
+    cursor: cursor ? cursor.slice(0, 40) : '',
+  })
   return new Promise((resolve, reject) => {
     const timer = window.setTimeout(() => {
       listWaiters.delete(requestId)
+      log.error('dsWeb', '原生 DS 列表请求超时', { requestId, ms: Date.now() - startedAt })
       reject(new Error('DS 会话列表请求超时'))
-    }, 30_000)
+    }, 45_000)
     listWaiters.set(requestId, (payload) => {
       window.clearTimeout(timer)
       if (!payload.ok) {
+        log.warn('dsWeb', '原生 DS 列表返回失败', {
+          requestId,
+          error: payload.error,
+          ms: Date.now() - startedAt,
+        })
         reject(new Error(payload.error || 'DS 会话列表读取失败'))
         return
       }
+      const items = Array.isArray(payload.items) ? payload.items : []
+      log.info('dsWeb', '原生 DS 列表请求完成', {
+        requestId,
+        items: items.length,
+        hasCursor: Boolean(payload.nextCursor),
+        ms: Date.now() - startedAt,
+      })
       resolve({
-        items: Array.isArray(payload.items) ? payload.items : [],
+        items,
         nextCursor: payload.nextCursor || '',
         sourceLabel: payload.sourceLabel || 'DS 网页账号',
       })
     })
-    api.dsList?.(nativeDsAccountId(sourceId), cursor, requestId)
+    try {
+      if (!api.dsList) {
+        throw new Error('DS 网页接口需要原生环境')
+      }
+      api.dsList(accountId, cursor, requestId)
+    } catch (error) {
+      window.clearTimeout(timer)
+      listWaiters.delete(requestId)
+      log.error('dsWeb', '调用原生 DS 列表桥接失败', {
+        requestId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+      reject(error instanceof Error ? error : new Error(String(error)))
+    }
   })
 }
 

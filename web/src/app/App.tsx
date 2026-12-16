@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslate } from '../i18n/index.js'
-import { setAuthRoute, useSettings } from '../services/settings.js'
+import { applyLiquidGlassRootAttributes, setAuthRoute, useSettings } from '../services/settings.js'
 import { useAccount } from '../services/account.js'
 import { setupAccount } from '../services/account.js'
 import { hasNativeShell, useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
@@ -45,6 +45,8 @@ import { downloadFileUrl } from '../services/fileDownload.js'
 import { IconDownloadOutline16 } from '../components/base/icons.js'
 import { log, logError } from '../services/log.js'
 import { Button } from '../components/base/Button.js'
+import { LiquidGlassBackdrop } from '../liquid-glass/LiquidGlassBackdrop.js'
+import { syncPageBackground } from './theme.js'
 import { stopReadAloud } from '../services/speech/readAloud.js'
 import { CollapsedSider } from '../components/sider/CollapsedSider.js'
 import {
@@ -68,7 +70,6 @@ import { SessionMetaDialog } from '../components/client/SessionMetaDialog.js'
 import { ShareSheet } from '../components/client/ShareSheet.js'
 import { TransferDialog } from '../components/client/TransferDialog.js'
 import { BalanceSheet } from '../components/sider/BalanceSheet.js'
-import { ensureDefaultOfflineLocalAsr } from '../services/localAsr.js'
 import styles from './App.module.css'
 
 export const App = () => {
@@ -88,6 +89,10 @@ export const App = () => {
   const tourActive = useGuide((state) => state.tour)
   // 移动端侧边栏以独立抽屉管理开合状态
   const siderCollapsed = useSettings((state) => state.siderCollapsed) && !isMobile
+  const liquidGlass = useSettings((state) => state.liquidGlass)
+  const liquidGlassControlsKey = useSettings((state) =>
+    JSON.stringify(state.liquidGlassControls)
+  )
   const ready = useChatStore((state) => state.ready)
   /** 同步服务器换了、或第一次配置中继后，都要重连 SSE */
   const syncServerId = useRelay((state) => state.syncServerId)
@@ -125,48 +130,29 @@ export const App = () => {
   const updateChecked = useRef(false)
   // 加载态：只在「要打开某个会话」时铺遮罩；欢迎页直接出，别让人等
   const loading = activeId !== null && !session
-  const [loadingExiting, setLoadingExiting] = useState(false)
-  const loadingExitDoneRef = useRef(false)
-  /** 只有「真的显示过」加载层，才需要播淡出；否则首帧会凭空闪一下 */
-  const loadingShownRef = useRef(false)
+  const loadingError = !ready ? initError : sessionLoadError
+  /** 快速读取本地会话时不显示加载层；仅在等待较久时出现，避免进入对话闪一下 */
+  const [showLoading, setShowLoading] = useState(false)
 
   usePreventPageScroll(isMobile)
 
-  // 加载结束：等两帧确保对话已渲染，再淡出加载层
   useEffect(() => {
-    if (loading) {
-      loadingShownRef.current = true
-      loadingExitDoneRef.current = false
-      setLoadingExiting(false)
-      return
-    }
-    if (!loadingShownRef.current) {
-      return
-    }
-    if (loadingExitDoneRef.current || loadingExiting) {
-      return
-    }
-    let raf2 = 0
-    const raf = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(() => {
-        loadingExitDoneRef.current = true
-        setLoadingExiting(true)
-      })
-    })
-    return () => {
-      cancelAnimationFrame(raf)
-      cancelAnimationFrame(raf2)
-    }
-  }, [loading, loadingExiting])
+    applyLiquidGlassRootAttributes()
+    syncPageBackground()
+  }, [liquidGlass, liquidGlassControlsKey])
 
-  // 淡出动画结束后卸载加载层
   useEffect(() => {
-    if (!loadingExiting) {
+    if (!loading) {
+      setShowLoading(false)
       return
     }
-    const timer = setTimeout(() => setLoadingExiting(false), 180)
-    return () => clearTimeout(timer)
-  }, [loadingExiting])
+    if (loadingError) {
+      setShowLoading(true)
+      return
+    }
+    const timer = window.setTimeout(() => setShowLoading(true), 220)
+    return () => window.clearTimeout(timer)
+  }, [loading, loadingError])
 
   // 调试面板：强制预览更新弹窗（不写跳过版本，不触发真实下载）
   useEffect(() => {
@@ -190,23 +176,15 @@ export const App = () => {
     return () => window.removeEventListener('ds-preview-update', openPreview)
   }, [])
 
-  // 文本选择限制在单条消息内：Android WebView 把选择柄拖到列表顶端时，
-  // 选区会跳到标题栏并扩展为「全选」；越界就恢复上一次合法选区。
-  // 恢复时必须把焦点放在用户正在拖动的那个端点（setBaseAndExtent 会把活动柄切到 focus）。
+  // 文本选择限制在单条消息内：
+  // 拖动选择柄越界时，Chromium 原生拖拽会无视 user-select:none 跨消息/跨页面扩展选区；
+  // 过去在 selectionchange 里用 setBaseAndExtent 回退选区，会重建选区并导致 WebView
+  // 直接收起原生选择柄和复制菜单。这里改为把当前选区所在消息临时标成编辑宿主
+  // （CSS 的 -webkit-user-modify: read-write），让原生选择柄在消息边界自然停住，
+  // 同时保留原生的选择柄、复制菜单与全选范围；禁止实际输入/剪切/粘贴改动内容。
   useEffect(() => {
-    let lastValid: Range | null = null
-    let lastMessage: HTMLElement | null = null
-    let lastFocusAtStart = true
-    let collapseTimer = 0
-    const clearLast = () => {
-      if (collapseTimer) {
-        window.clearTimeout(collapseTimer)
-        collapseTimer = 0
-      }
-      lastValid = null
-      lastMessage = null
-      lastFocusAtStart = true
-    }
+    let clearTimer = 0
+    let touchActive = false
     const messageOf = (node: Node | null): HTMLElement | null => {
       const element = node instanceof Element ? node : node?.parentElement ?? null
       return element?.closest<HTMLElement>('[data-message-id]') ?? null
@@ -215,101 +193,107 @@ export const App = () => {
       const element = node instanceof Element ? node : node?.parentElement ?? null
       return element?.closest('input, textarea, [contenteditable="true"]') !== null
     }
-    const restoreLast = (selection: Selection, focusAtStart: boolean) => {
-      if (
-        !lastValid ||
-        !lastValid.startContainer.isConnected ||
-        !lastValid.endContainer.isConnected
-      ) {
-        clearLast()
-        return
-      }
-      const startNode = lastValid.startContainer
-      const startOffset = lastValid.startOffset
-      const endNode = lastValid.endContainer
-      const endOffset = lastValid.endOffset
-      try {
-        if (focusAtStart) {
-          // 拖动上柄：把 focus 放在选区起点，活动柄才不会切到下柄
-          selection.setBaseAndExtent(endNode, endOffset, startNode, startOffset)
-        } else {
-          selection.setBaseAndExtent(startNode, startOffset, endNode, endOffset)
+    const clearSelecting = () => {
+      document.querySelectorAll<HTMLElement>('[data-ds-selecting]').forEach((el) => {
+        el.removeAttribute('data-ds-selecting')
+      })
+    }
+    const markSelecting = (message: HTMLElement) => {
+      document.querySelectorAll<HTMLElement>('[data-ds-selecting]').forEach((el) => {
+        if (el !== message) {
+          el.removeAttribute('data-ds-selecting')
         }
-      } catch {
-        // 节点失效时忽略
+      })
+      if (!message.hasAttribute('data-ds-selecting')) {
+        message.setAttribute('data-ds-selecting', '')
       }
     }
     const onSelectionChange = () => {
       const selection = window.getSelection()
       if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
-        // 拖动选择柄的瞬间可能短暂收成光标；延迟清理，避免丢失上一次合法选区
-        if (lastValid && !collapseTimer) {
-          collapseTimer = window.setTimeout(() => {
-            collapseTimer = 0
+        if (touchActive) {
+          if (clearTimer) {
+            window.clearTimeout(clearTimer)
+            clearTimer = 0
+          }
+          clearSelecting()
+          return
+        }
+        if (!clearTimer) {
+          // 拖动选择柄瞬间可能短暂收成光标；延迟清理，避免中途撤掉编辑宿主
+          clearTimer = window.setTimeout(() => {
+            clearTimer = 0
             const current = window.getSelection()
             if (!current || current.rangeCount === 0 || current.isCollapsed) {
-              clearLast()
+              clearSelecting()
             }
-          }, 600)
+          }, 260)
         }
         return
       }
-      if (collapseTimer) {
-        window.clearTimeout(collapseTimer)
-        collapseTimer = 0
+      if (clearTimer) {
+        window.clearTimeout(clearTimer)
+        clearTimer = 0
       }
       const range = selection.getRangeAt(0)
       if (inField(range.startContainer) || inField(range.endContainer)) {
-        clearLast()
+        clearSelecting()
         return
       }
       const scope = document.querySelector('[data-ds-selection-scope]')
-      const inScope = (node: Node | null) => {
-        const element = node instanceof Element ? node : node?.parentElement ?? null
-        return Boolean(element && scope && (scope === element || scope.contains(element)))
-      }
-      if (lastValid && lastMessage) {
-        const startOk =
-          inScope(range.startContainer) &&
-          messageOf(range.startContainer) === lastMessage
-        const endOk =
-          inScope(range.endContainer) && messageOf(range.endContainer) === lastMessage
-        if (!startOk || !endOk) {
-          // 判断用户正在拖动哪一端：起点越界=上柄，终点越界=下柄；两端都越界时沿用上一次方向
-          if (!startOk && endOk) {
-            lastFocusAtStart = true
-          } else if (startOk && !endOk) {
-            lastFocusAtStart = false
-          }
-          restoreLast(selection, lastFocusAtStart)
-          return
-        }
-      }
       const start = messageOf(range.startContainer)
       const end = messageOf(range.endContainer)
-      if (!scope || !inScope(range.startContainer) || !inScope(range.endContainer)) {
-        restoreLast(selection, lastFocusAtStart)
-        return
+      if (
+        start &&
+        end === start &&
+        scope &&
+        scope.contains(range.startContainer) &&
+        scope.contains(range.endContainer)
+      ) {
+        markSelecting(start)
       }
-      if (start && end === start) {
-        lastValid = range.cloneRange()
-        lastMessage = start
-        lastFocusAtStart =
-          selection.focusNode === range.startContainer &&
-          selection.focusOffset === range.startOffset
-        return
+    }
+    const onTouchStart = () => {
+      touchActive = true
+      const selection = window.getSelection()
+      if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+        if (clearTimer) {
+          window.clearTimeout(clearTimer)
+          clearTimer = 0
+        }
+        clearSelecting()
       }
-      // 选区跨出单条消息：回退到上次合法范围，不调用 removeAllRanges（会丢选择柄）
-      if (lastValid) {
-        restoreLast(selection, lastFocusAtStart)
+    }
+    const onTouchEnd = () => {
+      touchActive = false
+    }
+    const blockEdit = (event: Event) => {
+      const target = event.target instanceof Element ? event.target : null
+      if (target?.closest('[data-ds-selecting]')) {
+        event.preventDefault()
       }
     }
     document.addEventListener('selectionchange', onSelectionChange)
+    document.addEventListener('touchstart', onTouchStart, { capture: true, passive: true })
+    document.addEventListener('touchend', onTouchEnd, { capture: true, passive: true })
+    document.addEventListener('touchcancel', onTouchEnd, { capture: true, passive: true })
+    document.addEventListener('beforeinput', blockEdit, true)
+    document.addEventListener('paste', blockEdit, true)
+    document.addEventListener('cut', blockEdit, true)
+    document.addEventListener('drop', blockEdit, true)
     return () => {
       document.removeEventListener('selectionchange', onSelectionChange)
-      if (collapseTimer) {
-        window.clearTimeout(collapseTimer)
+      document.removeEventListener('touchstart', onTouchStart, true)
+      document.removeEventListener('touchend', onTouchEnd, true)
+      document.removeEventListener('touchcancel', onTouchEnd, true)
+      document.removeEventListener('beforeinput', blockEdit, true)
+      document.removeEventListener('paste', blockEdit, true)
+      document.removeEventListener('cut', blockEdit, true)
+      document.removeEventListener('drop', blockEdit, true)
+      if (clearTimer) {
+        window.clearTimeout(clearTimer)
       }
+      clearSelecting()
     }
   }, [])
 
@@ -350,13 +334,16 @@ export const App = () => {
     let startX = 0
     let startY = 0
     let blocked = false
+    let scroller: Element | null = null
+    let blockedReason = ''
 
-    const ownsHorizontalGesture = (target: EventTarget | null): boolean => {
+    /** 只把真正可横向滚动的容器视为内容接管区域；普通消息节点内容溢出不再拦侧滑 */
+    const findHorizontalScroller = (target: EventTarget | null): Element | null => {
       if (!(target instanceof Element)) {
-        return false
+        return null
       }
       if (target.closest('input, textarea, [contenteditable="true"], canvas, [data-ds-no-swipe]')) {
-        return true
+        return target.closest('input, textarea, [contenteditable="true"], canvas, [data-ds-no-swipe]')
       }
       for (
         let element: Element | null = target;
@@ -364,22 +351,14 @@ export const App = () => {
         element = element.parentElement
       ) {
         const style = getComputedStyle(element)
-        const overflowX = element.scrollWidth - element.clientWidth
-        // 已经能横向滚动的容器：滑动属于它自己
-        if (overflowX > 4 && /auto|scroll/.test(style.overflowX)) {
-          return true
-        }
-        // 内容比视口宽（超长公式、宽表格、横向代码）：留给内容。
-        // overflowX 为 hidden 的容器是布局裁剪（侧边栏推出主界面也会撑出滚动宽度），不算横向内容。
         if (
-          overflowX > 4 &&
-          style.overflowX !== 'hidden' &&
-          element.clientWidth >= window.innerWidth * 0.6
+          /auto|scroll/.test(style.overflowX) &&
+          element.scrollWidth - element.clientWidth > 4
         ) {
-          return true
+          return element
         }
       }
-      return false
+      return null
     }
 
     const hasTextSelection = () => {
@@ -404,23 +383,60 @@ export const App = () => {
 
     let baseOpen = false
     let dragging = false
+    let lastBlockLogAt = 0
+    const logGestureBlock = (reason: string, detail?: Record<string, unknown>) => {
+      const now = Date.now()
+      if (now - lastBlockLogAt < 1000) {
+        return
+      }
+      lastBlockLogAt = now
+      log.info('siderGesture', '侧滑手势被拦截', { reason, ...detail })
+    }
+    const allowHorizontalScrollLog = (el: Element, dx: number) => {
+      logGestureBlock('horizontal-scroller', {
+        dx,
+        scrollLeft: (el as HTMLElement).scrollLeft,
+        scrollWidth: (el as HTMLElement).scrollWidth,
+        clientWidth: (el as HTMLElement).clientWidth,
+        tag: el.tagName,
+        className: typeof (el as HTMLElement).className === 'string' ? (el as HTMLElement).className.slice(0, 80) : '',
+      })
+    }
 
     const onStart = (event: TouchEvent) => {
       dragging = false
+      blockedReason = ''
       if (event.touches.length !== 1) {
         blocked = true
+        blockedReason = 'multi-touch'
         return
       }
       const touch = event.touches[0]
       startX = touch.clientX
       startY = touch.clientY
       baseOpen = useMobileSider.getState().open
-      // 有弹层 / 预览 / 设置时不抢手势
-      blocked =
-        hasTextSelection() ||
-        isTyping() ||
-        ownsHorizontalGesture(event.target) ||
-        document.querySelector('[role="dialog"], [data-ds-no-swipe]') !== null
+      scroller = findHorizontalScroller(event.target)
+      const target = event.target instanceof Element ? event.target : null
+      const hardBlock =
+        target !== null && scroller !== null && target.closest('input, textarea, [contenteditable="true"], canvas, [data-ds-no-swipe]') !== null
+      const hasDialog = document.querySelector('[role="dialog"], [data-ds-no-swipe]') !== null
+      blockedReason = hardBlock
+        ? 'editable-or-blocked'
+        : isTyping()
+          ? 'typing'
+          : hasTextSelection()
+            ? 'selection'
+            : hasDialog
+              ? 'dialog'
+              : ''
+      // 有弹层 / 预览 / 设置 / 选中文字 / 输入框时不抢手势；横向滚动容器留到 onMove 按方向判断
+      blocked = hardBlock || isTyping() || hasTextSelection() || hasDialog
+      if (blocked) {
+        logGestureBlock(blockedReason, {
+          tag: target?.tagName,
+          className: typeof target?.className === 'string' ? target.className.slice(0, 80) : '',
+        })
+      }
     }
 
     // 跟手：向右滑多少，抽屉就拉出多少（0 ~ 270）
@@ -449,14 +465,23 @@ export const App = () => {
         if (baseOpen ? dx >= 0 : dx <= 0) {
           return
         }
+        if (scroller) {
+          // 右滑开抽屉：横向容器已经滚到左侧时，右滑没有可滚动内容，应该交还给抽屉
+          const scrollsContent =
+            dx > 0
+              ? scroller.scrollLeft > 1
+              : scroller.scrollLeft < scroller.scrollWidth - scroller.clientWidth - 1
+          if (scrollsContent) {
+            blocked = true
+            allowHorizontalScrollLog(scroller, dx)
+            return
+          }
+        }
         dragging = true
         // 只在这里切一次状态（挂上拖动标记），后续每帧都不进 React
         beginSiderDrag()
       }
-      // 判定为横滑后阻止浏览器接管，保证位移跟手
-      if (event.cancelable) {
-        event.preventDefault()
-      }
+      // 使用 passive 触摸监听避免阻塞浏览器原生滚动合成；横滑位移直接走 transform
       const offset = baseOpen ? SIDER_WIDTH + dx : dx
       // 直接写 CSS 变量：不触发渲染，长上下文也不会掉帧
       applySiderDrag(offset)
@@ -496,6 +521,7 @@ export const App = () => {
       }
       const open = useMobileSider.getState().open
       if (!open && dx > 0) {
+        log.info('siderGesture', '轻扫打开侧边栏', { dx: Math.round(dx), dy: Math.round(dy) })
         openMobileSider()
       } else if (open && dx < 0) {
         closeMobileSider()
@@ -503,8 +529,8 @@ export const App = () => {
     }
 
     window.addEventListener('touchstart', onStart, { passive: true })
-    // 必须是非 passive 才能在判定横滑后 preventDefault
-    window.addEventListener('touchmove', onMove, { passive: false })
+    // 保持 passive：不阻塞纵向滚动的合成器快路径，横向位移只改 transform
+    window.addEventListener('touchmove', onMove, { passive: true })
     window.addEventListener('touchend', onEnd, { passive: true })
     const onCancel = () => {
       const wasDragging = dragging
@@ -596,7 +622,6 @@ export const App = () => {
   // 中继连接性：启动检查一次，之后每 10 秒静默刷新状态
   useEffect(() => {
     startRelayHealthCheck()
-    ensureDefaultOfflineLocalAsr()
   }, [])
 
   // 本地源使用所选本地账号的凭证；远程源清空，避免附件上传串用本地账号
@@ -609,7 +634,6 @@ export const App = () => {
     const sync = () => {
       syncAmbientLocalAuth(useSources.getState().activeSource === 'local')
       useSources.getState().syncNativeSources()
-      ensureDefaultOfflineLocalAsr()
     }
     window.addEventListener(LOCAL_ACCOUNTS_EVENT, sync)
     return () => window.removeEventListener(LOCAL_ACCOUNTS_EVENT, sync)
@@ -843,6 +867,7 @@ export const App = () => {
   return (
     <>
       <div ref={frameRef} className={styles.frame}>
+        {liquidGlass ? <LiquidGlassBackdrop /> : null}
         {isMobile ? <MobileSider /> : siderCollapsed ? null : <Sider />}
         <main ref={mainRef} className={styles.main} data-tour="main">
           {saveError ? (
@@ -873,21 +898,17 @@ export const App = () => {
                 <Welcome />
               )
             ) : null}
-            {loading || loadingExiting ? (
-              <div
-                className={`${styles.loadingView}${loadingExiting ? ` ${styles.loadingExit}` : ''}`}
-              >
+            {loading && (showLoading || loadingError) ? (
+              <div className={styles.loadingView}>
                 {isMobile ? <MobileHeader /> : null}
                 <div className={styles.loadingState} role="status" aria-live="polite">
-                  {!(!ready ? initError : sessionLoadError) ? (
-                    <span className={styles.spinner} aria-hidden />
-                  ) : null}
+                  {!loadingError ? <span className={styles.spinner} aria-hidden /> : null}
                   <span>
-                    {(!ready ? initError : sessionLoadError)
+                    {loadingError
                       ? t(!ready ? 'sessionListLoadFailed' : 'sessionLoadFailed')
                       : t('sessionLoading')}
                   </span>
-                  {(!ready ? initError : sessionLoadError) ? (
+                  {loadingError ? (
                     <Button
                       variant="outlined"
                       size="m"

@@ -204,3 +204,57 @@ export const IconSettingElements = () => (
     <rect x="9.4" y="9.4" width="4.4" height="4.4" rx="1" {...stroke} />
   </svg>
 )
+
+/** 页边距：左右边界与双向箭头 */
+export const IconSettingMargin = () => (
+  <svg {...base}>
+    <path d="M2.4 3.6v8.8M13.6 3.6v8.8" {...stroke} />
+    <path d="M5.2 8h5.6M5.2 8l1.8-1.8M5.2 8l1.8 1.8M10.8 8 9 6.2M10.8 8 9 9.8" {...stroke} />
+  </svg>
+)
+
+/** 存储空间：数据库圆柱 */
+export const IconSettingStorage = () => (
+  <svg {...base}>
+    <ellipse cx="8" cy="4.2" rx="4.9" ry="1.9" {...stroke} />
+    <path d="M3.1 4.2v3.6c0 1 2.2 1.9 4.9 1.9s4.9-.9 4.9-1.9V4.2" {...stroke} />
+    <path d="M3.1 7.8v3.6c0 1 2.2 1.9 4.9 1.9s4.9-.9 4.9-1.9V7.8" {...stroke} />
+  </svg>
+)
+
+/** 账号管理：两个人像 */
+export const IconSettingAccounts = () => (
+  <svg {...base}>
+    <circle cx="6.2" cy="5.4" r="2.2" {...stroke} />
+    <path d="M2.1 13.1c.3-2.1 1.9-3.3 4.1-3.3s3.8 1.2 4.1 3.3" {...stroke} />
+    <circle cx="11.4" cy="6.2" r="1.7" {...stroke} />
+    <path d="M10.9 9.7c1.7.1 2.8 1.1 3 2.8" {...stroke} />
+  </svg>
+)
+
+/** 接口设置：分叉路由 */
+export const IconSettingRoute = () => (
+  <svg {...base}>
+    <circle cx="3.4" cy="8" r="1.4" {...stroke} />
+    <circle cx="12.6" cy="4" r="1.4" {...stroke} />
+    <circle cx="12.6" cy="12" r="1.4" {...stroke} />
+    <path d="M4.8 8h2.4c1.6 0 2.2-1 2.8-2.2C10.7 4.4 11 4 12.6 4M4.8 8h2.4c1.6 0 2.2 1 2.8 2.2.7 1.4 1 1.8 2.6 1.8" {...stroke} />
+  </svg>
+)
+
+/** 使用引导：指南针 */
+export const IconSettingGuide = () => (
+  <svg {...base}>
+    <circle cx="8" cy="8" r="6.1" {...stroke} />
+    <path d="m10.4 5.6-1.5 3.3-3.3 1.5 1.5-3.3Z" {...stroke} />
+    <circle cx="8" cy="8" r="0.7" fill="currentColor" />
+  </svg>
+)
+
+/** 操作指引：带播放符号的圆 */
+export const IconSettingTour = () => (
+  <svg {...base}>
+    <circle cx="8" cy="8" r="6.1" {...stroke} />
+    <path d="M6.7 5.7 10.4 8l-3.7 2.3Z" {...stroke} />
+  </svg>
+)

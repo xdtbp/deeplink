@@ -71,6 +71,8 @@ export const ReplyArea = memo(function ReplyArea({
   const latestOnly = thinkingDisplay === 'latest'
   // 展开状态：只有「完整展示」默认展开；「折叠」与「仅展示最新」默认收起（后者显示 6 行预览）
   const [expanded, setExpanded] = useState(thinkingDisplay === 'full')
+  // 高度过渡只在用户点击展开/收起时启用；首屏挂载与流式测量直接定高，避免页面高度二次变化
+  const [animateHeight, setAnimateHeight] = useState(false)
   const stepsRef = useRef<HTMLDivElement>(null)
   const titleRef = useRef<HTMLDivElement>(null)
   const [stepsHeight, setStepsHeight] = useState(0)
@@ -144,7 +146,9 @@ export const ReplyArea = memo(function ReplyArea({
   const renderSteps = !title || expanded || preview
   const toggleExpanded = () => {
     const next = !expanded
+    setAnimateHeight(true)
     setExpanded(next)
+    window.setTimeout(() => setAnimateHeight(false), 220)
     if (!next) {
       // 收起后把标题带回视野，避免用户不知道当前停在哪
       window.setTimeout(() => {
@@ -173,7 +177,7 @@ export const ReplyArea = memo(function ReplyArea({
         </div>
       ) : renderSteps ? (
         <div
-          className={styles.stepsViewport}
+          className={clsx(styles.stepsViewport, animateHeight && styles.stepsViewportAnimated)}
           style={{
             height: expanded
               ? stepsHeight

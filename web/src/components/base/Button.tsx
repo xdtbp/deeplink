@@ -15,6 +15,7 @@ export const Button = ({
 } & ButtonHTMLAttributes<HTMLButtonElement>) => (
   <button
     type="button"
+    data-ds-button=""
     className={clsx(styles.button, styles[variant], styles[size], block && styles.block, className)}
     {...props}
   />

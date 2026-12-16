@@ -17,7 +17,14 @@
   outline: none;
   transition:
     background-color var(--ds-transition-duration) var(--ds-ease-in-out),
+    border-color var(--ds-transition-duration) var(--ds-ease-in-out),
+    box-shadow var(--ds-transition-duration) var(--ds-ease-in-out),
+    transform 0.14s cubic-bezier(0.22, 1.2, 0.36, 1),
     opacity var(--ds-transition-duration) var(--ds-ease-in-out);
+
+  &:active:not(:disabled) {
+    transform: scale(0.96);
+  }
 
   &:focus-visible {
     box-shadow: 0 0 0 2px var(--dsw-alias-button-primary-fill);
@@ -55,9 +62,15 @@
 .primary {
   color: var(--dsw-alias-label-primary-foreground);
   background-color: var(--dsw-alias-button-primary-fill);
+  box-shadow:
+    0 4px 12px rgba(60, 110, 255, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
 
   &:hover:not(:disabled) {
     background-color: var(--dsw-alias-button-primary-hover);
+    box-shadow:
+      0 5px 16px rgba(60, 110, 255, 0.24),
+      inset 0 1px 0 rgba(255, 255, 255, 0.22);
   }
 }
 
@@ -69,6 +82,7 @@
 
   &:hover:not(:disabled) {
     background-color: var(--dsw-alias-interactive-bg-hover);
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.06);
   }
 }
 

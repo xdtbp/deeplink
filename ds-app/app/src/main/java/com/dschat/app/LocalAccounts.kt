@@ -19,6 +19,9 @@ import java.util.concurrent.Executors
 class LocalAccounts(
     private val context: Context,
     private val emit: (String, JSONObject) -> Unit,
+    private val logLine: (String, String) -> Unit = { tag, message ->
+        android.util.Log.i(tag, message)
+    },
 ) {
     private val prefs = context.getSharedPreferences("local_accounts", Context.MODE_PRIVATE)
     private val worker = Executors.newCachedThreadPool()
@@ -405,6 +408,71 @@ class LocalAccounts(
             .put("cached", true)
     }
 
+    /**
+     * 平台（platform.deepseek.com）接口请求：必须带浏览器 Origin/Referer 与移动端 UA，
+     * 否则会被 WAF 拦截或返回空数据；同时禁用 HttpURLConnection 缓存，保证每次都是云端最新余额。
+     */
+    private fun platformJson(path: String, token: String): JSONObject {
+        val connection = (URL("$ADMIN$path").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 20_000
+            readTimeout = 20_000
+            useCaches = false
+            instanceFollowRedirects = false
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Cache-Control", "no-cache")
+            setRequestProperty("Pragma", "no-cache")
+            setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) " +
+                    "Chrome/124.0.0.0 Mobile Safari/537.36",
+            )
+            setRequestProperty("x-client-bundle-id", "")
+            setRequestProperty("x-client-platform", "web")
+            setRequestProperty("x-client-version", "1.1.1")
+            setRequestProperty("x-client-locale", "zh_CN")
+            setRequestProperty("x-client-timezone-offset", dsClientTimezoneOffset())
+            setRequestProperty("Origin", ADMIN)
+            setRequestProperty("Referer", "$ADMIN/")
+            setRequestProperty("x-dsh-auth-token", token)
+        }
+        try {
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw IllegalStateException("HTTP $code ${text.take(120)}")
+            }
+            val payload = JSONObject(text)
+            if (payload.optInt("code", 0) != 0) {
+                throw IllegalStateException(payload.optString("msg", "平台错误 ${payload.optInt("code")}"))
+            }
+            val data = payload.optJSONObject("data") ?: JSONObject()
+            val bizCode = data.optInt("biz_code", 0)
+            if (bizCode != 0) {
+                throw IllegalStateException(data.optString("biz_msg", "业务错误 $bizCode"))
+            }
+            return data.optJSONObject("biz_data") ?: JSONObject()
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun walletsJson(list: JSONArray?): JSONArray {
+        val out = JSONArray()
+        if (list == null) return out
+        for (i in 0 until list.length()) {
+            val wallet = list.optJSONObject(i) ?: continue
+            out.put(
+                JSONObject()
+                    .put("currency", wallet.optString("currency", "CNY"))
+                    .put("balance", wallet.optString("balance", "0"))
+            )
+        }
+        return out
+    }
+
     private fun dshBalance(account: JSONObject): JSONObject {
         val token = account.optString("token")
         if (token.isBlank()) {
@@ -412,35 +480,54 @@ class LocalAccounts(
         }
         var lastError = ""
         val profile = try {
-            requestJson("$ADMIN/auth-api/v0/users/current", "GET", mapOf("x-dsh-auth-token" to token))
+            platformJson("/auth-api/v0/users/current", token)
         } catch (e: Exception) {
             lastError = e.message ?: "资料接口不可用"
             null
         }
         val summary = try {
-            requestJson("$ADMIN/api/v0/users/get_user_summary", "GET", mapOf("x-dsh-auth-token" to token))
+            platformJson("/api/v0/users/get_user_summary", token)
         } catch (e: Exception) {
             lastError = e.message ?: "余额接口不可用"
             null
         }
         if (summary == null) {
-            cachedDshBalance(account)?.let { return it }
+            cachedDshBalance(account)?.let { cached ->
+                if (lastError.isNotBlank()) cached.put("note", "官方余额暂不可用，显示上次缓存：$lastError")
+                return cached
+            }
             return JSONObject()
                 .put("ok", false)
                 .put("error", if (lastError.isBlank()) "DSH 余额接口不可用" else lastError)
         }
-        // 平台接口统一包在 data.biz_data 里，直接读根节点会得到空余额
-        val profileData = profile?.optJSONObject("data")?.optJSONObject("biz_data") ?: profile
-        val summaryData = summary?.optJSONObject("data")?.optJSONObject("biz_data") ?: summary
-        val idProfile = profileData?.optJSONObject("id_profile")
+        val idProfile = profile?.optJSONObject("id_profile")
         val name = idProfile?.optString("name").orEmpty()
         val avatar = idProfile?.optString("picture").orEmpty()
+        val normalWallets = summary.optJSONArray("normal_wallets") ?: JSONArray()
+        val bonusWallets = summary.optJSONArray("bonus_wallets") ?: JSONArray()
         val fields = JSONArray()
         val parts = mutableListOf<String>()
-        appendWalletFields(summaryData?.optJSONArray("normal_wallets") ?: JSONArray(), "账户余额", fields, parts)
-        appendWalletFields(summaryData?.optJSONArray("bonus_wallets") ?: JSONArray(), "赠送余额", fields, parts)
+        appendWalletFields(normalWallets, "账户余额", fields, parts)
+        appendWalletFields(bonusWallets, "赠送余额", fields, parts)
         if (fields.length() == 0) {
-            cachedDshBalance(account)?.let { return it }
+            cachedDshBalance(account)?.let { cached ->
+                if (lastError.isNotBlank()) cached.put("note", "官方余额暂不可用，显示上次缓存：$lastError")
+                return cached
+            }
+            return JSONObject().put("ok", false).put("error", "官方未返回余额数据")
+        }
+        // 云端查询成功：同步刷新本机缓存，下次网络异常时显示的也是最新值
+        try {
+            val list = load()
+            val stored = find(list, account.optString("id"))
+            if (stored != null) {
+                stored.put("cachedBalance", walletsJson(normalWallets))
+                stored.put("cachedBonus", walletsJson(bonusWallets))
+                if (name.isNotBlank() && stored.optString("name").isBlank()) stored.put("name", name)
+                if (avatar.isNotBlank()) stored.put("avatar", avatar)
+                save(list)
+            }
+        } catch (_: Exception) {
         }
         return JSONObject()
             .put("ok", true)
@@ -448,6 +535,7 @@ class LocalAccounts(
             .put("avatar", avatar)
             .put("summary", parts.joinToString(" · ").ifBlank { "余额未知" })
             .put("fields", fields)
+            .put("fetchedAt", System.currentTimeMillis())
     }
 
     private fun appendWalletFields(
@@ -585,10 +673,7 @@ class LocalAccounts(
     fun dsList(accountId: String, cursor: String, requestId: String) {
         worker.execute {
             val startedAt = System.currentTimeMillis()
-            android.util.Log.i(
-                "DSList",
-                "start account=$accountId cursor=${cursor.isNotBlank()} req=$requestId"
-            )
+            logLine("dsList", "start account=$accountId cursor=${cursor.isNotBlank()} req=$requestId")
             try {
                 val account = find(load(), accountId) ?: throw IllegalStateException("账号不存在")
                 val token = account.optString("token")
@@ -619,10 +704,61 @@ class LocalAccounts(
                         )
                     }
                 }
-                val pinned = if (cursor.isBlank()) dsPage(token, "", true) else null
-                pinned?.let { append(it) }
-                val normal = dsPage(token, cursor, false)
+                var pinnedCount = -1
+                var pinnedError = ""
+                // 置顶页与普通第一页并行拉取，缩短首屏等待；置顶页失败不影响历史列表
+                val pinnedTask = if (cursor.isBlank()) {
+                    java.util.concurrent.FutureTask<Pair<JSONObject?, String>> {
+                        try {
+                            val pinnedPage = dsPage(token, "", true)
+                            pinnedPage to ""
+                        } catch (e: Exception) {
+                            logLine(
+                                "dsList",
+                                "pinned-fail account=$accountId req=$requestId ${e.message}"
+                            )
+                            null to (e.message ?: "置顶列表读取失败")
+                        }
+                    }.also { worker.execute(it) }
+                } else {
+                    null
+                }
+                var normalPage: JSONObject? = null
+                var normalError = ""
+                for (attempt in 1..2) {
+                    try {
+                        normalPage = dsPage(token, cursor, false)
+                        break
+                    } catch (e: Exception) {
+                        normalError = e.message ?: "历史列表读取失败"
+                        logLine(
+                            "dsList",
+                            "normal-fail account=$accountId req=$requestId attempt=$attempt ${e.message}"
+                        )
+                        if (attempt < 2) {
+                            try {
+                                Thread.sleep(300)
+                            } catch (_: InterruptedException) {
+                            }
+                        }
+                    }
+                }
+                val normal = normalPage
+                    ?: throw IllegalStateException(normalError.ifBlank { "DS 列表读取失败" })
                 append(normal)
+                if (pinnedTask != null) {
+                    val (pinned, error) = try {
+                        pinnedTask.get(14, java.util.concurrent.TimeUnit.SECONDS)
+                    } catch (e: Exception) {
+                        null to (e.message ?: "置顶列表读取超时")
+                    }
+                    if (pinned != null) {
+                        pinnedCount = pinned.optJSONArray("chat_sessions")?.length() ?: 0
+                        append(pinned)
+                    } else {
+                        pinnedError = error
+                    }
+                }
                 val normalList = normal.optJSONArray("chat_sessions") ?: JSONArray()
                 val next = if (normal.optBoolean("has_more", false) && normalList.length() > 0) {
                     normalList.optJSONObject(normalList.length() - 1)?.opt("updated_at")?.toString().orEmpty()
@@ -637,11 +773,11 @@ class LocalAccounts(
                     )
                 val out = JSONArray()
                 sorted.forEach { out.put(it) }
-                android.util.Log.i(
-                    "DSList",
-                    "ok account=$accountId pinned=${pinned?.optJSONArray("chat_sessions")?.length() ?: -1} " +
-                        "normal=${normalList.length()} total=${out.length()} " +
-                        "hasMore=${normal.optBoolean("has_more", false)} " +
+                logLine(
+                    "dsList",
+                    "ok account=$accountId req=$requestId pinned=$pinnedCount " +
+                        "pinnedErr=${pinnedError.take(120)} normal=${normalList.length()} " +
+                        "total=${out.length()} hasMore=${normal.optBoolean("has_more", false)} " +
                         "ms=${System.currentTimeMillis() - startedAt}"
                 )
                 emit(
@@ -654,9 +790,9 @@ class LocalAccounts(
                         .put("sourceLabel", label)
                 )
             } catch (e: Exception) {
-                android.util.Log.w(
-                    "DSList",
-                    "fail account=$accountId ms=${System.currentTimeMillis() - startedAt} ${e.message}"
+                logLine(
+                    "dsList",
+                    "fail account=$accountId req=$requestId ms=${System.currentTimeMillis() - startedAt} ${e.message}"
                 )
                 emit(
                     "dsList",

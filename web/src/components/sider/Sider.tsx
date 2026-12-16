@@ -9,7 +9,7 @@ import {
 } from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
-import { removeSession, selectRemoteSession, selectSession, setSessionsPinned, useChatStore } from '../../services/chat/store.js'
+import { removeSession, selectRemoteSession, selectSession, useChatStore } from '../../services/chat/store.js'
 import { searchHistory, type SearchMatch } from '../../services/chat/search.js'
 import { isNativeDsSource } from '../../services/client/dsWeb.js'
 import { searchNativeDsHistory, searchRemoteHistory } from '../../services/client/remoteSearch.js'
@@ -24,6 +24,7 @@ import {
   TOUR_DEMO_SESSION_ID,
 } from '../onboarding/tourDemo.js'
 import { haptic } from '../../services/haptics.js'
+import { log } from '../../services/log.js'
 import type { SessionSummary } from '../../services/chat/types.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
@@ -545,20 +546,25 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
       return
     }
     const ease = 'cubic-bezier(.2,.8,.2,1)'
+    let startX: number | null = null
     let startY: number | null = null
     let distance = 0
     let armed = false
     let dragging = false
+    log.info('sider', '绑定下拉刷新手势', { source: activeSourceRef.current })
 
     const paint = (value: number, animate: boolean) => {
       // 回弹/跟手都回到 transform 方案；刷新期间改用 padding（见 spin），避免 sticky 错位
       list.style.paddingTop = ''
       indicator.style.transition = animate ? `transform .3s ${ease}, opacity .2s linear` : 'none'
       list.style.transition = animate ? `transform .3s ${ease}` : 'none'
-      // 圆圈停在让位空隙的中间
-      indicator.style.transform = `translateY(${value / 2 - 18}px)`
+      const progress = Math.min(1, Math.max(0, value / PULL_THRESHOLD))
+      // 仿原生 SwipeRefreshLayout：圆形指示器停在让位空隙中央，随下拉旋转并展开圆弧
+      indicator.style.transform = `translateY(${value / 2 - 20}px)`
       indicator.style.opacity = value > 2 ? '1' : '0'
-      indicator.style.setProperty('--p', Math.min(1, value / PULL_THRESHOLD).toFixed(3))
+      indicator.style.setProperty('--p', progress.toFixed(3))
+      indicator.style.setProperty('--rot', `${(progress * 270).toFixed(1)}deg`)
+      indicator.style.setProperty('--offset', (72 - 72 * progress).toFixed(1))
       // 列表一起下移，给指示器让位
       list.style.transform = `translateY(${value}px)`
     }
@@ -573,9 +579,11 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
       list.style.transform = ''
       list.style.paddingTop = `${PULL_THRESHOLD}px`
       indicator.style.transition = `transform .3s ${ease}, opacity .2s linear`
-      indicator.style.transform = `translateY(${PULL_THRESHOLD / 2 - 18}px)`
+      indicator.style.transform = `translateY(${PULL_THRESHOLD / 2 - 20}px)`
       indicator.style.opacity = '1'
       indicator.style.setProperty('--p', '1')
+      indicator.style.setProperty('--rot', '0deg')
+      indicator.style.setProperty('--offset', '0')
     }
 
     const reset = (animate: boolean) => {
@@ -586,9 +594,11 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
         list.style.transition = `padding-top .3s ${ease}`
         list.style.paddingTop = '0px'
         indicator.style.transition = `transform .3s ${ease}, opacity .2s linear`
-        indicator.style.transform = 'translateY(-18px)'
+        indicator.style.transform = `translateY(-20px)`
         indicator.style.opacity = '0'
         indicator.style.setProperty('--p', '0')
+        indicator.style.setProperty('--rot', '0deg')
+        indicator.style.setProperty('--offset', '72')
         return
       }
       paint(0, animate)
@@ -596,8 +606,10 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
 
     const runRefresh = async () => {
       const source = activeSourceRef.current
+      const startedAt = Date.now()
       // 本地账号没有可下拉刷新的服务端列表
       if (source === 'local') {
+        log.info('sider', '下拉刷新跳过：本地源')
         reset(true)
         return
       }
@@ -611,15 +623,26 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
       refreshingRef.current = true
       indicator.dataset.spinning = 'true'
       spin()
+      log.info('sider', '下拉刷新开始', { source, native: isNativeDsSource(source) })
       try {
         if (!hasClientServer() && !isNativeDsSource(source)) {
+          log.warn('sider', '下拉刷新跳过：无可用服务', { source })
           return
         }
         const before = useSources.getState().sessions[source]?.refreshedAt ?? 0
+        const beforeCount = useSources.getState().sessions[source]?.items?.length ?? 0
         // 下拉刷新就是用户主动要求回源：API 账号直接向服务器重新取列表，
         // DS 账号（本地/服务器）都重新向官方拉一次历史对话列表。
         await useSources.getState().refreshSessions(source, { force: true })
         const state = useSources.getState().sessions[source]
+        log.info('sider', '下拉刷新结束', {
+          source,
+          ms: Date.now() - startedAt,
+          beforeCount,
+          afterCount: state?.items?.length ?? 0,
+          refreshedAtChanged: (state?.refreshedAt ?? 0) !== before,
+          error: state?.error ?? '',
+        })
         if (state?.error) {
           showToast({
             key: 'sourceSessionsRefreshFailed',
@@ -634,6 +657,17 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
         } else {
           showToast({ key: 'sourceSessionsRefreshed' })
         }
+      } catch (error) {
+        log.error('sider', '下拉刷新异常', {
+          source,
+          ms: Date.now() - startedAt,
+          error: error instanceof Error ? error.message : String(error),
+        })
+        showToast({
+          key: 'sourceSessionsRefreshFailed',
+          params: { message: error instanceof Error ? error.message : String(error) },
+          type: 'error',
+        })
       } finally {
         refreshingRef.current = false
         indicator.dataset.spinning = 'false'
@@ -657,6 +691,7 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
         return
       }
       touchId = touch.identifier
+      startX = touch.clientX
       startY = touch.clientY
       distance = 0
       armed = false
@@ -681,27 +716,42 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
         return
       }
       const dy = touch.clientY - startY
+      const dx = touch.clientX - (startX ?? touch.clientX)
       if (dy <= 0) {
         if (dragging) {
           dragging = false
           reset(true)
         }
         startY = null
+        startX = null
         touchId = null
         return
       }
       if (list.scrollTop > 0) {
         startY = null
+        startX = null
         touchId = null
         return
       }
-      // 手指移动超过 6px 才接管，避免影响轻点和横向滑动
-      if (!dragging && dy < 6) {
+      // 横向手势留给抽屉开合，不抢
+      if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 6) {
+        startY = null
+        startX = null
+        touchId = null
+        if (dragging) {
+          dragging = false
+          reset(true)
+        }
+        return
+      }
+      // 顶部下拉从一开始就接管手势，避免 WebView 原生 overscroll 抢走 touchmove
+      if (event.cancelable) {
+        event.preventDefault()
+      }
+      if (!dragging && dy < 4) {
         return
       }
       dragging = true
-      // 接管后阻止浏览器自己的滚动/回弹，动画完全由我们控制
-      event.preventDefault()
       distance = Math.min(100, dy * 0.5)
       paint(distance, false)
       if (!armed && distance >= PULL_THRESHOLD) {
@@ -721,13 +771,18 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
       if (!isMine) {
         return
       }
+      const wasArmed = armed
       touchId = null
       startY = null
+      startX = null
       dragging = false
-      if (!armed) {
+      if (!wasArmed) {
         reset(true)
         return
       }
+      log.info('sider', '触发下拉刷新', { distance: Math.round(distance) })
+      distance = 0
+      armed = false
       void runRefresh()
     }
 
@@ -735,6 +790,7 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
     const onCancel = () => {
       touchId = null
       startY = null
+      startX = null
       dragging = false
       armed = false
       reset(true)
@@ -808,6 +864,44 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
       ? activeSourceInfo.status.message || activeSourceInfo.status.lastError || ''
       : ''
 
+  useEffect(() => {
+    log.info('sider', '侧边栏列表状态', {
+      source: activeSource,
+      localMode,
+      nativeDsMode,
+      total: sessions.length,
+      remoteItems: remoteList?.items?.length ?? -1,
+      extra: extraSessions?.length ?? 0,
+      loading: remoteList?.loading ?? false,
+      error: remoteList?.error ?? '',
+      stale: remoteList?.stale ?? false,
+      refreshedAt: remoteList?.refreshedAt ?? 0,
+      clientReady,
+      listReady,
+      isMobileView: mobile,
+      open,
+      searchingMode,
+      visibleCount,
+    })
+  }, [
+    activeSource,
+    localMode,
+    nativeDsMode,
+    sessions.length,
+    remoteList?.items?.length,
+    remoteList?.loading,
+    remoteList?.error,
+    remoteList?.stale,
+    remoteList?.refreshedAt,
+    extraSessions?.length,
+    clientReady,
+    listReady,
+    mobile,
+    open,
+    searchingMode,
+    visibleCount,
+  ])
+
   // 每行都是 memo 的，回调必须保持引用稳定，否则列表一重渲染就是几百个子组件全跑一遍
   const sessionsRef = useRef(sessions)
   sessionsRef.current = sessions
@@ -867,28 +961,6 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
               type="button"
               className={styles.selectionAction}
               disabled={selectedIds.length === 0}
-              onClick={() => {
-                setSessionsPinned(selectedIds, true)
-                exitSelection()
-              }}
-            >
-              {t('sessionMenuPin')}
-            </button>
-            <button
-              type="button"
-              className={styles.selectionAction}
-              disabled={selectedIds.length === 0}
-              onClick={() => {
-                setSessionsPinned(selectedIds, false)
-                exitSelection()
-              }}
-            >
-              {t('sessionMenuUnpin')}
-            </button>
-            <button
-              type="button"
-              className={styles.selectionAction}
-              disabled={selectedIds.length === 0}
               onClick={openBulkTransfer}
             >
               {t('sessionMenuTransfer')}
@@ -906,9 +978,8 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
       ) : null}
       <div className={styles.listWrap}>
         <div ref={indicatorRef} className={styles.pullIndicator} aria-hidden>
-          <svg className={styles.pullRing} viewBox="0 0 36 36">
-            <circle className={styles.pullTrack} cx="18" cy="18" r="14" />
-            <circle className={styles.pullArc} cx="18" cy="18" r="14" />
+          <svg className={styles.pullRing} viewBox="0 0 24 24">
+            <circle className={styles.pullArc} cx="12" cy="12" r="9" pathLength="100" />
           </svg>
         </div>
         {searchingMode ? (

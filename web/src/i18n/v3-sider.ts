@@ -30,6 +30,16 @@ export const v3SiderZh = {
   dsUsageNote: '统计当天该 DS 账号全部对话的 token 用量',
   dsUsageUpdated: '统计时间',
   dsUsageFailed: '用量统计失败',
+  localTokensTitle: '本地令牌',
+  localTokensDesc: '导出或导入本机保存的全部账号令牌（DSH / DS / API），便于迁移与测试。',
+  localTokensExport: '导出全部令牌',
+  localTokensImport: '导入本地令牌',
+  localTokensExported: '已导出 {count} 个账号令牌',
+  localTokensExportFailed: '导出令牌失败，请重试',
+  localTokensImported: '已导入 {count} 个账号',
+  localTokensImportEmpty: '文件中没有可导入的新令牌',
+  localTokensImportFailed: '导入失败：{message}',
+  localTokensEmpty: '没有可导出的令牌',
 } as const
 
 export const v3SiderEn = {
@@ -63,4 +73,14 @@ export const v3SiderEn = {
   dsUsageNote: 'Total token usage of this DS account today',
   dsUsageUpdated: 'Updated',
   dsUsageFailed: 'Failed to load usage',
+  localTokensTitle: 'Local tokens',
+  localTokensDesc: 'Export or import all account tokens saved on this device (DSH / DS / API) for migration or testing.',
+  localTokensExport: 'Export all tokens',
+  localTokensImport: 'Import local tokens',
+  localTokensExported: 'Exported tokens for {count} accounts',
+  localTokensExportFailed: 'Failed to export tokens',
+  localTokensImported: 'Imported {count} accounts',
+  localTokensImportEmpty: 'No new tokens found in the file',
+  localTokensImportFailed: 'Import failed: {message}',
+  localTokensEmpty: 'No tokens to export',
 } as const

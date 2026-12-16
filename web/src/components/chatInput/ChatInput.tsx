@@ -59,6 +59,8 @@ import { prepareUploadFile } from '../../services/imageCompress.js'
 import { ACCEPT, useUploads } from '../../services/attachments.js'
 import { DraftAttachments } from './DraftAttachments.js'
 import { useVoiceInput } from './useVoiceInput.js'
+import { getComposerProximity, useComposerProximity } from '../../services/composerExpansion.js'
+import { prepareVoiceServiceOnUse } from '../../services/voiceService.js'
 import { VoiceButton } from './VoiceButton.js'
 import { Spectrum } from './Spectrum.js'
 import { useTranslate } from '../../i18n/index.js'
@@ -139,42 +141,104 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   // 关闭时先播收起动画再卸载
   const [panelClosing, setPanelClosing] = useState(false)
   const panelTimer = useRef<number | null>(null)
+  const panelRaf = useRef(0)
   const panelRef = useRef<HTMLDivElement>(null)
+  const panelBodyRef = useRef<HTMLDivElement>(null)
   const panelVisibleRef = useRef(false)
   panelVisibleRef.current = showPanel
   const closePanel = useCallback(() => {
     if (!panelVisibleRef.current) {
       return
     }
-    // 用实测高度做过渡：max-height 直接归零会有一大半时间停在内容高度之上
-    const element = panelRef.current
-    if (element) {
-      element.style.height = `${element.getBoundingClientRect().height}px`
-      element.style.maxHeight = 'none'
-      // 强制回流，保证过渡从当前高度开始，而不是直接跳到 0
-      void element.offsetHeight
-      element.style.transition = 'height 150ms cubic-bezier(0.32, 0.72, 0, 1), opacity 110ms ease-out'
-      element.style.height = '0px'
-      element.style.opacity = '0'
-      element.style.paddingTop = '0px'
+    const outer = panelRef.current
+    const body = panelBodyRef.current
+    if (outer) {
+      const from = outer.offsetHeight || body?.offsetHeight || 0
+      outer.style.transition = 'none'
+      outer.style.height = `${from}px`
+      outer.style.opacity = '1'
+      outer.dataset.open = 'false'
+      // 强制回流，保证收起从当前实际高度开始
+      void outer.offsetHeight
+      outer.style.transition =
+        'height 220ms cubic-bezier(0.32, 0.72, 0, 1), opacity 150ms ease-out'
+      outer.style.height = '0px'
+      outer.style.opacity = '0'
     }
     setPanelClosing(true)
     if (panelTimer.current !== null) {
       window.clearTimeout(panelTimer.current)
     }
     panelTimer.current = window.setTimeout(() => {
+      const current = panelRef.current
+      if (current) {
+        current.style.transition = ''
+        current.style.height = ''
+        current.style.opacity = ''
+        current.dataset.open = ''
+      }
       setShowPanel(false)
       setPanelClosing(false)
-    }, 160)
+    }, 230)
   }, [])
   useEffect(
     () => () => {
       if (panelTimer.current !== null) {
         window.clearTimeout(panelTimer.current)
       }
+      if (panelRaf.current) {
+        cancelAnimationFrame(panelRaf.current)
+      }
     },
     []
   )
+
+  // 加号面板展开：外层高度从 0 平滑过渡到内容实际高度，内容轻微上移淡入
+  useLayoutEffect(() => {
+    if (!showPanel || panelClosing) {
+      return
+    }
+    const outer = panelRef.current
+    const body = panelBodyRef.current
+    if (!outer || !body) {
+      return
+    }
+    if (panelRaf.current) {
+      cancelAnimationFrame(panelRaf.current)
+      panelRaf.current = 0
+    }
+    outer.style.transition = 'none'
+    outer.style.height = '0px'
+    outer.style.opacity = '0'
+    outer.dataset.open = 'false'
+    void outer.offsetHeight
+    panelRaf.current = requestAnimationFrame(() => {
+      panelRaf.current = 0
+      if (!panelRef.current || !panelBodyRef.current) {
+        return
+      }
+      const target = panelBodyRef.current.offsetHeight
+      outer.style.transition =
+        'height 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease'
+      outer.style.height = `${target}px`
+      outer.style.opacity = '1'
+      outer.dataset.open = 'true'
+    })
+    const observer = new ResizeObserver(() => {
+      if (outer.dataset.open !== 'true') {
+        return
+      }
+      outer.style.height = `${body.offsetHeight}px`
+    })
+    observer.observe(body)
+    return () => {
+      observer.disconnect()
+      if (panelRaf.current) {
+        cancelAnimationFrame(panelRaf.current)
+        panelRaf.current = 0
+      }
+    }
+  }, [showPanel, panelClosing])
 
   const [editingFile, setEditingFile] = useState<File | null>(null)
   /** 正在被替换的草稿附件（从预览里点「编辑」时记下 id） */
@@ -305,7 +369,28 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     addFiles(files)
   }
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const wrapperRef = useRef<HTMLDivElement>(null)
+  const textareaWrapperRef = useRef<HTMLDivElement>(null)
+  const mirrorRef = useRef<HTMLDivElement>(null)
+  const functionRowRef = useRef<HTMLDivElement>(null)
   const togglesRef = useRef<HTMLDivElement>(null)
+  const [inputFocused, setInputFocused] = useState(false)
+  const expansionMetricsRef = useRef<{
+    compactH: number
+    expandedH: number
+    rowH: number
+    rowPadTop: number
+    rowPadBottom: number
+    rowMarginTop: number
+  } | null>(null)
+  const proximityRef = useRef(getComposerProximity())
+  const canCollapseRef = useRef(false)
+  const inputFocusedRef = useRef(false)
+  const expansionMountedRef = useRef(false)
+  const pinnedOpenRef = useRef(false)
+  const collapsedRef = useRef(false)
+  const suppressFocusRef = useRef(false)
+  const pendingExpandRef = useRef(false)
 
   useLayoutEffect(() => {
     const toggles = togglesRef.current
@@ -369,6 +454,203 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   // 移动端录音时用频谱替代输入框内容
   const recording = voice.status === 'recording'
 
+  const composerEmpty =
+    sessionId !== null &&
+    isMobile &&
+    !tourActive &&
+    !importingHistory &&
+    text.trim().length === 0 &&
+    attachments.length === 0 &&
+    voice.status === 'idle' &&
+    !showPanel &&
+    !panelClosing &&
+    !editingFile &&
+    !previewItem
+  canCollapseRef.current = composerEmpty
+  inputFocusedRef.current = inputFocused
+
+  const applyExpansion = useCallback((progress: number, animate: boolean) => {
+    const metrics = expansionMetricsRef.current
+    const textareaWrapper = textareaWrapperRef.current
+    const row = functionRowRef.current
+    if (!metrics || !textareaWrapper || !row) {
+      return
+    }
+    const p = Math.max(0, Math.min(1, progress))
+    const ease = 'cubic-bezier(0.22, 1, 0.36, 1)'
+    collapsedRef.current = p <= 0.5
+    textareaWrapper.style.transition = animate ? `height 280ms ${ease}` : 'none'
+    textareaWrapper.style.overflow = 'hidden'
+    textareaWrapper.style.height = `${(
+      metrics.compactH +
+      (metrics.expandedH - metrics.compactH) * p
+    ).toFixed(2)}px`
+    row.style.transition = animate
+      ? `height 280ms ${ease}, padding 280ms ${ease}, margin 280ms ${ease}, opacity 200ms ease`
+      : 'none'
+    row.style.overflow = 'hidden'
+    row.style.boxSizing = 'border-box'
+    row.style.height = `${(metrics.rowH * p).toFixed(2)}px`
+    row.style.paddingTop = `${(metrics.rowPadTop * p).toFixed(2)}px`
+    row.style.paddingBottom = `${(metrics.rowPadBottom * p).toFixed(2)}px`
+    row.style.marginTop = `${(metrics.rowMarginTop * p).toFixed(2)}px`
+    row.style.opacity = `${Math.min(1, p * 1.35).toFixed(3)}`
+    row.style.pointerEvents = p < 0.9 ? 'none' : ''
+  }, [])
+
+  const syncExpansionMetrics = useCallback(() => {
+    const mirror = mirrorRef.current
+    const row = functionRowRef.current
+    if (!mirror || !row) {
+      return
+    }
+    const mirrorStyle = getComputedStyle(mirror)
+    const lineHeight = parseFloat(mirrorStyle.lineHeight) || (isMobile ? 25 : 23)
+    const paddingTop = parseFloat(mirrorStyle.paddingTop) || 12
+    const compactH = Math.round(lineHeight + paddingTop + 12)
+    const expandedH = Math.max(compactH, mirror.offsetHeight)
+    const previous = expansionMetricsRef.current
+    const captureRow = !previous || previous.rowH <= 0
+    if (captureRow) {
+      if (row.offsetHeight <= 0) {
+        return
+      }
+      const rowStyle = getComputedStyle(row)
+      expansionMetricsRef.current = {
+        compactH,
+        expandedH,
+        rowH: row.offsetHeight,
+        rowPadTop: parseFloat(rowStyle.paddingTop) || 0,
+        rowPadBottom: parseFloat(rowStyle.paddingBottom) || 0,
+        rowMarginTop: parseFloat(rowStyle.marginTop) || 0,
+      }
+      return
+    }
+    previous.compactH = compactH
+    previous.expandedH = expandedH
+  }, [isMobile])
+
+  const applyExpansionTarget = useCallback(
+    (animate: boolean) => {
+      const target =
+        !canCollapseRef.current || inputFocusedRef.current || pinnedOpenRef.current
+          ? 1
+          : proximityRef.current
+      applyExpansion(target, animate && expansionMountedRef.current)
+    },
+    [applyExpansion]
+  )
+
+  useComposerProximity((value) => {
+    const previous = proximityRef.current
+    const decreasing = value < previous - 0.01
+    const delta = Math.abs(value - previous)
+    proximityRef.current = value
+    if (
+      decreasing &&
+      document.activeElement !== textareaRef.current &&
+      !panelVisibleRef.current
+    ) {
+      pinnedOpenRef.current = false
+    }
+    if (canCollapseRef.current && !inputFocusedRef.current && expansionMountedRef.current) {
+      // 跟随手指滚动时直接贴进度，避免每帧重启 CSS 过渡造成延迟和额外合成开销；大跨度跳变才走动画
+      const target =
+        !canCollapseRef.current || inputFocusedRef.current || pinnedOpenRef.current
+          ? 1
+          : proximityRef.current
+      applyExpansion(target, delta > 0.25)
+    }
+  })
+
+  // 点击输入框区域即保持展开：避免点击加号/深度思考等按钮时输入框失焦立即收起
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const wrapper = wrapperRef.current
+      const inside = wrapper !== null && event.target instanceof Node && wrapper.contains(event.target)
+      if (inside) {
+        const firstExpand =
+          collapsedRef.current && canCollapseRef.current && !inputFocusedRef.current
+        pinnedOpenRef.current = true
+        if (firstExpand) {
+          suppressFocusRef.current = true
+          pendingExpandRef.current = true
+          if (event.cancelable) {
+            // 先阻止聚焦，等抬手后的 click 再展开，避免展开后的按钮正好落在手指下造成误触
+            event.preventDefault()
+          }
+          return
+        }
+        suppressFocusRef.current = false
+        pendingExpandRef.current = false
+        applyExpansionTarget(true)
+        return
+      }
+      suppressFocusRef.current = false
+      pendingExpandRef.current = false
+      if (pinnedOpenRef.current) {
+        pinnedOpenRef.current = false
+        applyExpansionTarget(true)
+      }
+    }
+    const finishFirstExpand = () => {
+      if (!pendingExpandRef.current) {
+        return
+      }
+      window.setTimeout(() => {
+        if (!pendingExpandRef.current) {
+          return
+        }
+        pendingExpandRef.current = false
+        pinnedOpenRef.current = true
+        applyExpansionTarget(true)
+      }, 30)
+    }
+    document.addEventListener('pointerdown', onPointerDown, { capture: true, passive: false })
+    document.addEventListener('pointerup', finishFirstExpand, true)
+    document.addEventListener('pointercancel', finishFirstExpand, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, { capture: true })
+      document.removeEventListener('pointerup', finishFirstExpand, true)
+      document.removeEventListener('pointercancel', finishFirstExpand, true)
+    }
+  }, [applyExpansionTarget])
+
+  useLayoutEffect(() => {
+    syncExpansionMetrics()
+    if (!expansionMountedRef.current) {
+      expansionMountedRef.current = true
+      applyExpansion(1, false)
+      return
+    }
+    applyExpansionTarget(true)
+  }, [
+    text,
+    composerEmpty,
+    inputFocused,
+    isMobile,
+    showPanel,
+    panelClosing,
+    attachments.length,
+    voice.status,
+    syncExpansionMetrics,
+    applyExpansion,
+    applyExpansionTarget,
+  ])
+
+  useEffect(() => {
+    const mirror = mirrorRef.current
+    if (!mirror) {
+      return
+    }
+    const observer = new ResizeObserver(() => {
+      syncExpansionMetrics()
+      applyExpansionTarget(false)
+    })
+    observer.observe(mirror)
+    return () => observer.disconnect()
+  }, [syncExpansionMetrics, applyExpansionTarget])
+
   // 排队、上传中或上传失败的附件都留在输入框，全部上传成功后才能发送
   const canSend = !importingHistory && !streaming && voice.status === 'idle' && draftReady
 
@@ -408,10 +690,30 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
 
   return (
     <div
+      ref={wrapperRef}
       className={clsx(styles.wrapper, sessionId === null ? styles.home : styles.session)}
       data-tour="composer"
       onClick={(event) => {
-        if (event.target === event.currentTarget) {
+        if (suppressFocusRef.current) {
+          suppressFocusRef.current = false
+          if (pendingExpandRef.current) {
+            pendingExpandRef.current = false
+            pinnedOpenRef.current = true
+            applyExpansionTarget(true)
+          }
+          event.preventDefault()
+          return
+        }
+        const target = event.target instanceof Element ? event.target : null
+        // 点击控件区按钮（思考/搜索/加号等）不能顺带把输入框焦点抢回来
+        if (target?.closest('button, a, input:not(textarea), select, [role="button"]')) {
+          return
+        }
+        if (
+          event.target === event.currentTarget ||
+          target?.closest('textarea, [class*="textareaWrapper-"]') ||
+          (canCollapseRef.current && !inputFocused)
+        ) {
           textareaRef.current?.focus({ preventScroll: true })
         }
       }}
@@ -422,7 +724,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
         onRemove={removeFile}
         onPreview={setPreviewItem}
       />
-      <div className={styles.textareaWrapper}>
+      <div ref={textareaWrapperRef} className={styles.textareaWrapper}>
         <textarea
           ref={textareaRef}
           className={clsx(styles.textarea, recording && isMobile && styles.textareaHidden)}
@@ -437,13 +739,25 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
           onMouseDown={(event) => {
             // 输入框获得焦点时收起快捷面板，避免键盘把面板顶得过高
             closePanel()
+            if (suppressFocusRef.current) {
+              event.preventDefault()
+              return
+            }
             // 首次点击时手动聚焦，避免 Safari 把整个页面滚到输入框位置。
             if (isMobile && event.button === 0 && document.activeElement !== event.currentTarget) {
               event.preventDefault()
               event.currentTarget.focus({ preventScroll: true })
             }
           }}
-          onFocus={closePanel}
+          onFocus={() => {
+            closePanel()
+            if (suppressFocusRef.current) {
+              textareaRef.current?.blur()
+              return
+            }
+            setInputFocused(true)
+          }}
+          onBlur={() => setInputFocused(false)}
           onPaste={(event) => {
             const files = Array.from(event.clipboardData.files)
             if (files.length > 0) {
@@ -453,17 +767,18 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
           }}
         />
         {recording && isMobile ? <Spectrum getAnalyser={voice.getAnalyser} /> : null}
-        <div className={styles.mirror} aria-hidden>
+        <div ref={mirrorRef} className={styles.mirror} aria-hidden>
           {`${text}\n`}
         </div>
       </div>
-      <div className={styles.functionRow}>
+      <div ref={functionRowRef} className={styles.functionRow}>
         {/* 深度思考 / 智能搜索开关，tooltip 在按钮上方 */}
         <div ref={togglesRef} className={styles.toggles}>
           <Tooltip content={t('deactivatedThinkTooltip')}>
             <button
               type="button"
               className={clsx(styles.toggle, thinking && styles.selected)}
+              data-ds-control="think"
               aria-label={t('thinkingSwitch')}
               aria-pressed={thinking}
               onClick={() => setThinking(!thinking)}
@@ -484,6 +799,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
             <button
               type="button"
               className={clsx(styles.toggle, search && styles.selected, searchDisabled && styles.toggleDisabled)}
+              data-ds-control="search"
               aria-label={t('search')}
               aria-pressed={search}
               aria-disabled={searchDisabled}
@@ -511,7 +827,8 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
               disabled={!voice.available}
               seconds={voice.seconds}
               onStart={() => {
-                if (!useChatStore.getState().importingHistory && clientReady()) {
+                if (!useChatStore.getState().importingHistory) {
+                  prepareVoiceServiceOnUse()
                   void voice.start()
                 }
               }}
@@ -548,11 +865,10 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
               }
               const element = panelRef.current
               if (element) {
-                element.style.height = ''
-                element.style.maxHeight = ''
                 element.style.transition = ''
+                element.style.height = ''
                 element.style.opacity = ''
-                element.style.paddingTop = ''
+                element.dataset.open = ''
               }
               setPanelClosing(false)
               setShowPanel(true)
@@ -617,7 +933,8 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
         </div>
       </div>
       {showPanel ? (
-        <div ref={panelRef} className={styles.attachPanel} data-tour="attach-panel">
+        <div ref={panelRef} className={styles.attachPanelWrap} data-tour="attach-panel">
+          <div ref={panelBodyRef} className={styles.attachPanel}>
           {!tourActive && photoPermission === 'denied' && recentPhotos.length === 0 ? (
             <button
               type="button"
@@ -696,6 +1013,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
               </span>
               <span className={styles.attachLabel}>{t('attachFile')}</span>
             </button>
+          </div>
           </div>
         </div>
       ) : null}

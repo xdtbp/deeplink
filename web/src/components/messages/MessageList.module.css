@@ -17,6 +17,10 @@
   display: contents;
 }
 
+.footer {
+  flex-shrink: 0;
+}
+
 @media not all and (min-width: 768px) {
   .container {
     overflow: hidden;
@@ -34,6 +38,28 @@
     touch-action: pan-y;
     scrollbar-color: var(--scroll-color) transparent;
   }
+
+  /* 输入框悬浮在消息上方：圆角外透明，滚动内容可从圆角与两侧露出 */
+  .footer {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 20;
+    pointer-events: none;
+    /* 仅顶部圆角区域透明，下半部分圆角、两侧与底部提示区保持遮挡 */
+    background: linear-gradient(
+      to bottom,
+      transparent 0,
+      transparent 22px,
+      var(--dsw-alias-bg-base) 22px,
+      var(--dsw-alias-bg-base) 100%
+    );
+  }
+
+  .footer > * {
+    pointer-events: auto;
+  }
 }
 
 .column {
@@ -46,10 +72,7 @@
   padding-bottom: 24px;
 
   > * {
-    animation: messageIn 0.32s var(--ds-ease-in-out) both;
-    /* 长对话减速核心：屏幕外的消息跳过布局与绘制，滚动时再补 */
-    content-visibility: auto;
-    contain-intrinsic-size: auto 160px;
+    /* 不启用 content-visibility：避免预估高度在首帧后重排，造成切换会话时页面重新滚动 */
   }
 }
 
@@ -76,25 +99,26 @@
   border-radius: 50%;
   background: var(--dsw-alias-bg-layer-3);
   color: var(--dsw-alias-label-primary);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.14),
+    0 2px 8px rgba(60, 110, 255, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
   cursor: pointer;
   animation: scrollButtonIn 0.2s var(--ds-ease-in-out);
-  transition: transform var(--ds-transition-duration) var(--ds-ease-in-out);
+  transition:
+    transform var(--ds-transition-duration) var(--ds-ease-in-out),
+    box-shadow var(--ds-transition-duration) var(--ds-ease-in-out),
+    background-color var(--ds-transition-duration) var(--ds-ease-in-out);
+
+  &:hover {
+    box-shadow:
+      0 8px 22px rgba(0, 0, 0, 0.16),
+      0 3px 12px rgba(60, 110, 255, 0.2),
+      inset 0 1px 0 rgba(255, 255, 255, 0.4);
+  }
 
   &:active {
-    transform: scale(0.92);
-  }
-}
-
-@keyframes messageIn {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateY(0);
+    transform: scale(0.88);
   }
 }
 
@@ -120,4 +144,12 @@
 .column [data-message-id] {
   user-select: text;
   -webkit-user-select: text;
+}
+
+/* 选中期间临时作为编辑宿主，原生选择柄拖出屏幕/消息边界时会停在本条消息内 */
+.column [data-message-id][data-ds-selecting] {
+  -webkit-user-modify: read-write;
+  outline: none;
+  caret-color: transparent;
+  -webkit-tap-highlight-color: transparent;
 }

@@ -8,6 +8,7 @@ import {
 } from '../../services/chat/db.js'
 import { useChatStore } from '../../services/chat/store.js'
 import {
+  clearNativeTempCache,
   clearNativeWebCache,
   nativeStorageSupported,
   readNativeStorage,
@@ -61,12 +62,15 @@ export const StoragePage = ({
   const [usage, setUsage] = useState<StorageUsage | null>(null)
   const [quota, setQuota] = useState<{ usage: number; quota: number } | null>(null)
   const [native, setNative] = useState<NativeStorage | null>(null)
-  const [busy, setBusy] = useState<'cache' | 'local' | 'web' | 'asr' | null>(null)
-  const confirmRef = useRef<{ kind: 'cache' | 'local' | 'web' | 'asr' | null; timer: number | null }>({
+  const [busy, setBusy] = useState<'cache' | 'local' | 'web' | 'temp' | 'asr' | null>(null)
+  const confirmRef = useRef<{
+    kind: 'cache' | 'local' | 'web' | 'temp' | 'asr' | null
+    timer: number | null
+  }>({
     kind: null,
     timer: null,
   })
-  const [confirming, setConfirming] = useState<'cache' | 'local' | 'web' | 'asr' | null>(null)
+  const [confirming, setConfirming] = useState<'cache' | 'local' | 'web' | 'temp' | 'asr' | null>(null)
 
   const loadDevice = useCallback(async () => {
     const local = await estimateStorage()
@@ -92,9 +96,16 @@ export const StoragePage = ({
   const localBytes = usage?.sessions ?? 0
   const attachBytes = usage ? usage.localFiles + usage.cachedFiles : 0
   const deviceTotal = localBytes + attachBytes
+  const webCacheBytes = native?.cache ?? 0
+  const tempCacheBytes = native?.tempCache ?? 0
+  const asrBytes = native?.asr ?? 0
+  const otherBytes = Math.max(
+    0,
+    (native?.total ?? deviceTotal) - localBytes - attachBytes - webCacheBytes - tempCacheBytes - asrBytes
+  )
 
   /** 危险操作要连点两次：第一次变成「再点一次确认」，3 秒后自动复原 */
-  const armConfirm = (kind: 'cache' | 'local' | 'web' | 'asr') => {
+  const armConfirm = (kind: 'cache' | 'local' | 'web' | 'temp' | 'asr') => {
     if (confirmRef.current.timer) {
       window.clearTimeout(confirmRef.current.timer)
     }
@@ -136,10 +147,48 @@ export const StoragePage = ({
     confirmRef.current.kind = null
     setBusy('web')
     try {
-      clearNativeWebCache()
-      await new Promise((resolve) => window.setTimeout(resolve, 800))
+      const result = await clearNativeWebCache()
       await loadDevice()
-      showToast({ key: 'storageClearWebCacheDone' })
+      if (!result) {
+        showToast({ key: 'storageClearWebCacheFailed' })
+      } else if (result.cache > 64 * 1024) {
+        showToast({
+          key: 'storageClearWebCachePartial',
+          params: { size: formatBytes(result.freed), remain: formatBytes(result.cache) },
+        })
+      } else {
+        showToast({ key: 'storageClearWebCacheDone' })
+      }
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const clearTemp = async () => {
+    if (confirmRef.current.kind !== 'temp') {
+      armConfirm('temp')
+      return
+    }
+    setConfirming(null)
+    confirmRef.current.kind = null
+    if (!native?.tempCache) {
+      showToast({ key: 'storageCacheEmpty' })
+      return
+    }
+    setBusy('temp')
+    try {
+      const result = await clearNativeTempCache()
+      await loadDevice()
+      if (!result) {
+        showToast({ key: 'storageClearTempCacheFailed' })
+      } else if (result.tempCache > 64 * 1024) {
+        showToast({
+          key: 'storageClearTempCachePartial',
+          params: { size: formatBytes(result.freed), remain: formatBytes(result.tempCache) },
+        })
+      } else {
+        showToast({ key: 'storageClearTempCacheDone' })
+      }
     } finally {
       setBusy(null)
     }
@@ -263,6 +312,25 @@ export const StoragePage = ({
           {native ? (
             <div className={styles.storageMetric}>
               <div className={styles.storageMetricHead}>
+                <span>{t('storageTempCache')}</span>
+                <b>{formatBytes(native.tempCache)}</b>
+              </div>
+              <div className={styles.storageSub}>{t('storageTempCacheHint')}</div>
+              <button
+                type="button"
+                className={styles.storageAction}
+                disabled={busy !== null}
+                onClick={() => void clearTemp()}
+              >
+                {confirming === 'temp' ? t('storageConfirm') : t('storageClearTempCache')}
+                <span>{t('storageRun')}</span>
+              </button>
+            </div>
+          ) : null}
+
+          {native ? (
+            <div className={styles.storageMetric}>
+              <div className={styles.storageMetricHead}>
                 <span>{t('storageAsrModels')}</span>
                 <b>{formatBytes(native.asr)}</b>
               </div>
@@ -276,6 +344,16 @@ export const StoragePage = ({
                 {confirming === 'asr' ? t('storageConfirm') : t('storageClearAsrModels')}
                 <span>{t('storageRun')}</span>
               </button>
+            </div>
+          ) : null}
+
+          {native && usage ? (
+            <div className={styles.storageMetric}>
+              <div className={styles.storageMetricHead}>
+                <span>{t('storageOtherData')}</span>
+                <b>{formatBytes(otherBytes)}</b>
+              </div>
+              <div className={styles.storageSub}>{t('storageOtherDataHint')}</div>
             </div>
           ) : null}
 

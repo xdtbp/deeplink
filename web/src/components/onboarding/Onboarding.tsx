@@ -242,7 +242,7 @@ export const Onboarding = ({ onDone }: { onDone: () => void }) => {
   const importingNow = importing || historyImport.busy || historyImport.reading
 
   return (
-    <div className={styles.overlay} role="dialog" aria-modal="true">
+    <div className={styles.overlay} data-ds-onboarding="" role="dialog" aria-modal="true">
       <div className={clsx(styles.card, (step === 2 || step === 4) && styles.cardWide)}>
         <div key={step} className={styles.stepPane}>
         {step === 0 ? (

@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   IconCopyOutline16,
   IconDataOutline16,
@@ -43,6 +43,8 @@ import {
   setModel,
   setFontScale,
   setChatPageMargin,
+  setLiquidGlass,
+  setLiquidGlassControl,
   setLocale,
   setLocation,
   setMaxTokens,
@@ -52,6 +54,7 @@ import {
   setThinkingDisplay,
   setTtsVoice,
   setUiElementVisible,
+  PAGE_MARGIN_OPTIONS,
   useSettings,
   type ThemePreference,
   type ThinkingDisplay,
@@ -80,6 +83,9 @@ import {
   setActiveLocalAccount,
   setLocalAccountDefaultModel,
 } from '../../services/localAccounts.js'
+import { clearNativeWebCache } from '../../services/nativeStorage.js'
+import { saveBlob } from '../../services/fileDownload.js'
+import { exportLocalTokenBundle, importLocalTokenBundle } from '../../services/localTokens.js'
 import { StoragePage } from './StoragePage.js'
 import { InterfaceManagement } from './InterfaceManagement.js'
 import { ChatImageCompressPage, ImageCompressPage } from './CompressPages.js'
@@ -97,11 +103,16 @@ import {
   IconSettingInfo,
   IconSettingLength,
   IconSettingLocation,
+  IconSettingMargin,
+  IconSettingAccounts,
+  IconSettingRoute,
+  IconSettingGuide,
+  IconSettingTour,
+  IconSettingStorage,
   IconSettingModel,
   IconSettingMoon,
   IconSettingPalette,
   IconSettingPerson,
-  IconSettingPlug,
   IconSettingServer,
   IconSettingSliders,
   IconSettingSpeaker,
@@ -145,6 +156,14 @@ const SettingsContent = () => {
   const section = useSettingsDialog((state) => state.section)
   const pages = useSettingsDialog((state) => state.pages)
   const closingPage = useSettingsDialog((state) => state.closingPage)
+  const navRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const [navIndicator, setNavIndicator] = useState<{
+    left: number
+    top: number
+    width: number
+    height: number
+  } | null>(null)
   // 切换分组不丢失正在输入的 API Key 与导入状态
   const historyImport = useHistoryImport()
   const replacingHistory = useChatStore((state) => state.importingHistory)
@@ -198,6 +217,48 @@ const SettingsContent = () => {
     switchSection(dx < 0 ? 1 : -1)
   }
 
+  useEffect(() => {
+    const content = contentRef.current
+    if (content) {
+      content.scrollTop = 0
+    }
+  }, [section])
+
+  useLayoutEffect(() => {
+    const nav = navRef.current
+    if (!nav) {
+      setNavIndicator(null)
+      return
+    }
+    const measure = () => {
+      if (pages.length > 0) {
+        setNavIndicator(null)
+        return
+      }
+      const item = nav.querySelector<HTMLElement>(`[data-settings-section="${section}"]`)
+      if (!item) {
+        setNavIndicator(null)
+        return
+      }
+      const navRect = nav.getBoundingClientRect()
+      const itemRect = item.getBoundingClientRect()
+      setNavIndicator({
+        left: itemRect.left - navRect.left,
+        top: itemRect.top - navRect.top,
+        width: itemRect.width,
+        height: itemRect.height,
+      })
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(nav)
+    window.addEventListener('resize', measure)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', measure)
+    }
+  }, [section, pages.length, t])
+
   return (
     <>
       <Modal
@@ -207,12 +268,26 @@ const SettingsContent = () => {
         mainClassName={styles.dialogMain}
         onClose={closeSettings}
       >
-        <div role="tablist" className={styles.navigation}>
+        <div ref={navRef} role="tablist" className={styles.navigation}>
+          <span
+            aria-hidden
+            className={clsx(styles.navIndicator, navIndicator && styles.navIndicatorVisible)}
+            style={
+              navIndicator
+                ? {
+                    width: navIndicator.width,
+                    height: navIndicator.height,
+                    transform: `translate(${navIndicator.left}px, ${navIndicator.top}px)`,
+                  }
+                : undefined
+            }
+          />
           {sections.map((item) => (
             <button
               key={item.value}
               type="button"
               role="tab"
+              data-settings-section={item.value}
               aria-selected={section === item.value && pages.length === 0}
               className={clsx(
                 styles.navItem,
@@ -227,7 +302,7 @@ const SettingsContent = () => {
         </div>
         <div className={styles.body}>
         <div
-          key={section}
+          ref={contentRef}
           role="tabpanel"
           className={styles.content}
           data-tour={section === 'general' ? 'settings-home' : 'data-home'}
@@ -237,6 +312,7 @@ const SettingsContent = () => {
             swipeStart.current = null
           }}
         >
+          <div key={section} className={styles.contentInner}>
           {section === 'general' ? (
             <>
               <ModelSetting />
@@ -273,7 +349,7 @@ const SettingsContent = () => {
                 <RelayBalanceCard />
               )}
                   <SettingCell
-                    icon={<IconSettingPlug />}
+                    icon={<IconSettingAccounts />}
                     label={t('interfaceManagement')}
                     dataTour="interfaces-entry"
                     status={null}
@@ -290,7 +366,7 @@ const SettingsContent = () => {
                 onClick={() => pushSettingsPage({ key: 'sync-attach' })}
               />
               <SettingCell
-                icon={<IconSettingSliders />}
+                icon={<IconSettingStorage />}
                 label={t('settingsStorageUsage')}
                 status={null}
                 action={<SubPageLink />}
@@ -302,6 +378,7 @@ const SettingsContent = () => {
               <HistoryProgress kind="export" />
             </>
           )}
+          </div>
         </div>
           {[...pages, ...(closingPage ? [closingPage] : [])].map((page, index) => {
             const closing = closingPage === page
@@ -631,18 +708,61 @@ const ThemeSetting = () => {
   const t = useTranslate()
   const themePreference = useSettings((state) => state.themePreference)
   const label = t('settingsDarkMode')
+  const groupRef = useRef<HTMLDivElement>(null)
+  const [indicator, setIndicator] = useState<{ left: number; width: number } | null>(null)
+  useLayoutEffect(() => {
+    const group = groupRef.current
+    if (!group) {
+      setIndicator(null)
+      return
+    }
+    const measure = () => {
+      const active = group.querySelector<HTMLElement>('[data-theme-option][aria-checked="true"]')
+      if (!active) {
+        setIndicator(null)
+        return
+      }
+      const groupRect = group.getBoundingClientRect()
+      const activeRect = active.getBoundingClientRect()
+      setIndicator({
+        left: activeRect.left - groupRect.left,
+        width: activeRect.width,
+      })
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(group)
+    window.addEventListener('resize', measure)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', measure)
+    }
+  }, [themePreference, t])
   return (
     <SettingCell
       icon={<IconSettingMoon />}
       label={label}
       status={null}
       action={
-        <div role="radiogroup" aria-label={label} className={styles.segmented}>
+        <div ref={groupRef} role="radiogroup" aria-label={label} className={styles.segmented}>
+          <span
+            aria-hidden
+            className={clsx(
+              styles.segmentIndicator,
+              indicator && styles.segmentIndicatorVisible
+            )}
+            style={
+              indicator
+                ? { width: indicator.width, transform: `translateX(${indicator.left}px)` }
+                : undefined
+            }
+          />
           {themeOptions.map((option) => (
             <button
               key={option.value}
               type="button"
               role="radio"
+              data-theme-option={option.value}
               aria-checked={themePreference === option.value}
               className={clsx(
                 styles.segment,
@@ -659,49 +779,31 @@ const ThemeSetting = () => {
   )
 }
 
-/** 字号缩放：整体界面 zoom，1 为标准 */
+/** 页边距：固定档位（10 小 / 20 默认 / 30 大 / 40 极大），不允许直接输入数字 */
 const PageMarginSetting = () => {
   const t = useTranslate()
   const margin = useSettings((state) => state.chatPageMargin)
-  const [draft, setDraft] = useState(margin === null ? '' : String(margin))
-  useEffect(() => {
-    setDraft(margin === null ? '' : String(margin))
-  }, [margin])
+  const labelOf = (value: number) => {
+    if (value === 10) return t('pageMarginSmall')
+    if (value === 30) return t('pageMarginLarge')
+    if (value === 40) return t('pageMarginXLarge')
+    return t('pageMarginDefault')
+  }
   return (
     <SettingCell
-      icon={<IconSettingFont />}
-      label={
-        <>
-          {t('settingsPageMargin')}
-          <Hint text={t('settingsPageMarginHint')} placement="top" />
-        </>
-      }
+      icon={<IconSettingMargin />}
+      label={t('settingsPageMargin')}
       status={null}
       action={
-        <div className={styles.marginInputWrap}>
-          <input
-            className={styles.marginInput}
-            type="number"
-            inputMode="numeric"
-            min={0}
-            max={120}
-            step={1}
-            aria-label={t('settingsPageMargin')}
-            value={draft}
-            placeholder={t('settingsPageMarginDefault')}
-            onChange={(event) => {
-              const value = event.target.value
-              setDraft(value)
-              if (value.trim() === '') {
-                setChatPageMargin(null)
-              } else if (/^\d{1,3}$/.test(value)) {
-                setChatPageMargin(Number(value))
-              }
-            }}
-            onBlur={() => setDraft(margin === null ? '' : String(margin))}
-          />
-          <span className={styles.marginUnit}>px</span>
-        </div>
+        <Select
+          ariaLabel={t('settingsPageMargin')}
+          value={String(margin)}
+          options={PAGE_MARGIN_OPTIONS.map((value) => ({
+            value: String(value),
+            label: labelOf(value),
+          }))}
+          onChange={(value) => setChatPageMargin(Number(value))}
+        />
       }
     />
   )
@@ -1010,6 +1112,9 @@ const DebugPanel = ({ onClose }: { onClose: () => void }) => {
   const t = useTranslate()
   const supported = webviewDebugSupported()
   const [debugOn, setDebugOn] = useState(() => webviewDebugEnabled())
+  const liquidGlass = useSettings((state) => state.liquidGlass)
+  const liquidGlassControls = useSettings((state) => state.liquidGlassControls)
+  const [glassControlsOpen, setGlassControlsOpen] = useState(false)
   const [code, setCode] = useState(
     "const app = window.AndroidApp\nreturn app && app.logDump ? String(app.logDump()).slice(0, 4000) : Object.keys(window).filter((k) => k.startsWith('Android'))"
   )
@@ -1062,8 +1167,98 @@ const DebugPanel = ({ onClose }: { onClose: () => void }) => {
   }
 
   const clearCache = () => {
-    ;(window as unknown as { AndroidFile?: { clearWebCache?: () => void } }).AndroidFile?.clearWebCache?.()
-    showToast({ key: 'storageClearWebCacheDone' })
+    void clearNativeWebCache().then(() => showToast({ key: 'storageClearWebCacheDone' }))
+  }
+
+  const tokenInputRef = useRef<HTMLInputElement>(null)
+  const exportTokens = async () => {
+    const bundle = exportLocalTokenBundle()
+    if (bundle.count === 0) {
+      showToast({ key: 'localTokensEmpty' })
+      return
+    }
+    try {
+      await saveBlob(
+        new Blob([bundle.json], { type: 'application/json' }),
+        bundle.filename,
+        'application/json'
+      )
+      showToast({ key: 'localTokensExported', params: { count: String(bundle.count) } })
+    } catch {
+      showToast({ key: 'localTokensExportFailed', type: 'error' })
+    }
+  }
+  const importTokens = async (file: File) => {
+    try {
+      const result = importLocalTokenBundle(await file.text())
+      if (!result.ok) {
+        showToast({
+          key: 'localTokensImportFailed',
+          params: { message: result.error || '' },
+          type: 'error',
+        })
+        return
+      }
+      if (result.imported === 0) {
+        showToast({ key: 'localTokensImportEmpty' })
+        return
+      }
+      useSources.getState().syncNativeSources()
+      showToast({ key: 'localTokensImported', params: { count: String(result.imported) } })
+    } catch (error) {
+      showToast({
+        key: 'localTokensImportFailed',
+        params: { message: error instanceof Error ? error.message : String(error) },
+        type: 'error',
+      })
+    }
+  }
+
+  const glassControlRows: {
+    key: 'think' | 'search' | 'sendButton' | 'settingsIcons'
+    label: TranslationKey
+    hint: TranslationKey
+  }[] = [
+    { key: 'think', label: 'debugGlassThink', hint: 'debugGlassThinkHint' },
+    { key: 'search', label: 'debugGlassSearch', hint: 'debugGlassSearchHint' },
+    { key: 'sendButton', label: 'debugGlassSendButton', hint: 'debugGlassSendButtonHint' },
+    { key: 'settingsIcons', label: 'debugGlassSettingsIcons', hint: 'debugGlassSettingsIconsHint' },
+  ]
+
+  if (glassControlsOpen) {
+    return (
+      <Modal title={t('debugLiquidControlsTitle')} closable onClose={() => setGlassControlsOpen(false)}>
+        <div className={styles.debugList}>
+          <div className={styles.debugHint}>{t('debugLiquidControlsPageHint')}</div>
+          {glassControlRows.map((row) => {
+            const on = liquidGlassControls[row.key]
+            return (
+              <div key={row.key} className={styles.debugRow}>
+                <div className={styles.debugText}>
+                  <div className={styles.debugLabel}>{t(row.label)}</div>
+                  <div className={styles.debugHint}>{t(row.hint)}</div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={on}
+                  aria-label={t(row.label)}
+                  className={clsx(styles.switch, on && styles.switchOn)}
+                  onClick={() => setLiquidGlassControl(row.key, !on)}
+                >
+                  <span className={styles.switchKnob} />
+                </button>
+              </div>
+            )
+          })}
+          <div className={styles.debugActions}>
+            <Button size="s" variant="outlined" onClick={() => setGlassControlsOpen(false)}>
+              {t('relayBack')}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    )
   }
 
   return (
@@ -1088,6 +1283,37 @@ const DebugPanel = ({ onClose }: { onClose: () => void }) => {
           </button>
         </div>
 
+        <div className={styles.debugRow}>
+          <div className={styles.debugText}>
+            <div className={styles.debugLabel}>{t('debugLiquidGlassTitle')}</div>
+            <div className={styles.debugHint}>{t('debugLiquidGlassHint')}</div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={liquidGlass}
+            aria-label={t('debugLiquidGlassTitle')}
+            className={clsx(styles.switch, liquidGlass && styles.switchOn)}
+            onClick={() => {
+              const next = !liquidGlass
+              setLiquidGlass(next)
+              showToast({ key: next ? 'debugLiquidGlassOn' : 'debugLiquidGlassOff' })
+            }}
+          >
+            <span className={styles.switchKnob} />
+          </button>
+        </div>
+
+        <div className={styles.debugRow}>
+          <div className={styles.debugText}>
+            <div className={styles.debugLabel}>{t('debugLiquidControlsEntry')}</div>
+            <div className={styles.debugHint}>{t('debugLiquidControlsEntryHint')}</div>
+          </div>
+          <Button size="s" variant="outlined" onClick={() => setGlassControlsOpen(true)}>
+            {t('debugConfigure')}
+          </Button>
+        </div>
+
         <div className={styles.debugActions}>
           <Button size="s" variant="outlined" onClick={previewUpdate}>
             {t('debugPreviewUpdateAction')}
@@ -1098,6 +1324,32 @@ const DebugPanel = ({ onClose }: { onClose: () => void }) => {
           <Button size="s" variant="outlined" onClick={() => window.location.reload()}>
             {t('debugReload')}
           </Button>
+        </div>
+
+        <div className={styles.debugText}>
+          <div className={styles.debugLabel}>{t('localTokensTitle')}</div>
+          <div className={styles.debugHint}>{t('localTokensDesc')}</div>
+        </div>
+        <div className={styles.debugActions}>
+          <Button size="s" variant="outlined" onClick={() => void exportTokens()}>
+            {t('localTokensExport')}
+          </Button>
+          <Button size="s" variant="outlined" onClick={() => tokenInputRef.current?.click()}>
+            {t('localTokensImport')}
+          </Button>
+          <input
+            ref={tokenInputRef}
+            type="file"
+            accept=".json,application/json"
+            hidden
+            onChange={(event) => {
+              const file = event.target.files?.[0]
+              event.target.value = ''
+              if (file) {
+                void importTokens(file)
+              }
+            }}
+          />
         </div>
 
         <div className={styles.debugText}>
@@ -1495,7 +1747,7 @@ const GuideSetting = ({ onOpen }: { onOpen: () => void }) => {
   const t = useTranslate()
   return (
     <SettingCell
-      icon={<IconSettingBolt />}
+      icon={<IconSettingGuide />}
       label={t('settingsGuide')}
       dataTour="guide"
       status={null}
@@ -1513,7 +1765,7 @@ const GuideActions = () => {
   return (
     <div className={styles.subPageList}>
       <SettingCell
-        icon={<IconSettingBolt />}
+        icon={<IconSettingGuide />}
         label={t('settingsGuideFirst')}
         status={null}
         description={t('settingsGuideFirstDesc')}
@@ -1524,7 +1776,7 @@ const GuideActions = () => {
         }}
       />
       <SettingCell
-        icon={<IconSettingPalette />}
+        icon={<IconSettingTour />}
         label={t('settingsGuideTour')}
         dataTour="guide-replay"
         status={null}
@@ -1649,7 +1901,7 @@ const RoutesSetting = ({ onOpen }: { onOpen: () => void }) => {
   const t = useTranslate()
   return (
     <SettingCell
-      icon={<IconSettingPlug />}
+      icon={<IconSettingRoute />}
       label={t('relayRoutesTitle')}
       dataTour="routes"
       status={null}

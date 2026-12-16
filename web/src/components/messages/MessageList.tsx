@@ -9,6 +9,7 @@ import {
 import { selectMessageVersion } from '../../services/chat/store.js'
 import { canRegenerateSource, isDsSource } from '../../services/client/dsWeb.js'
 import { useSources } from '../../services/client/sources.js'
+import { setComposerProximity } from '../../services/composerExpansion.js'
 import type { Session } from '../../services/chat/types.js'
 import { closeSearchPanel } from '../search/searchPanelState.js'
 import { IconArrowDown20 } from '../base/icons-extra.js'
@@ -36,8 +37,8 @@ import styles from './MessageList.module.css'
 
 /** 距底部小于该值时视为在底部，流式内容增长时跟随 */
 const STICKY_THRESHOLD = 40
-/** 每帧追赶剩余距离的比例：越大越紧跟，越小越柔和 */
-const FOLLOW_RATE = 0.32
+/** 从底部向上多少像素输入框完全收起 */
+const COMPOSER_EXPAND_DISTANCE = 320
 const EMPTY_VERSIONS: MessageVersions = { ids: [], index: -1 }
 
 export const MessageList = ({
@@ -57,8 +58,21 @@ export const MessageList = ({
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const footerRef = useRef<HTMLDivElement>(null)
-  const [footerHeight, setFooterHeight] = useState(0)
+  const scrollButtonRef = useRef<HTMLButtonElement | null>(null)
+  const footerHeightRef = useRef(0)
+  // 按钮按需挂载时立刻套用当前输入框高度，避免首次出现时沿用 CSS 默认 bottom 造成错位
+  const setScrollButtonRef = useCallback((node: HTMLButtonElement | null) => {
+    scrollButtonRef.current = node
+    if (node) {
+      node.style.bottom = `${footerHeightRef.current + 16}px`
+    }
+  }, [])
+  /** 输入框折叠时保持列底部留白稳定，避免高度变化反过来影响滚动进度 */
+  const columnPadRef = useRef(0)
   const stickyRef = useRef(true)
+  /** 进入会话后直到用户主动触摸/滚动前，强制贴底并隐藏跳转按钮 */
+  const entryPinRef = useRef(false)
+  const proximityRef = useRef(1)
   const scrollTopRef = useRef(0)
   const jumpSeqRef = useRef(0)
   const restoreScrollRef = useRef<{ messageId: string; top: number } | null>(null)
@@ -89,6 +103,56 @@ export const MessageList = ({
   const streamingRef = useRef(streaming)
   streamingRef.current = streaming
 
+  const scrollDistanceFromBottom = useCallback(() => {
+    const el = scrollRef.current
+    if (!el) {
+      return 0
+    }
+    const max = Math.max(0, el.scrollHeight - el.clientHeight)
+    return Math.max(0, max - el.scrollTop)
+  }, [])
+
+  const updateComposerProximity = useCallback(
+    (distance: number) => {
+      if (!isMobile) {
+        proximityRef.current = 1
+        setComposerProximity(1)
+        return
+      }
+      const el = scrollRef.current
+      const content = contentRef.current
+      const pad = columnPadRef.current
+      // 折叠前先判断：可滚动距离不足以完成整段折叠时，干脆保持完全展开
+      if (el) {
+        const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+        if (maxScroll < STICKY_THRESHOLD + COMPOSER_EXPAND_DISTANCE) {
+          proximityRef.current = 1
+          setComposerProximity(1)
+          return
+        }
+      }
+      // 内容本身还没占满输入框上方可视区时不存在“离开底部”，始终展开
+      if (el && content) {
+        const contentHeight = Math.max(0, content.offsetHeight - (pad > 0 ? pad + 16 : 16))
+        const visibleHeight = Math.max(0, el.clientHeight - pad)
+        if (contentHeight <= visibleHeight + 2) {
+          proximityRef.current = 1
+          setComposerProximity(1)
+          return
+        }
+      }
+      // 贴底阈值内先不收，避免慢速上滑刚起步就被输入框收起打断
+      const activeDistance = Math.max(0, distance - STICKY_THRESHOLD)
+      const progress = Math.max(
+        0,
+        Math.min(1, 1 - activeDistance / COMPOSER_EXPAND_DISTANCE)
+      )
+      proximityRef.current = progress
+      setComposerProximity(progress)
+    },
+    [isMobile]
+  )
+
   const stopFollow = useCallback(() => {
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current)
@@ -105,7 +169,9 @@ export const MessageList = ({
     stopFollow()
     el.scrollTop = el.scrollHeight
     scrollTopRef.current = el.scrollTop
-  }, [stopFollow])
+    setShowScrollButton(false)
+    updateComposerProximity(0)
+  }, [stopFollow, updateComposerProximity])
 
   /**
    * 平滑滚到指定消息并居中。关键：先退出底部跟随并停掉跟随动画，
@@ -128,6 +194,7 @@ export const MessageList = ({
           return
         }
         stopFollow()
+        entryPinRef.current = false
         stickyRef.current = false
         const target = el.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`)
         if (!target) {
@@ -148,46 +215,22 @@ export const MessageList = ({
   )
 
   /**
-   * 平滑跟随底部：每帧追剩余距离的一部分，而不是每次更新都直接赋值。
-   * 流式输出时内容每几十毫秒就长高一次，直接赋值会表现为「一卡一卡往下刷」。
+   * 贴底跟随直接赋值，不再做逐帧缓动。
+   * 切换会话时 jumpToBottom 会在首帧绘制前把内容放到最底，后续高度变化也瞬间对齐，
+   * 避免用户看到页面“唰”地滚上去；流式输出的内容本身已按节奏平滑增长，直接贴底同样顺滑。
    */
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current
-    if (!el || !stickyRef.current || rafRef.current) {
+    if (!el || !stickyRef.current) {
       return
     }
-    animatingRef.current = true
-    const step = () => {
-      const node = scrollRef.current
-      if (!node || !stickyRef.current) {
-        rafRef.current = 0
-        animatingRef.current = false
-        return
-      }
-      const target = node.scrollHeight - node.clientHeight
-      const delta = target - node.scrollTop
-      if (delta <= 0.5) {
-        node.scrollTop = target
-        scrollTopRef.current = node.scrollTop
-        rafRef.current = 0
-        animatingRef.current = false
-        return
-      }
-      // 生成中或刚结束的一小段时间内直接钉在底部：内容每长一行就顶上去，
-      // 官方回源/公式二次渲染造成的高度变化也不会触发缓动“抽搐”。
-      if (streamingRef.current || performance.now() < pinUntilRef.current) {
-        node.scrollTop = target
-        scrollTopRef.current = node.scrollTop
-        rafRef.current = 0
-        animatingRef.current = false
-        return
-      }
-      node.scrollTop += Math.max(1.2, delta * FOLLOW_RATE)
-      scrollTopRef.current = node.scrollTop
-      rafRef.current = requestAnimationFrame(step)
+    const max = Math.max(0, el.scrollHeight - el.clientHeight)
+    if (Math.abs(max - el.scrollTop) > 0.5) {
+      el.scrollTop = max
     }
-    rafRef.current = requestAnimationFrame(step)
-  }, [])
+    scrollTopRef.current = el.scrollTop
+    updateComposerProximity(0)
+  }, [updateComposerProximity])
 
   // 内容、键盘和输入框高度变化时，继续遵循当前跟随状态。
   useLayoutEffect(() => {
@@ -202,18 +245,53 @@ export const MessageList = ({
     return () => observer.disconnect()
   }, [isMobile, scrollToBottom])
 
-  // 聊天框高度变化时同步「滚动到底部」按钮的位置，避免与输入框重叠
+  // 聊天框高度变化时同步底部留白与「滚动到底部」按钮位置；直接写 DOM，避免动画期间逐帧 React 重渲染
   useLayoutEffect(() => {
     const footer = footerRef.current
     if (!footer) {
       return
     }
-    const update = () => setFooterHeight(footer.offsetHeight)
+    const applyPadding = (height: number) => {
+      const column = contentRef.current
+      if (!column) {
+        return
+      }
+      if (isMobile && height > 0) {
+        column.style.paddingBottom = `${height + 16}px`
+      } else {
+        column.style.removeProperty('padding-bottom')
+      }
+    }
+    const update = () => {
+      const height = footer.offsetHeight
+      const changed = Math.abs(height - footerHeightRef.current) > 0.5
+      footerHeightRef.current = height
+      if (scrollButtonRef.current) {
+        scrollButtonRef.current.style.bottom = `${height + 16}px`
+      }
+      // 只在输入框接近展开状态时更新底部留白，折叠过程中保持稳定避免滚动反馈
+      if (proximityRef.current > 0.95) {
+        if (Math.abs(columnPadRef.current - height) > 0.5 || !isMobile) {
+          columnPadRef.current = height
+          applyPadding(height)
+          if (changed && stickyRef.current) {
+            scrollToBottom()
+          }
+        }
+      }
+    }
+    const align = () => {
+      applyPadding(columnPadRef.current)
+      if (stickyRef.current) {
+        scrollToBottom()
+      }
+    }
+    align()
     update()
     const observer = new ResizeObserver(update)
     observer.observe(footer)
     return () => observer.disconnect()
-  }, [])
+  }, [isMobile, scrollToBottom])
 
   // 切换版本后将选择器留在原位置，避免回答长短变化导致操作区跳出视口。
   useLayoutEffect(() => {
@@ -234,12 +312,20 @@ export const MessageList = ({
     previousSessionRef.current = session.id
     if (switched) {
       stickyRef.current = true
-      // 只有切换会话才直接贴底；同一会话新增/替换消息交给平滑跟随，
-      // 否则 DS 回源替换消息 id 时会把界面生硬地拽到底部。
+      entryPinRef.current = true
+      pinUntilRef.current = performance.now() + 1200
+      // 切换会话在首帧绘制前直接定位到底部，并锁定贴底直到用户主动触摸/滚动
+      jumpToBottom()
+      requestAnimationFrame(() => {
+        if (stickyRef.current) {
+          jumpToBottom()
+        }
+      })
+      return
+    }
+    if (entryPinRef.current) {
       jumpToBottom()
     }
-    // 同一会话内不再按 lastMessageId 主动滚动：消息替换/重新生成会让内容先变短，
-    // 手动贴底会表现为界面向上“抽搐”；真正的增长由 ResizeObserver 跟随。
   }, [session.id, lastMessageId, jumpToBottom])
 
   useEffect(closeSearchPanel, [session.id, lastMessageId])
@@ -262,7 +348,8 @@ export const MessageList = ({
     el.scrollTop = el.scrollHeight
     scrollTopRef.current = el.scrollTop
     setShowScrollButton(false)
-  }, [streaming, stopFollow])
+    updateComposerProximity(0)
+  }, [streaming, stopFollow, updateComposerProximity])
 
   const selectVersion = useCallback(
     (messageId: string, anchorTop: number) => {
@@ -270,6 +357,7 @@ export const MessageList = ({
         return
       }
       restoreScrollRef.current = { messageId, top: anchorTop }
+      entryPinRef.current = false
       stickyRef.current = false
       closeSearchPanel()
       selectMessageVersion(session.id, messageId)
@@ -288,22 +376,30 @@ export const MessageList = ({
     } else {
       el.scrollTop = scrollTopRef.current
     }
+    updateComposerProximity(scrollDistanceFromBottom())
     const onScroll = () => {
       scrollTopRef.current = el.scrollTop
+      const distance = scrollDistanceFromBottom()
+      updateComposerProximity(distance)
+      if (entryPinRef.current) {
+        stickyRef.current = true
+        setShowScrollButton(false)
+        return
+      }
       // 自动跟随本身也会触发 scroll，这不代表用户离开底部
       if (animatingRef.current) {
         return
       }
-      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < STICKY_THRESHOLD
-      // 只以「是否接近底部」为准：用户上滑后立刻停止跟随。
-      // 不再用方向判断，避免流式内容持续增高时反复把视图拽回底部（表现为抽搐）。
+      const nearBottom = distance <= STICKY_THRESHOLD
+      // 只以「是否接近页面底部」为准：用户上滑后立刻停止跟随。
       stickyRef.current = nearBottom
       setShowScrollButton(!nearBottom)
     }
     // 手指按下/滚轮滚动即视为用户接管：流式期间立即停止贴底，
     // 否则每帧新增内容都会把视图拉回底部，用户根本划不上去看清楚。
     const pauseFollow = () => {
-      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < STICKY_THRESHOLD
+      entryPinRef.current = false
+      const nearBottom = scrollDistanceFromBottom() <= STICKY_THRESHOLD
       if (!nearBottom || streamingRef.current) {
         stickyRef.current = false
         if (streamingRef.current) {
@@ -316,8 +412,12 @@ export const MessageList = ({
     const onTouchStart = () => {
       pauseFollow()
     }
+    const onMouseDown = () => {
+      entryPinRef.current = false
+    }
     const onWheel = (event: WheelEvent) => {
-      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < STICKY_THRESHOLD
+      entryPinRef.current = false
+      const nearBottom = scrollDistanceFromBottom() <= STICKY_THRESHOLD
       if (!nearBottom || event.deltaY < 0) {
         stickyRef.current = false
       }
@@ -325,13 +425,15 @@ export const MessageList = ({
     }
     el.addEventListener('scroll', onScroll, { passive: true })
     el.addEventListener('touchstart', onTouchStart, { passive: true })
+    el.addEventListener('mousedown', onMouseDown, { passive: true })
     el.addEventListener('wheel', onWheel, { passive: true })
     return () => {
       el.removeEventListener('scroll', onScroll)
       el.removeEventListener('touchstart', onTouchStart)
+      el.removeEventListener('mousedown', onMouseDown)
       el.removeEventListener('wheel', onWheel)
     }
-  }, [isMobile, scrollToBottom, stopFollow])
+  }, [isMobile, scrollToBottom, stopFollow, updateComposerProximity, scrollDistanceFromBottom])
 
   useEffect(() => stopFollow, [stopFollow])
 
@@ -359,7 +461,11 @@ export const MessageList = ({
     <ScrollToBottomContext.Provider value={scrollToBottom}>
       <div ref={isMobile ? undefined : scrollRef} className={styles.container}>
         <div ref={isMobile ? scrollRef : undefined} className={styles.scroll}>
-          <div ref={contentRef} className={styles.column} data-ds-selection-scope="">
+          <div
+            ref={contentRef}
+            className={styles.column}
+            data-ds-selection-scope=""
+          >
             {messages.map((message, index) =>
               message.role === 'user' ? (
                 <UserMessage
@@ -396,15 +502,22 @@ export const MessageList = ({
         </div>
         {showScrollButton ? (
           <button
+            ref={setScrollButtonRef}
             type="button"
             className={styles.scrollButton}
             aria-label={t('scrollToBottom')}
-            style={{ bottom: footerHeight + 16 }}
             onClick={() => {
               stickyRef.current = true
+              entryPinRef.current = true
               const el = scrollRef.current
               if (el) {
-                el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+                const target = Math.max(0, el.scrollHeight - el.clientHeight)
+                const canSmooth = 'scrollBehavior' in document.documentElement.style
+                if (canSmooth) {
+                  el.scrollTo({ top: target, behavior: 'smooth' })
+                } else {
+                  el.scrollTop = target
+                }
               }
               setShowScrollButton(false)
             }}
@@ -412,7 +525,9 @@ export const MessageList = ({
             <IconArrowDown20 />
           </button>
         ) : null}
-        <div ref={footerRef}>{footer}</div>
+        <div ref={footerRef} className={styles.footer}>
+          {footer}
+        </div>
       </div>
     </ScrollToBottomContext.Provider>
   )

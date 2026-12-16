@@ -7,7 +7,7 @@
   box-sizing: border-box;
   padding: 14px 18px calc(18px + env(safe-area-inset-bottom, 0px));
   border-radius: 20px 20px 0 0;
-  background: var(--dsw-alias-bg-l1, #fff);
+  background: var(--dsw-alias-bg-layer-2);
   box-shadow: 0 -6px 30px rgba(0, 0, 0, 0.16);
   transform: translateX(-50%);
 }
@@ -118,8 +118,8 @@
 }
 
 .more {
-  background: #eef1ff;
-  color: #4d6bfe;
+  background: var(--dsw-alias-button-ghost-active-fill);
+  color: var(--dsw-alias-brand-text);
 }
 
 .sheet {

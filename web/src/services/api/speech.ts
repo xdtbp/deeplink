@@ -5,13 +5,12 @@ import { isDsSource } from '../client/dsWeb.js'
 import type { InterfaceRef } from '../relay.js'
 import {
   authForInterface,
-  interfaceOptions,
   resolveDsSpeechRef,
   resolveServiceRefs,
+  resolveVoiceServiceRef,
 } from '../interfaceTargets.js'
 import {
   downloadLocalAsrModel,
-  ensureDefaultOfflineLocalAsr,
   LOCAL_DEFAULT_MODEL,
   localAsrStatus,
   localAsrSupported,
@@ -75,15 +74,11 @@ export const transcribe = async (
   audio: Blob,
   signal?: AbortSignal
 ): Promise<string> => {
-  const active = useSources.getState().activeSource
-  if (isDsSource(active) && resolveDsSpeechRef()?.kind === 'local') {
-    const offlineOnly = interfaceOptions().length === 0
-    const modelId = offlineOnly ? LOCAL_DEFAULT_MODEL : selectedLocalAsrModel()
+  const speechRef = resolveVoiceServiceRef()
+  if (speechRef.kind === 'local') {
+    const modelId = selectedLocalAsrModel() || LOCAL_DEFAULT_MODEL
     if (!localAsrSupported()) {
       return transcribeLocalAsr(audio, modelId, signal)
-    }
-    if (offlineOnly) {
-      ensureDefaultOfflineLocalAsr()
     }
     let status = localAsrStatus(modelId)
     if (!status.ready) {
@@ -95,7 +90,7 @@ export const transcribe = async (
         throw new Error(
           status.downloading
             ? '本地语音模型正在下载，请稍候再试'
-            : '本地语音模型下载失败，请到接口设置中重试'
+            : '本地语音模型下载失败，请稍后重试'
         )
       }
     }

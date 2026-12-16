@@ -53,7 +53,7 @@ export const SearchPanel = () => {
     return null
   }
   return (
-    <aside className={clsx(styles.panel, closing && styles.closing)}>
+    <aside className={clsx(styles.panel, closing && styles.closing)} data-ds-search-panel="">
       <div className={styles.header}>
         <div role="heading" className={styles.title}>
           {t('searchResult')}

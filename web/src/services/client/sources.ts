@@ -174,6 +174,9 @@ const beginRefresh = (id: SourceId): number => {
 const refreshCurrent = (id: SourceId, token: number): boolean =>
   (refreshTokens.get(id) ?? 0) === token
 
+/** 每个源的单飞刷新任务：并发触发时复用同一个请求，避免互相覆盖 */
+const inFlightRefresh = new Map<SourceId, { force: boolean; promise: Promise<void> }>()
+
 const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
 
 /**
@@ -211,12 +214,21 @@ export const useSources = create<SourcesState>((set, get) => ({
   balance: {},
 
   connect: async () => {
+    log.info('client', '连接客户端数据源', {
+      hasServer: hasClientServer(),
+      activeSource: get().activeSource,
+      loading: get().loading,
+    })
     if (!hasClientServer()) {
       const sources = mergeNativeSources([LOCAL_SOURCE])
       const active = get().activeSource
       const exists = sources.some((item) => item.id === active)
       const next = exists ? active : 'local'
       writeActive(next)
+      log.info('client', '本地模式数据源就绪', {
+        activeSource: next,
+        sources: sources.map((item) => item.id),
+      })
       set({
         ready: true,
         loading: false,
@@ -240,6 +252,12 @@ export const useSources = create<SourcesState>((set, get) => ({
       const sources = mergeNativeSources(Array.isArray(bootstrap.sources) ? bootstrap.sources : [LOCAL_SOURCE])
       const active = get().activeSource
       const exists = sources.some((item) => item.id === active)
+      const nextSource = exists ? active : (bootstrap.defaults?.source ?? sources[0]?.id ?? 'local')
+      log.info('client', '客户端启动信息加载成功', {
+        activeSource: nextSource,
+        sources: sources.map((item) => item.id),
+        serverVersion: bootstrap.server?.version ?? '',
+      })
       set({
         ready: true,
         loading: false,
@@ -249,7 +267,7 @@ export const useSources = create<SourcesState>((set, get) => ({
         identity: bootstrap.identity ?? null,
         serverName: bootstrap.server?.name ?? '',
         serverVersion: bootstrap.server?.version ?? '',
-        activeSource: exists ? active : (bootstrap.defaults?.source ?? sources[0]?.id ?? 'local'),
+        activeSource: nextSource,
       })
       // 本地 DS 账号不依赖中继：不在首屏连接里等 bootstrap，
       // 由 App 启动时直接触发一次拉取，避免中继慢/离线时侧边栏空白。
@@ -258,7 +276,7 @@ export const useSources = create<SourcesState>((set, get) => ({
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      log.warn('client', '加载客户端启动信息失败', { error: message })
+      log.warn('client', '加载客户端启动信息失败', { error: message, activeSource: get().activeSource })
       // 中继离线时仍然保留本地与本地 DS 账号，拉取到本地不依赖中继
       const sources = mergeNativeSources([LOCAL_SOURCE])
       const active = get().activeSource
@@ -317,6 +335,7 @@ export const useSources = create<SourcesState>((set, get) => ({
     if (get().activeSource === id) {
       return
     }
+    log.info('client', '切换数据源', { from: get().activeSource, to: id })
     writeActive(id)
     set((state) => ({
       activeSource: id,
@@ -364,176 +383,331 @@ export const useSources = create<SourcesState>((set, get) => ({
     const id = source ?? get().activeSource
     const native = isNativeDsSource(id)
     if (id === 'local' || (!hasClientServer() && !native)) {
+      log.info('sessions', '跳过刷新会话列表', {
+        source: id,
+        reason: id === 'local' ? 'local' : 'no-client-server',
+      })
       return
     }
-    const token = beginRefresh(id)
-    const scheduleEmptyRetry = () => {
-      const count = (emptyRetryCounts.get(id) ?? 0) + 1
-      if (count > 2 || emptyRetryTimers.has(id)) {
+    const force = options?.force === true
+    // 同一源同时只保留一个刷新任务：避免旧请求成功结果被更新但失败的请求按版本号丢弃
+    for (;;) {
+      const running = inFlightRefresh.get(id)
+      if (!running) {
+        break
+      }
+      log.info('sessions', '刷新已在进行，等待复用', {
+        source: id,
+        native,
+        force,
+        runningForce: running.force,
+      })
+      await running.promise
+      if (!force || running.force) {
         return
       }
-      emptyRetryCounts.set(id, count)
-      const timer = window.setTimeout(() => {
-        emptyRetryTimers.delete(id)
-        const state = get()
-        if (state.activeSource !== id) {
-          emptyRetryCounts.delete(id)
+    }
+    const entry: { force: boolean; promise: Promise<void> } = {
+      force,
+      promise: Promise.resolve(),
+    }
+    inFlightRefresh.set(id, entry)
+    entry.promise = (async () => {
+      const startedAt = Date.now()
+      const token = beginRefresh(id)
+      const existingItems = get().sessions[id]?.items.length ?? 0
+      log.info('sessions', '开始刷新会话列表', {
+        source: id,
+        native,
+        force,
+        existingItems,
+      })
+      const scheduleEmptyRetry = (reason: string) => {
+        const count = (emptyRetryCounts.get(id) ?? 0) + 1
+        if (count > 2 || emptyRetryTimers.has(id)) {
+          log.warn('sessions', '不再自动重试会话列表', { source: id, native, reason, count })
           return
         }
-        void state.refreshSessions(id, { force: true })
-      }, count === 1 ? 5000 : 12000)
-      emptyRetryTimers.set(id, timer)
-    }
-    set((state) => ({
-      sessions: {
-        ...state.sessions,
-        [id]: { ...(state.sessions[id] ?? emptySessions()), loading: true, error: '' },
-      },
-    }))
-    try {
-      if (native) {
-        let page = await fetchDsWebList(id)
-        // 官方列表偶发返回空页（限流 / 网关抖动）：多试两次，别把已有历史清空。
-        // 只有确实一直为空时才接受空列表，避免「偶发刷不出历史 → 只能切账号恢复」。
-        for (const delay of [700, 1600]) {
-          if (page.items.length > 0) {
-            break
+        emptyRetryCounts.set(id, count)
+        const delay = count === 1 ? 5000 : 12000
+        log.warn('sessions', '安排自动重试会话列表', { source: id, native, reason, count, delay })
+        const timer = window.setTimeout(() => {
+          emptyRetryTimers.delete(id)
+          const state = get()
+          log.info('sessions', '触发自动重试会话列表', {
+            source: id,
+            active: state.activeSource,
+            count,
+          })
+          if (state.activeSource !== id) {
+            emptyRetryCounts.delete(id)
+            return
           }
-          await sleep(delay)
-          try {
-            const retry = await fetchDsWebList(id)
-            if (retry.items.length > 0) {
-              page = retry
-              break
+          void state.refreshSessions(id, { force: true })
+        }, delay)
+        emptyRetryTimers.set(id, timer)
+      }
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [id]: { ...(state.sessions[id] ?? emptySessions()), loading: true, error: '' },
+        },
+      }))
+      try {
+        if (native) {
+          let page: { items: SessionListItem[]; nextCursor: string; sourceLabel: string } | null = null
+          let lastError = ''
+          const delays = [0, 700, 1600]
+          for (let attempt = 0; attempt < delays.length; attempt += 1) {
+            const delay = delays[attempt]
+            if (delay > 0) {
+              log.warn('sessions', '原生 DS 列表重试等待', {
+                source: id,
+                attempt: attempt + 1,
+                delay,
+                lastError,
+              })
+              await sleep(delay)
             }
-          } catch {
-            // 保留首次结果，交给下面的缓存兜底
+            try {
+              const next = await fetchDsWebList(id)
+              log.info('sessions', '原生 DS 列表返回', {
+                source: id,
+                attempt: attempt + 1,
+                items: next.items.length,
+                hasCursor: Boolean(next.nextCursor),
+                ms: Date.now() - startedAt,
+              })
+              if (!page || next.items.length > 0) {
+                page = next
+              }
+              if (next.items.length > 0) {
+                break
+              }
+            } catch (error) {
+              lastError = error instanceof Error ? error.message : String(error)
+              log.warn('sessions', '原生 DS 列表请求失败', {
+                source: id,
+                attempt: attempt + 1,
+                error: lastError,
+              })
+            }
+          }
+          if (!refreshCurrent(id, token)) {
+            log.warn('sessions', '丢弃过期刷新结果', {
+              source: id,
+              native,
+              token,
+              currentToken: refreshTokens.get(id),
+            })
+            return
+          }
+          if (!page || !page.items.length) {
+            const latest = get().sessions[id] ?? emptySessions()
+            const kept = latest.items.length
+            if (lastError) {
+              log.error('sessions', '原生 DS 会话列表刷新失败', {
+                source: id,
+                error: lastError,
+                kept,
+                ms: Date.now() - startedAt,
+              })
+            } else {
+              log.warn('sessions', '原生 DS 会话列表返回空页', {
+                source: id,
+                kept,
+                ms: Date.now() - startedAt,
+              })
+            }
+            set((state) => ({
+              sessions: {
+                ...state.sessions,
+                [id]: {
+                  ...(state.sessions[id] ?? latest),
+                  loading: false,
+                  error: kept > 0 ? '' : lastError,
+                  stale: kept > 0,
+                  loadingMore: false,
+                },
+              },
+            }))
+            scheduleEmptyRetry(lastError ? 'request-failed' : 'empty-page')
+            return
+          }
+          clearEmptyRetry(id)
+          const items = page.items
+          const nextCursor = page.nextCursor || ''
+          log.info('sessions', '原生 DS 会话列表刷新成功', {
+            source: id,
+            items: items.length,
+            hasCursor: Boolean(nextCursor),
+            ms: Date.now() - startedAt,
+          })
+          set((state) => ({
+            sessions: {
+              ...state.sessions,
+              [id]: {
+                items,
+                total: items.length,
+                loading: false,
+                error: '',
+                refreshedAt: Date.now(),
+                stale: false,
+                nextCursor: nextCursor || null,
+                loadingMore: false,
+              },
+            },
+            sources: state.sources.map((item) =>
+              item.id === id
+                ? { ...item, sessionCount: items.length, label: page?.sourceLabel || item.label }
+                : item
+            ),
+          }))
+          return
+        }
+        const request = () =>
+          clientRequest<{
+            sessions: SessionListItem[]
+            total: number
+            refreshedAt: number
+            stale: boolean
+            nextCursor?: string
+          }>(
+            withQuery('/api/v1/client/sessions', {
+              source: id,
+              refresh: force ? 'force' : 'auto',
+              limit: 200,
+            }),
+            { timeoutMs: 30000 }
+          )
+        let data = await request()
+        let items = Array.isArray(data.sessions) ? data.sessions : []
+        log.info('sessions', '远端会话列表返回', {
+          source: id,
+          items: items.length,
+          total: data.total ?? 0,
+          ms: Date.now() - startedAt,
+        })
+        if (items.length === 0) {
+          // 服务端偶发返回空页时先重试一次，避免把已有列表清空
+          log.warn('sessions', '远端会话列表为空，重试一次', { source: id })
+          await sleep(600)
+          try {
+            data = await request()
+            items = Array.isArray(data.sessions) ? data.sessions : []
+            log.info('sessions', '远端会话列表重试返回', {
+              source: id,
+              items: items.length,
+              total: data.total ?? 0,
+              ms: Date.now() - startedAt,
+            })
+          } catch (error) {
+            log.warn('sessions', '远端会话列表重试失败', {
+              source: id,
+              error: error instanceof Error ? error.message : String(error),
+            })
           }
         }
         if (!refreshCurrent(id, token)) {
+          log.warn('sessions', '丢弃过期刷新结果', {
+            source: id,
+            native,
+            token,
+            currentToken: refreshTokens.get(id),
+          })
           return
         }
-        if (!page.items.length) {
+        if (items.length === 0) {
           const latest = get().sessions[id] ?? emptySessions()
+          const kept = latest.items.length
+          log.warn('sessions', '远端会话列表返回空页', { source: id, kept, ms: Date.now() - startedAt })
           set((state) => ({
             sessions: {
               ...state.sessions,
               [id]: {
                 ...(state.sessions[id] ?? latest),
                 loading: false,
-                stale: latest.items.length > 0,
+                stale: kept > 0,
                 loadingMore: false,
               },
             },
           }))
-          scheduleEmptyRetry()
+          scheduleEmptyRetry('empty-page')
           return
         }
         clearEmptyRetry(id)
-        const items = page.items
-        const nextCursor = page.nextCursor || ''
+        log.info('sessions', '远端会话列表刷新成功', {
+          source: id,
+          items: items.length,
+          total: data.total ?? items.length,
+          ms: Date.now() - startedAt,
+        })
         set((state) => ({
           sessions: {
             ...state.sessions,
             [id]: {
               items,
-              total: items.length,
+              total: data.total ?? items.length,
               loading: false,
               error: '',
-              refreshedAt: Date.now(),
-              stale: false,
-              nextCursor: nextCursor || null,
+              refreshedAt: data.refreshedAt ?? Date.now(),
+              stale: data.stale === true,
+              nextCursor: data.nextCursor || null,
               loadingMore: false,
             },
           },
           sources: state.sources.map((item) =>
-            item.id === id
-              ? { ...item, sessionCount: items.length, label: page.sourceLabel || item.label }
-              : item
+            item.id === id ? { ...item, sessionCount: data.total ?? item.sessionCount } : item
           ),
         }))
-        return
-      }
-      const request = () =>
-        clientRequest<{
-          sessions: SessionListItem[]
-          total: number
-          refreshedAt: number
-          stale: boolean
-          nextCursor?: string
-        }>(
-          withQuery('/api/v1/client/sessions', {
+      } catch (error) {
+        if (!refreshCurrent(id, token)) {
+          log.warn('sessions', '丢弃过期刷新异常', {
             source: id,
-            refresh: options?.force ? 'force' : 'auto',
-            limit: 200,
-          }),
-          { timeoutMs: 30000 }
-        )
-      let data = await request()
-      let items = Array.isArray(data.sessions) ? data.sessions : []
-      if (items.length === 0) {
-        // 服务端偶发返回空页时先重试一次，避免把已有列表清空
-        await sleep(600)
-        try {
-          data = await request()
-          items = Array.isArray(data.sessions) ? data.sessions : []
-        } catch {
-          // 保持空结果，下面走缓存兜底
+            native,
+            token,
+            currentToken: refreshTokens.get(id),
+          })
+          return
         }
-      }
-      if (!refreshCurrent(id, token)) {
-        return
-      }
-      if (items.length === 0) {
+        const message = error instanceof Error ? error.message : String(error)
         const latest = get().sessions[id] ?? emptySessions()
+        const kept = latest.items.length
+        log.error('sessions', '刷新会话列表失败', {
+          source: id,
+          native,
+          error: message,
+          kept,
+          ms: Date.now() - startedAt,
+        })
         set((state) => ({
           sessions: {
             ...state.sessions,
             [id]: {
-              ...(state.sessions[id] ?? latest),
+              ...(state.sessions[id] ?? emptySessions()),
               loading: false,
-              stale: latest.items.length > 0,
               loadingMore: false,
+              error: kept > 0 ? '' : message,
+              stale: kept > 0 ? true : latest.stale,
             },
           },
         }))
-        scheduleEmptyRetry()
-        return
+        scheduleEmptyRetry('request-failed')
+        if (error instanceof ClientApiError && error.code === 'source_disabled') {
+          void get().refreshSources()
+        }
+      } finally {
+        if (inFlightRefresh.get(id) === entry) {
+          inFlightRefresh.delete(id)
+        }
+        log.info('sessions', '刷新会话列表流程结束', {
+          source: id,
+          native,
+          ms: Date.now() - startedAt,
+        })
       }
-      clearEmptyRetry(id)
-      set((state) => ({
-        sessions: {
-          ...state.sessions,
-          [id]: {
-            items,
-            total: data.total ?? items.length,
-            loading: false,
-            error: '',
-            refreshedAt: data.refreshedAt ?? Date.now(),
-            stale: data.stale === true,
-            nextCursor: data.nextCursor || null,
-            loadingMore: false,
-          },
-        },
-        sources: state.sources.map((item) =>
-          item.id === id ? { ...item, sessionCount: data.total ?? item.sessionCount } : item
-        ),
-      }))
-    } catch (error) {
-      if (!refreshCurrent(id, token)) {
-        return
-      }
-      const message = error instanceof Error ? error.message : String(error)
-      set((state) => ({
-        sessions: {
-          ...state.sessions,
-          [id]: { ...(state.sessions[id] ?? emptySessions()), loading: false, error: message },
-        },
-      }))
-      if (error instanceof ClientApiError && error.code === 'source_disabled') {
-        void get().refreshSources()
-      }
-    }
+    })()
+    await entry.promise
   },
 
   loadMoreSessions: async (source) => {
@@ -728,6 +902,7 @@ export const useSources = create<SourcesState>((set, get) => ({
 
   refreshActive: async () => {
     const id = get().activeSource
+    log.info('client', '刷新当前数据源', { source: id, ready: get().ready })
     if (id === 'local') {
       return
     }

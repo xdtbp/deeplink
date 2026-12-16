@@ -397,7 +397,7 @@ export const InterfaceTour = () => {
   })()
 
   return (
-    <div className={styles.overlay} role="dialog" aria-modal="true">
+    <div className={styles.overlay} data-ds-tour="" role="dialog" aria-modal="true">
       {ready ? (
         hole ? (
           <div key={`hole-${step.key}`} className={styles.hole} style={hole} />

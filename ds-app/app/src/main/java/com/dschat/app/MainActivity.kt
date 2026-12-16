@@ -142,11 +142,19 @@ class MainActivity : Activity() {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
 
         webView = WebView(this)
-        // 启动瞬间就跟随系统明暗，别再铺一层白（暗色下会像闪光弹）
+        try {
+            // 提高当前窗口 WebView 渲染进程优先级，减少切换会话/流式渲染时的掉帧
+            webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+        } catch (_: Throwable) {
+        }
+        // 启动瞬间跟随上次主题（没有记录时跟随系统），别再铺一层白（暗色下会像闪光弹）
         val nightMode =
             resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
+        val systemDark = nightMode == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val startDark = getSharedPreferences(PREFS, MODE_PRIVATE)
+            .getBoolean(KEY_LAST_DARK, systemDark)
         val startColor =
-            if (nightMode == android.content.res.Configuration.UI_MODE_NIGHT_YES) {
+            if (startDark) {
                 Color.parseColor("#151517")
             } else {
                 Color.WHITE
@@ -181,7 +189,11 @@ class MainActivity : Activity() {
                 }
             },
         )
-        localAccounts = LocalAccounts(this) { event, json -> emitLocalEvent(event, json) }
+        localAccounts = LocalAccounts(
+            this,
+            { event, json -> emitLocalEvent(event, json) },
+            { tag, message -> record(tag, message) },
+        )
 
         webView.addJavascriptInterface(MediaBridge(), "AndroidMedia")
         webView.addJavascriptInterface(ThemeBridge(), "AndroidTheme")
@@ -502,8 +514,21 @@ class MainActivity : Activity() {
             "dsAction" -> "__dsDsAction"
             else -> return
         }
+        val requestId = json.optString("requestId", "")
+        val ok = json.optBoolean("ok", true)
+        val itemCount = json.optJSONArray("items")?.length() ?: -1
+        val error = json.optString("error", "")
+        record(
+            "bridge",
+            "emit $event req=$requestId ok=$ok items=$itemCount eventLen=${json.toString().length}" +
+                if (error.isNotBlank()) " error=${error.take(160)}" else ""
+        )
         runOnUiThread {
-            webView.evaluateJavascript("window.$function && window.$function($json)", null)
+            try {
+                webView.evaluateJavascript("window.$function && window.$function($json)", null)
+            } catch (e: Exception) {
+                record("bridge", "emit-fail $event req=$requestId ${e.message}")
+            }
         }
     }
 
@@ -1011,13 +1036,20 @@ class MainActivity : Activity() {
                 val color = try {
                     Color.parseColor(background)
                 } catch (_: Exception) {
-                    if (dark) Color.parseColor("#171717") else Color.WHITE
+                    if (dark) Color.parseColor("#151517") else Color.WHITE
                 }
+                getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_LAST_DARK, dark)
+                    .apply()
                 window.setBackgroundDrawable(ColorDrawable(color))
+                window.decorView.setBackgroundColor(color)
                 webView.setBackgroundColor(color)
                 if (::rootView.isInitialized) rootView.setBackgroundColor(color)
-                window.statusBarColor = Color.TRANSPARENT
-                window.navigationBarColor = Color.TRANSPARENT
+                // 透明状态栏/导航栏在部分 ROM 上会露出窗口的默认白底；直接用页面底色，
+                // 同时保证输入法弹出动画和圆角边缘看到的也是主题色
+                window.statusBarColor = color
+                window.navigationBarColor = color
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
                 controller.isAppearanceLightStatusBars = !dark
                 controller.isAppearanceLightNavigationBars = !dark
@@ -1749,29 +1781,24 @@ class MainActivity : Activity() {
         @android.webkit.JavascriptInterface
         fun storageInfo(requestId: String) {
             Thread {
-                fun sizeOf(file: java.io.File): Long {
-                    if (!file.exists()) return 0L
-                    if (file.isFile) return file.length()
-                    var sum = 0L
-                    file.listFiles()?.forEach { child -> sum += sizeOf(child) }
-                    return sum
-                }
                 try {
                     val dataDir = java.io.File(applicationInfo.dataDir)
-                    val webview = sizeOf(java.io.File(dataDir, "app_webview"))
-                    val webviewDefault = java.io.File(dataDir, "app_webview/Default")
-                    val cacheBytes =
-                        sizeOf(cacheDir) +
-                            sizeOf(java.io.File(dataDir, "code_cache")) +
-                            sizeOf(java.io.File(webviewDefault, "Cache")) +
-                            sizeOf(java.io.File(webviewDefault, "Code Cache")) +
-                            sizeOf(java.io.File(webviewDefault, "GPUCache"))
+                    val webview = sizeOfTree(java.io.File(dataDir, "app_webview"))
+                    val webDirs = webCacheDirs(dataDir)
+                    val cacheBytes = webDirs.sumOf { sizeOfTree(it) }
+                    val cacheDirPath = cacheDir.canonicalPath + java.io.File.separator
+                    val webInCacheDir = webDirs
+                        .filter { it.canonicalPath.startsWith(cacheDirPath) }
+                        .sumOf { sizeOfTree(it) }
+                    val tempCacheBytes =
+                        (sizeOfTree(cacheDir) - webInCacheDir).coerceAtLeast(0L)
                     val json = org.json.JSONObject()
                         .put("requestId", requestId)
                         .put("ok", true)
-                        .put("total", sizeOf(dataDir))
+                        .put("total", sizeOfTree(dataDir))
                         .put("webview", webview)
                         .put("cache", cacheBytes)
+                        .put("tempCache", tempCacheBytes)
                         .put("asr", localAsr.totalBytes())
                     runOnUiThread {
                         webView.evaluateJavascript(
@@ -1796,13 +1823,90 @@ class MainActivity : Activity() {
         }
 
         @android.webkit.JavascriptInterface
-        fun clearWebCache() {
+        fun clearWebCache(requestId: String) {
             runOnUiThread {
                 try {
                     webView.clearCache(true)
                 } catch (_: Exception) {
                 }
+                try {
+                    dsEngine?.clearCache()
+                } catch (_: Exception) {
+                }
+                // Service Worker 的 CacheStorage 也通过页面 API 清一次
+                try {
+                    webView.evaluateJavascript(
+                        "(function(){try{if(window.caches){caches.keys().then(function(ks){ks.forEach(function(k){caches.delete(k)})})}}catch(e){}})()",
+                        null,
+                    )
+                } catch (_: Exception) {
+                }
+                Thread {
+                    // 等 WebView 自己的 clearCache 落盘后再清理磁盘缓存目录；多轮重试避免并发写入导致残留
+                    try {
+                        Thread.sleep(180)
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        val dataDir = java.io.File(applicationInfo.dataDir)
+                        val cleared = clearCacheDirsWithRetry { webCacheDirs(dataDir) }
+                        val json = org.json.JSONObject()
+                            .put("requestId", requestId)
+                            .put("ok", true)
+                            .put("freed", cleared.first)
+                            .put("cache", cleared.second)
+                        runOnUiThread {
+                            webView.evaluateJavascript(
+                                "window.__dsWebCacheCleared && window.__dsWebCacheCleared($json)",
+                                null,
+                            )
+                        }
+                    } catch (e: Exception) {
+                        val json = org.json.JSONObject()
+                            .put("requestId", requestId)
+                            .put("ok", false)
+                            .put("error", e.message ?: "清理失败")
+                        runOnUiThread {
+                            webView.evaluateJavascript(
+                                "window.__dsWebCacheCleared && window.__dsWebCacheCleared($json)",
+                                null,
+                            )
+                        }
+                    }
+                }.start()
             }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun clearTempCache(requestId: String) {
+            Thread {
+                try {
+                    val dataDir = java.io.File(applicationInfo.dataDir)
+                    val cleared = clearCacheDirsWithRetry { tempCacheDirs(dataDir) }
+                    val json = org.json.JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", true)
+                        .put("freed", cleared.first)
+                        .put("tempCache", cleared.second)
+                    runOnUiThread {
+                        webView.evaluateJavascript(
+                            "window.__dsTempCacheCleared && window.__dsTempCacheCleared($json)",
+                            null,
+                        )
+                    }
+                } catch (e: Exception) {
+                    val json = org.json.JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", false)
+                        .put("error", e.message ?: "清理失败")
+                    runOnUiThread {
+                        webView.evaluateJavascript(
+                            "window.__dsTempCacheCleared && window.__dsTempCacheCleared($json)",
+                            null,
+                        )
+                    }
+                }
+            }.start()
         }
 
         /** 图片保存：直接进系统相册，不弹保存位置选择器 */
@@ -1922,6 +2026,101 @@ class MainActivity : Activity() {
             } catch (_: Exception) {
             }
         }.start()
+    }
+
+    /** 只统计/清理真正的 WebView 缓存目录，避免把照片、更新包等临时文件算作网页缓存 */
+    private fun webCacheDirs(dataDir: java.io.File): List<java.io.File> {
+        val result = mutableListOf<java.io.File>()
+        result.add(java.io.File(cacheDir, "WebView"))
+        result.add(java.io.File(cacheDir, "org.chromium.android_webview"))
+        result.add(java.io.File(cacheDir, "webview_cache"))
+        result.add(java.io.File(cacheDir, "http-cache"))
+        val defaultDir = java.io.File(dataDir, "app_webview/Default")
+        defaultDir.listFiles()?.forEach { child ->
+            if (child.isDirectory && child.name.contains("Cache", ignoreCase = true)) {
+                result.add(child)
+            }
+        }
+        result.add(java.io.File(defaultDir, "HTTP Cache"))
+        result.add(java.io.File(defaultDir, "Service Worker/CacheStorage"))
+        result.add(java.io.File(defaultDir, "Service Worker/ScriptCache"))
+        result.add(java.io.File(dataDir, "app_webview/GPUCache"))
+        result.add(java.io.File(dataDir, "code_cache"))
+        return result.distinctBy { it.canonicalPath }
+    }
+
+    /** cacheDir 里除 WebView 缓存之外的临时文件（照片缩略图、更新包、临时打开文件等） */
+    private fun tempCacheDirs(dataDir: java.io.File): List<java.io.File> {
+        val webNames = setOf(
+            "WebView",
+            "org.chromium.android_webview",
+            "webview_cache",
+            "http-cache",
+        )
+        val result = mutableListOf<java.io.File>()
+        cacheDir.listFiles()?.forEach { child ->
+            if (child.name !in webNames) {
+                result.add(child)
+            }
+        }
+        return result
+    }
+
+    /** 多轮重试清理缓存目录，返回（释放字节数, 剩余字节数） */
+    private fun clearCacheDirsWithRetry(dirsProvider: () -> List<java.io.File>): Pair<Long, Long> {
+        val initial = dirsProvider().sumOf { sizeOfTree(it) }
+        var remaining = initial
+        for (pass in 0 until 6) {
+            for (dir in dirsProvider()) {
+                deleteChildren(dir)
+            }
+            remaining = dirsProvider().sumOf { sizeOfTree(it) }
+            if (remaining <= 0L) {
+                break
+            }
+            if (pass < 5) {
+                try {
+                    Thread.sleep(if (pass == 0) 140L else 240L)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        val freed = (initial - remaining).coerceAtLeast(0L)
+        return freed to remaining
+    }
+
+    private fun sizeOfTree(file: java.io.File): Long {
+        if (!file.exists()) return 0L
+        if (file.isFile) return file.length()
+        var sum = 0L
+        file.listFiles()?.forEach { child -> sum += sizeOfTree(child) }
+        return sum
+    }
+
+    /** 清空目录内容但保留目录本身，避免正在运行的 WebView 丢失路径 */
+    private fun deleteChildren(dir: java.io.File) {
+        if (!dir.exists()) return
+        if (dir.isFile) {
+            deleteFileBestEffort(dir)
+            return
+        }
+        dir.listFiles()?.forEach { child ->
+            if (child.isDirectory) {
+                deleteChildren(child)
+                child.delete()
+            } else {
+                deleteFileBestEffort(child)
+            }
+        }
+    }
+
+    private fun deleteFileBestEffort(file: java.io.File) {
+        if (file.delete()) return
+        try {
+            file.setWritable(true)
+            file.delete()
+        } catch (_: Exception) {
+        }
     }
 
     private var shareRenderWebView: WebView? = null
@@ -2617,6 +2816,7 @@ class MainActivity : Activity() {
         private const val REQ_MIC = 1005
         private const val PREFS = "ds_settings"
         private const val KEY_WEBVIEW_DEBUG = "webview_debug"
+        private const val KEY_LAST_DARK = "last_dark"
         private const val REQ_APP_PERMISSION = 1006
         private const val REQ_DS_LOGIN = 1007
         private const val RECORD_RATE = 16000

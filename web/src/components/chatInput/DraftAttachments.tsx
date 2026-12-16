@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { memo } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { useUploads, type UploadTask } from '../../services/attachments.js'
 import type { DraftAttachment } from '../../services/chat/drafts.js'
@@ -11,6 +11,8 @@ import styles from './ChatInput.module.css'
 const UPLOADING: UploadTask = { status: 'uploading' }
 
 /** 列表只随草稿附件变化更新；每张卡片独立订阅自己的上传状态。 */
+const REMOVE_ANIM_MS = 300
+
 export const DraftAttachments = memo(function DraftAttachments({
   items,
   onRetry,
@@ -22,20 +24,63 @@ export const DraftAttachments = memo(function DraftAttachments({
   onRemove: (id: string) => void
   onPreview: (item: DraftAttachment) => void
 }) {
+  const [, setLeaving] = useState<string[]>([])
+  const leavingRef = useRef<Set<string>>(new Set())
+  const timersRef = useRef(new Map<string, number>())
+  const pendingRef = useRef(new Map<string, () => void>())
+
+  useEffect(() => {
+    const timers = timersRef.current
+    const pending = pendingRef.current
+    return () => {
+      for (const [id, timer] of timers) {
+        window.clearTimeout(timer)
+        pending.get(id)?.()
+      }
+      timers.clear()
+      pending.clear()
+    }
+  }, [])
+
+  const requestRemove = (id: string, remove: () => void) => {
+    if (leavingRef.current.has(id)) {
+      return
+    }
+    leavingRef.current.add(id)
+    setLeaving((prev) => [...prev, id])
+    pendingRef.current.set(id, remove)
+    const timer = window.setTimeout(() => {
+      timersRef.current.delete(id)
+      pendingRef.current.delete(id)
+      leavingRef.current.delete(id)
+      setLeaving((prev) => prev.filter((item) => item !== id))
+      remove()
+    }, REMOVE_ANIM_MS)
+    timersRef.current.set(id, timer)
+  }
+
   if (items.length === 0) {
     return null
   }
+  const collapsing = items.every((item) => leavingRef.current.has(item.id))
   return (
-    <div className={styles.attachments}>
-      {items.map((item) => (
-        <AttachmentItem
-          key={item.id}
-          item={item}
-          onRetry={() => onRetry(item.id)}
-          onRemove={() => onRemove(item.id)}
-          onPreview={() => onPreview(item)}
-        />
-      ))}
+    <div className={clsx(styles.attachments, collapsing && styles.attachmentsCollapsing)}>
+      {items.map((item) => {
+        const isLeaving = leavingRef.current.has(item.id)
+        return (
+          <div
+            key={item.id}
+            className={clsx(styles.attachmentSlot, isLeaving && styles.attachmentSlotLeaving)}
+          >
+            <AttachmentItem
+              item={item}
+              onRetry={() => onRetry(item.id)}
+              onRemove={() => requestRemove(item.id, () => onRemove(item.id))}
+              onPreview={() => onPreview(item)}
+            />
+          </div>
+        )
+      })}
     </div>
   )
 })

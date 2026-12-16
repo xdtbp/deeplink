@@ -20,7 +20,13 @@
   outline: none;
   transition:
     background-color var(--ds-transition-duration) var(--ds-ease-in-out),
-    color var(--ds-transition-duration) var(--ds-ease-in-out);
+    color var(--ds-transition-duration) var(--ds-ease-in-out),
+    box-shadow var(--ds-transition-duration) var(--ds-ease-in-out),
+    transform 0.14s cubic-bezier(0.22, 1.2, 0.36, 1);
+
+  &:active:not(:disabled) {
+    transform: scale(0.97);
+  }
 
   &:hover:not(:disabled) {
     background: var(--dsw-alias-interactive-bg-hover-accent);
@@ -75,6 +81,20 @@
     0 0 1px 0 rgba(0, 0, 0, 0.2),
     0 0 4px 0 rgba(0, 0, 0, 0.02),
     0 12px 32px 0 rgba(0, 0, 0, 0.08);
+  transform-origin: top right;
+  animation: selectMenuIn 0.18s cubic-bezier(0.22, 0.8, 0.28, 1) both;
+}
+
+@keyframes selectMenuIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .option {
@@ -96,5 +116,9 @@
 
   &:hover {
     background: var(--dsw-alias-interactive-bg-hover);
+  }
+
+  &:active {
+    background: var(--dsw-alias-interactive-bg-active);
   }
 }

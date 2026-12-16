@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import qrcode from 'qrcode-generator'
-import logo from '../../assets/deepseek.svg'
+import logo from '../../assets/deepseek-logo.png'
 import { useTranslate } from '../../i18n/index.js'
 import type { Source } from '../../services/chat/view.js'
 import type { SharePayload } from '../../services/client/sharePayload.js'
@@ -95,8 +95,7 @@ export const ShareRenderPage = () => {
   return (
     <div ref={pageRef} className={styles.page}>
       <div className={styles.brand}>
-        <img className={styles.logo} src={logo} alt="" />
-        <span>deepseek</span>
+        <img className={styles.logo} src={logo} alt="deepseek" />
       </div>
       {payload.groups.map((group, index) => {
         const sources: Source[] = group.sources.map((source, sourceIndex) => ({

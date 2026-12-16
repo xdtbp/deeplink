@@ -2,7 +2,7 @@
   --message-list-max-width: 840px;
   --message-list-padding-horizontal: 38px;
   /* 聊天区域左右页边距；设置页可覆盖，仅在 SessionView 内生效 */
-  --chat-page-margin: 19px;
+  --chat-page-margin: 20px;
 }
 
 @media (max-width: 1023px) {
@@ -14,7 +14,7 @@
 
 @media (max-width: 767px) {
   :root {
-    --chat-page-margin: 13.5px;
+    --chat-page-margin: 20px;
   }
 }
 

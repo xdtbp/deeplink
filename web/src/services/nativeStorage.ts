@@ -5,7 +5,8 @@
 
 type Bridge = {
   storageInfo?: (requestId: string) => void
-  clearWebCache?: () => void
+  clearWebCache?: (requestId: string) => void
+  clearTempCache?: (requestId: string) => void
 }
 
 type Payload = {
@@ -14,6 +15,7 @@ type Payload = {
   total?: number
   webview?: number
   cache?: number
+  tempCache?: number
   asr?: number
   error?: string
 }
@@ -22,6 +24,7 @@ export type NativeStorage = {
   total: number
   webview: number
   cache: number
+  tempCache: number
   asr: number
 }
 
@@ -29,16 +32,57 @@ const bridge = (): Bridge | undefined =>
   (window as unknown as { AndroidFile?: Bridge }).AndroidFile
 
 const waiters = new Map<string, (payload: Payload) => void>()
+export type ClearWebCacheResult = { freed: number; cache: number }
+export type ClearTempCacheResult = { freed: number; tempCache: number }
+const clearWaiters = new Map<string, (payload: ClearWebCacheResult | null) => void>()
+const tempClearWaiters = new Map<string, (payload: ClearTempCacheResult | null) => void>()
 let seq = 0
 
 const installSink = () => {
-  ;(window as unknown as { __dsStorageInfo?: (payload: Payload) => void }).__dsStorageInfo = (
-    payload
-  ) => {
+  const holder = window as unknown as {
+    __dsStorageInfo?: (payload: Payload) => void
+    __dsWebCacheCleared?: (payload: {
+      requestId?: string
+      ok?: boolean
+      freed?: number
+      cache?: number
+    }) => void
+    __dsTempCacheCleared?: (payload: {
+      requestId?: string
+      ok?: boolean
+      freed?: number
+      tempCache?: number
+    }) => void
+  }
+  holder.__dsStorageInfo = (payload) => {
     const waiter = payload?.requestId ? waiters.get(payload.requestId) : undefined
     if (waiter) {
       waiters.delete(payload.requestId)
       waiter(payload)
+    }
+  }
+  holder.__dsWebCacheCleared = (payload) => {
+    const requestId = payload?.requestId
+    const waiter = requestId ? clearWaiters.get(requestId) : undefined
+    if (waiter && requestId) {
+      clearWaiters.delete(requestId)
+      waiter(
+        payload && payload.ok !== false
+          ? { freed: Number(payload.freed) || 0, cache: Number(payload.cache) || 0 }
+          : null
+      )
+    }
+  }
+  holder.__dsTempCacheCleared = (payload) => {
+    const requestId = payload?.requestId
+    const waiter = requestId ? tempClearWaiters.get(requestId) : undefined
+    if (waiter && requestId) {
+      tempClearWaiters.delete(requestId)
+      waiter(
+        payload && payload.ok !== false
+          ? { freed: Number(payload.freed) || 0, tempCache: Number(payload.tempCache) || 0 }
+          : null
+      )
     }
   }
 }
@@ -69,12 +113,49 @@ export const readNativeStorage = (): Promise<NativeStorage | null> =>
         total: Number(payload.total) || 0,
         webview: Number(payload.webview) || 0,
         cache: Number(payload.cache) || 0,
+        tempCache: Number(payload.tempCache) || 0,
         asr: Number(payload.asr) || 0,
       })
     })
     api.storageInfo?.(requestId)
   })
 
-export const clearNativeWebCache = () => {
-  bridge()?.clearWebCache?.()
-}
+/** 清理 WebView HTTP/GPU/代码缓存；等待原生删完磁盘缓存后再返回，避免界面数字没刷新 */
+export const clearNativeWebCache = (): Promise<ClearWebCacheResult | null> =>
+  new Promise((resolve) => {
+    const api = bridge()
+    if (!api?.clearWebCache) {
+      resolve(null)
+      return
+    }
+    const requestId = `webcache:${++seq}`
+    const timer = window.setTimeout(() => {
+      clearWaiters.delete(requestId)
+      resolve(null)
+    }, 8000)
+    clearWaiters.set(requestId, (payload) => {
+      window.clearTimeout(timer)
+      resolve(payload)
+    })
+    api.clearWebCache?.(requestId)
+  })
+
+/** 清理临时缓存（相册缩略图、更新包、临时打开文件等），多轮重试后返回实际剩余 */
+export const clearNativeTempCache = (): Promise<ClearTempCacheResult | null> =>
+  new Promise((resolve) => {
+    const api = bridge()
+    if (!api?.clearTempCache) {
+      resolve(null)
+      return
+    }
+    const requestId = `tempcache:${++seq}`
+    const timer = window.setTimeout(() => {
+      tempClearWaiters.delete(requestId)
+      resolve(null)
+    }, 8000)
+    tempClearWaiters.set(requestId, (payload) => {
+      window.clearTimeout(timer)
+      resolve(payload)
+    })
+    api.clearTempCache?.(requestId)
+  })

@@ -60,8 +60,8 @@ type Settings = {
   maxTokens: number | null
   /** 界面字号缩放，1 为标准 */
   fontScale: number
-  /** 聊天区域左右页边距（px）；null 使用媒体查询默认值 */
-  chatPageMargin: number | null
+  /** 聊天区域左右页边距（px），固定档位 10 / 20 / 30 / 40，默认 20 */
+  chatPageMargin: number
   /** 当前对话走哪条通道；account 需要先登录 Harness 账号 */
   authRoute: AuthRoute
   /** 官方模型选择 */
@@ -75,7 +75,20 @@ type Settings = {
   thinkingDisplay: ThinkingDisplay
   /** 各界面元素是否显示 */
   uiElements: UiElements
+  /** 实验性液态玻璃界面（仅开发者选项，默认不开启） */
+  liquidGlass: boolean
+  /** 仅对指定控件启用液态玻璃样式（开发者选项） */
+  liquidGlassControls: LiquidGlassControls
 }
+
+export type LiquidGlassControlKey = 'think' | 'search' | 'sendButton' | 'settingsIcons'
+export type LiquidGlassControls = Record<LiquidGlassControlKey, boolean>
+export const LIQUID_GLASS_CONTROL_KEYS: readonly LiquidGlassControlKey[] = [
+  'think',
+  'search',
+  'sendButton',
+  'settingsIcons',
+]
 
 const KEYS = {
   apiKey: 'chat-demo:api-key',
@@ -98,6 +111,8 @@ const KEYS = {
   siderCollapsed: 'chat-demo:sider-collapsed',
   thinkingDisplay: 'chat-demo:thinking-display',
   uiElements: 'chat-demo:ui-elements',
+  liquidGlass: 'chat-demo:liquid-glass',
+  liquidGlassControls: 'chat-demo:liquid-glass-controls',
 } as const
 
 const read = (key: string) => {
@@ -192,6 +207,35 @@ const initialUiElements = (): UiElements => {
   }
 }
 
+const initialLiquidGlassControls = (): LiquidGlassControls => {
+  const defaults: LiquidGlassControls = {
+    think: false,
+    search: false,
+    sendButton: false,
+    settingsIcons: false,
+  }
+  try {
+    const parsed = JSON.parse(read(KEYS.liquidGlassControls) ?? 'null') as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return defaults
+    }
+    const source = parsed as Record<string, unknown>
+    // 兼容旧的整体思考/搜索开关
+    if (typeof source.thinkSearch === 'boolean') {
+      defaults.think = source.thinkSearch as boolean
+      defaults.search = source.thinkSearch as boolean
+    }
+    for (const key of LIQUID_GLASS_CONTROL_KEYS) {
+      if (typeof source[key] === 'boolean') {
+        defaults[key] = source[key] as boolean
+      }
+    }
+    return defaults
+  } catch {
+    return defaults
+  }
+}
+
 /** 推理强度默认 high，与服务端思考模式默认强度一致 */
 const initialReasoningEffort = (): ThinkingEffort => {
   const saved = read(KEYS.reasoningEffort)
@@ -230,14 +274,19 @@ const initialSourceModels = (): Record<string, string> => {
 /** 字号缩放档位：小 / 标准 / 大 / 特大（整体比旧版更小一档） */
 export const FONT_SCALES = [0.85, 0.95, 1.05, 1.15] as const
 
-/** 默认 0.95（标准）；旧版保存的 1 / 1.1 / 1.25 不在档位内时回落到标准 */
-const initialChatPageMargin = (): number | null => {
+/** 页边距固定档位：10 小 / 20 默认 / 30 大 / 40 极大 */
+export const PAGE_MARGIN_OPTIONS = [10, 20, 30, 40] as const
+export const DEFAULT_PAGE_MARGIN = 20
+
+const initialChatPageMargin = (): number => {
   const raw = read(KEYS.chatPageMargin)
   if (raw === null || raw.trim() === '') {
-    return null
+    return DEFAULT_PAGE_MARGIN
   }
   const value = Number(raw)
-  return Number.isFinite(value) ? Math.min(120, Math.max(0, Math.round(value))) : null
+  return (PAGE_MARGIN_OPTIONS as readonly number[]).includes(value)
+    ? value
+    : DEFAULT_PAGE_MARGIN
 }
 
 const initialFontScale = (): number => {
@@ -264,6 +313,8 @@ export const useSettings = create<Settings>(() => ({
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
   thinkingDisplay: initialThinkingDisplay(),
   uiElements: initialUiElements(),
+  liquidGlass: read(KEYS.liquidGlass) === 'true',
+  liquidGlassControls: initialLiquidGlassControls(),
 }))
 
 export const setLocale = (locale: Locale) => {
@@ -277,9 +328,11 @@ export const setLocation = (value: UserLocation | null) => {
   useSettings.setState({ location })
 }
 
-export const setChatPageMargin = (value: number | null) => {
-  const next = value === null ? null : Math.min(120, Math.max(0, Math.round(value)))
-  write(KEYS.chatPageMargin, next === null ? null : String(next))
+export const setChatPageMargin = (value: number) => {
+  const next = (PAGE_MARGIN_OPTIONS as readonly number[]).includes(value)
+    ? value
+    : DEFAULT_PAGE_MARGIN
+  write(KEYS.chatPageMargin, String(next))
   useSettings.setState({ chatPageMargin: next })
 }
 
@@ -354,6 +407,39 @@ export const setSiderCollapsed = (siderCollapsed: boolean) => {
 export const setThinkingDisplay = (thinkingDisplay: ThinkingDisplay) => {
   write(KEYS.thinkingDisplay, thinkingDisplay)
   useSettings.setState({ thinkingDisplay })
+}
+
+export const setLiquidGlass = (liquidGlass: boolean) => {
+  write(KEYS.liquidGlass, String(liquidGlass))
+  useSettings.setState({ liquidGlass })
+}
+
+export const setLiquidGlassControl = (key: LiquidGlassControlKey, visible: boolean) => {
+  const next = { ...useSettings.getState().liquidGlassControls, [key]: visible }
+  write(KEYS.liquidGlassControls, JSON.stringify(next))
+  useSettings.setState({ liquidGlassControls: next })
+}
+
+export const applyLiquidGlassRootAttributes = () => {
+  const state = useSettings.getState()
+  const root = document.documentElement
+  if (state.liquidGlass) {
+    root.setAttribute('data-liquid-glass', '')
+  } else {
+    root.removeAttribute('data-liquid-glass')
+  }
+  const controls = state.liquidGlassControls
+  const any =
+    controls.think || controls.search || controls.sendButton || controls.settingsIcons
+  if (any) {
+    root.setAttribute('data-lg-controls', '')
+  } else {
+    root.removeAttribute('data-lg-controls')
+  }
+  root.toggleAttribute('data-lg-think', controls.think)
+  root.toggleAttribute('data-lg-search', controls.search)
+  root.toggleAttribute('data-lg-send', controls.sendButton)
+  root.toggleAttribute('data-lg-icons', controls.settingsIcons)
 }
 
 export const setUiElementVisible = (key: UiElementKey, visible: boolean) => {

@@ -40,7 +40,7 @@ export const DisclaimerGate = ({ onAccept }: { onAccept: () => void }) => {
   }
 
   return (
-    <div className={styles.overlay} role="dialog" aria-modal="true">
+    <div className={styles.overlay} data-ds-disclaimer="" role="dialog" aria-modal="true">
       <div className={styles.disclaimerCard}>
         <div className={styles.disclaimerBody}>
           <img className={styles.disclaimerLogo} src={deepseekLogo} alt="" />

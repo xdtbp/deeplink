@@ -1,8 +1,5 @@
 .item {
   position: relative;
-  /* 几百条会话时，屏幕外的行不参与布局与绘制 */
-  content-visibility: auto;
-  contain-intrinsic-size: auto 40px;
   display: flex;
   align-items: center;
   box-sizing: border-box;
@@ -56,12 +53,15 @@
   color: #fff;
   transition:
     background-color var(--ds-transition-duration) var(--ds-ease-in-out),
-    border-color var(--ds-transition-duration) var(--ds-ease-in-out);
+    border-color var(--ds-transition-duration) var(--ds-ease-in-out),
+    box-shadow var(--ds-transition-duration) var(--ds-ease-in-out),
+    transform 0.14s cubic-bezier(0.22, 1.2, 0.36, 1);
 }
 
 .checkOn {
   border-color: var(--dsw-alias-button-primary-fill);
   background-color: var(--dsw-alias-button-primary-fill);
+  box-shadow: 0 2px 6px rgba(60, 110, 255, 0.28);
 }
 
 .title {

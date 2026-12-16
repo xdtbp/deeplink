@@ -41,8 +41,19 @@ export const closeSettings = () =>
   useSettingsDialog.setState({ open: false, aboutOpen: false, pages: [], closingPage: null })
 
 /** 切换分组会清空二级页面：顶栏是一级导航 */
-export const setSettingsSection = (section: SettingsSection) =>
-  useSettingsDialog.setState({ section, pages: [], closingPage: null })
+export const setSettingsSection = (section: SettingsSection) => {
+  const state = useSettingsDialog.getState()
+  const top = state.pages.at(-1)
+  if (!top || top === state.closingPage) {
+    useSettingsDialog.setState({ section, pages: [], closingPage: state.closingPage })
+    return
+  }
+  if (closeTimer) {
+    clearTimeout(closeTimer)
+  }
+  useSettingsDialog.setState({ section, pages: [], closingPage: top })
+  closeTimer = setTimeout(() => useSettingsDialog.setState({ closingPage: null }), 240)
+}
 
 export const pushSettingsPage = (page: SettingsPage) =>
   useSettingsDialog.setState((state) => ({ pages: [...state.pages, page], closingPage: null }))

@@ -1987,8 +1987,9 @@ const streamNativeRegenerate = async (
     }
   } finally {
     stream.dispose()
-    if (!limited) {
-      // 即使流失败也回源：官方可能已经生成成功，只是连接中断
+    if (!limited && !stream.controller.signal.aborted) {
+      // 即使流失败也回源：官方可能已经生成成功，只是连接中断；
+      // 但用户主动停止时不能回源，否则会把已停止的回答替换成官方继续生成后的完整内容。
       void refreshDsSessionAfterRegenerate(source, sessionId, chatMessageId, initial.id).then((ok) => {
         if (!ok) removeFailedReply(sessionId, initial.id)
       })
@@ -2081,10 +2082,11 @@ const streamRemoteRegenerate = async (sessionId: string, initial: AssistantMessa
     }
   } finally {
     stream.dispose()
-    if (limited) {
+    if (limited || stream.controller.signal.aborted) {
       return
     }
-    // 失败也回源一次：官方/服务端可能已完成，只是流中断
+    // 失败也回源一次：官方/服务端可能已完成，只是流中断；
+    // 用户主动停止时跳过快照刷新，避免停止结果被完整输出覆盖。
     if (isDsSource(source)) {
       void refreshDsSessionAfterRegenerate(source, sessionId, initial.remoteMessageId ?? '', initial.id).then((ok) => {
         if (!ok) removeFailedReply(sessionId, initial.id)

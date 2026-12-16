@@ -323,11 +323,14 @@
   white-space: nowrap;
 }
 
-/* 思考内容展开 / 收起：按真实高度过渡，避免折叠后页面突然跳动 */
+/* 思考内容展开 / 收起：只在用户主动切换时做高度过渡，挂载和流式更新直接定高 */
 .stepsViewport {
   overflow: hidden;
   contain: layout paint;
   overflow-anchor: none;
+}
+
+.stepsViewportAnimated {
   will-change: height;
   transition: height 0.18s var(--ds-ease-in-out);
 }

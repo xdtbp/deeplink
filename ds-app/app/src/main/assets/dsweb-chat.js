@@ -238,7 +238,14 @@
     var regenerating = payload.mode === 'regenerate'
     var editing = payload.mode === 'edit'
     var controller = new AbortController()
-    controllers[requestId] = controller
+    var entry = {
+      controller: controller,
+      token: token,
+      sessionId: sessionId,
+      responseMessageId: null,
+      stopped: false
+    }
+    controllers[requestId] = entry
     var batch = { THINK: '', RESPONSE: '' }
     var receivedCount = 0
     var timer = null
@@ -259,6 +266,7 @@
         sessionId = await createSession(token)
         AndroidDsChat.onMeta(requestId, sessionId)
       }
+      entry.sessionId = sessionId
       // 重新生成：替换同一提问下的回答（旧分支由官方保留），不新增用户消息
       var endpoint = regenerating
         ? '/api/v0/chat/regenerate'
@@ -370,6 +378,12 @@
               ? '官方重新生成过于频繁，请稍后再试'
               : reason)
           }
+          if (event === 'ready') {
+            if (dataObj && dataObj.response_message_id != null) {
+              entry.responseMessageId = dataObj.response_message_id
+            }
+            continue
+          }
           if (event === 'close' || event === 'finish') {
             state.finished = true
             break
@@ -457,8 +471,30 @@
     run(payload)
   }
   window.__dsWebUpload = function (payload) { uploadOne(payload) }
+  async function stopOfficialStream(entry) {
+    try {
+      if (!entry || !entry.token || !entry.sessionId || entry.responseMessageId == null) return
+      var stopHeaders = headers(entry.token, {})
+      try {
+        var pow = await createPow(entry.token, '/api/v0/chat/stop_stream')
+        stopHeaders['x-ds-pow-response'] = pow
+      } catch (e) {}
+      await fetch('/api/v0/chat/stop_stream', {
+        method: 'POST',
+        headers: stopHeaders,
+        body: JSON.stringify({
+          chat_session_id: entry.sessionId,
+          message_id: numeric(entry.responseMessageId)
+        })
+      })
+    } catch (e) {}
+  }
+
   window.__dsWebChatStop = function (requestId) {
-    var c = controllers[requestId]
-    if (c) c.abort()
+    var entry = controllers[requestId]
+    if (!entry) return
+    entry.stopped = true
+    try { entry.controller.abort() } catch (e) {}
+    stopOfficialStream(entry)
   }
 })()

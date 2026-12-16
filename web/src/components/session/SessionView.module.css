@@ -42,13 +42,13 @@
   width: calc(var(--message-list-max-width) - 64px);
   max-width: calc(100% - 2 * var(--chat-page-margin));
   margin: auto auto 0;
-  background: linear-gradient(
-    to bottom,
-    transparent 0%,
-    transparent 30%,
-    var(--dsw-alias-bg-base) 30%,
-    var(--dsw-alias-bg-base) 100%
-  );
+  /* 输入框自身已有圆角背景，外层保持透明，避免圆角以外被矩形底色盖住 */
+  background: none;
+  pointer-events: none;
+}
+
+.inputContainer > * {
+  pointer-events: auto;
 }
 
 .caveat {
@@ -70,5 +70,9 @@
        否则它紧跟在最后一条消息下面，看起来离底边很远。内容超过一屏时 auto 变成 0，行为不变。 */
     margin: auto auto 0;
     padding-bottom: var(--ds-safe-bottom);
+  }
+
+  .caveat {
+    pointer-events: none;
   }
 }

@@ -88,9 +88,10 @@ export const useVoiceInput = (onText: (text: string) => void) => {
       } else {
         showToast({ key: 'voiceInputEmpty' })
       }
-    } catch {
+    } catch (error) {
       if (operationRef.current === operation && !controller?.signal.aborted) {
-        showToast({ key: 'voiceInputFailed' })
+        const detail = error instanceof Error ? error.message : ''
+        showToast(detail.includes('本地语音') ? detail : { key: 'voiceInputFailed' })
       }
     } finally {
       if (operationRef.current === operation) {

@@ -66,6 +66,7 @@ export const Menu = ({
             <div
               ref={floatingRef}
               className={clsx(styles.menu, closing && styles.closing)}
+              data-ds-menu=""
               style={position ?? undefined}
               role="menu"
             >

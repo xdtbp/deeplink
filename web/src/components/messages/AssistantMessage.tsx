@@ -245,9 +245,6 @@ export const AssistantMessage = memo(function AssistantMessage({
           className={clsx(styles.bottom, streaming && styles.bottomPlaceholder)}
           aria-hidden={streaming}
         >
-          {readOnly && !message.remoteMessageId ? null : (
-            <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
-          )}
           <div className={clsx(styles.actions, isLast && styles.alwaysShow)}>
             {copyText ? <CopyButton text={copyText} /> : null}
             {canDsActions && showLike ? (
@@ -307,6 +304,11 @@ export const AssistantMessage = memo(function AssistantMessage({
               </span>
             ) : null}
           </div>
+          {!(readOnly && !message.remoteMessageId) && versions.ids.length > 1 ? (
+            <div className={styles.branchRow}>
+              <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
+            </div>
+          ) : null}
           {!readOnly && isLast && canContinueReply(message) ? (
             <Button
               variant="outlined"

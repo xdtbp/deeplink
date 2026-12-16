@@ -8,8 +8,10 @@ import { ensureKatex } from './services/markdown/katex.js'
 import { installImeHook } from './services/keyboard.js'
 import { hasNativeShell } from './app/viewport.js'
 import { logStartup } from './services/log.js'
+import { applyLiquidGlassRootAttributes } from './services/settings.js'
 import './app/theme.css'
 import './app/global.css'
+import './liquid-glass/liquid-glass.css'
 
 // 尽早装上日志钩子：后面任何一步出错都能被记下来
 logStartup()
@@ -23,6 +25,11 @@ ensureKatex()
 setupTheme()
 
 const shareRender = new URLSearchParams(window.location.search).has('shareRender')
+if (shareRender) {
+  document.documentElement.setAttribute('data-share-render', '')
+} else {
+  applyLiquidGlassRootAttributes()
+}
 
 createRoot(document.getElementById('root') as HTMLElement).render(
   shareRender ? <ShareRenderPage /> : <App />

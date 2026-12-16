@@ -1,5 +1,4 @@
 import { useRelay } from './relay.js'
-import { interfaceOptions } from './interfaceTargets.js'
 
 /** 本地 ASR 可选模型（与原生 LocalAsr.kt 的 id 一一对应） */
 export const LOCAL_ASR_MODELS = [
@@ -132,24 +131,15 @@ const installSink = () => {
 }
 installSink()
 
-/** 未配置任何 DSH 账号 / API / 中继服务器时，自动改用本地 paraformer-zh-small */
-export const ensureDefaultOfflineLocalAsr = (): void => {
+/** 用户首次主动使用语音识别且当前出口为本地模型时，才启动模型下载 */
+export const prepareLocalAsrOnUse = (): void => {
   if (!localAsrSupported()) {
     return
   }
-  if (interfaceOptions().length > 0) {
-    return
-  }
-  const relay = useRelay.getState()
-  if (relay.localAsrModel !== LOCAL_DEFAULT_MODEL) {
-    relay.setLocalAsrModel(LOCAL_DEFAULT_MODEL)
-  }
-  if (!relay.dsSpeechRef || relay.dsSpeechRef.kind !== 'local') {
-    relay.setDsSpeechRef({ kind: 'local', id: 'local' })
-  }
-  const status = localAsrStatus(LOCAL_DEFAULT_MODEL)
+  const modelId = selectedLocalAsrModel() || LOCAL_DEFAULT_MODEL
+  const status = localAsrStatus(modelId)
   if (!status.ready && !status.downloading) {
-    downloadLocalAsrModel(LOCAL_DEFAULT_MODEL)
+    downloadLocalAsrModel(modelId)
   }
 }
 
