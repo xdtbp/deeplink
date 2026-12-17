@@ -1,4 +1,5 @@
-import { useIsMobile } from '../../app/viewport.js'
+import { type CSSProperties } from 'react'
+import { useAdaptiveChatPageMargin, useIsMobile } from '../../app/viewport.js'
 import { useTranslate } from '../../i18n/index.js'
 import deepseekLogo from '../../assets/deepseek.svg'
 import { ChatInput } from '../chatInput/ChatInput.js'
@@ -9,9 +10,11 @@ import styles from './Welcome.module.css'
 export const Welcome = () => {
   const t = useTranslate()
   const isMobile = useIsMobile()
+  const pageMargin = useAdaptiveChatPageMargin(isMobile)
+  const pageStyle = { '--chat-page-margin': `${pageMargin}px` } as CSSProperties
   const size = isMobile ? 92 : 104
   return (
-    <div className={styles.container}>
+    <div className={styles.container} style={pageStyle}>
       {isMobile ? <MobileHeader /> : null}
       <div className={styles.welcome}>
         <div className={styles.heroArea}>

@@ -78,25 +78,32 @@ export const ReplyArea = memo(function ReplyArea({
   const [stepsHeight, setStepsHeight] = useState(0)
   const titleActive = streaming && !hasResponse
   const hasThinking = message.thinking ?? view.steps.some((step) => step.type === 'thinking')
-  // 只有展开或「仅展示最新」预览时才需要测量高度；折叠态 height 固定为 0，不必每帧重排
-  const needsHeight = expanded || (latestOnly && hasThinking)
   useTicker(titleActive, 1000)
+
+  // 未记录请求开关时，按是否有思考内容显示标题。
+  const title = hasThinking ? getAreaTitle(view, streaming, Date.now(), hasResponse) : null
+  const stopped = !streaming && !hasResponse
+  // 「仅展示最新部分」：只在 AI 输出过程中显示 6 行最新思考，输出完成后折叠不展示；
+  // 用户点击标题展开时展示完整思考内容，而不是 6 行预览。
+  const preview = latestOnly && streaming && !expanded && title !== null
+  // 只有展开或流式预览时才需要测量高度；折叠态 height 固定为 0，不必每帧重排
+  const needsHeight = expanded || preview
 
   // 切换展示方式时同步展开状态
   useEffect(() => {
     setExpanded(thinkingDisplay === 'full')
   }, [thinkingDisplay])
 
-  // 「仅展示最新」的 6 行预览保持贴底，正在生成的内容始终可见
+  // 流式 6 行预览保持贴底，正在生成的内容始终可见
   useEffect(() => {
-    if (!latestOnly || expanded) {
+    if (!preview) {
       return
     }
     const element = stepsRef.current
     if (element) {
       element.scrollTop = element.scrollHeight
     }
-  }, [view.steps, latestOnly, expanded])
+  }, [view.steps, preview])
 
   // 用实际内容高度做展开 / 折叠动画；思考流式增长时同步更新
   useLayoutEffect(() => {
@@ -108,8 +115,8 @@ export const ReplyArea = memo(function ReplyArea({
     let last = -1
     const update = () => {
       const height = element.scrollHeight
-      // 「仅展示最新」只显示 6 行预览，超过 132px 后不再跟着流式内容反复 setState
-      const target = latestOnly && !expanded ? Math.min(height, 132) : height
+      // 流式预览只显示 6 行，超过 132px 后不再跟着流式内容反复 setState
+      const target = preview ? Math.min(height, 132) : height
       if (target !== last) {
         last = target
         setStepsHeight(target)
@@ -118,11 +125,7 @@ export const ReplyArea = memo(function ReplyArea({
     update()
     const frame = window.requestAnimationFrame(update)
     return () => window.cancelAnimationFrame(frame)
-  }, [view.steps, thinkingDisplay, needsHeight, expanded, latestOnly])
-  // 未记录请求开关时，按是否有思考内容显示标题。
-  const title = hasThinking ? getAreaTitle(view, streaming, Date.now(), hasResponse) : null
-  const stopped = !streaming && !hasResponse
-  const preview = latestOnly && !expanded && title !== null
+  }, [view.steps, thinkingDisplay, needsHeight, expanded, preview])
   // 必须在提前 return 之前调用，否则重新生成时从空回复变成有内容会触发 hooks 数量变化
   const stepsContent = useMemo(
     () =>

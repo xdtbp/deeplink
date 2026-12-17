@@ -1147,6 +1147,11 @@ class MainActivity : Activity() {
             "0.0.0"
         }
 
+        /** Android 平板判定：与 sw600dp 资源限定符一致 */
+        @android.webkit.JavascriptInterface
+        fun isTablet(): Boolean =
+            resources.configuration.smallestScreenWidthDp >= 600
+
         /** 记录界面语言，供 DS 官方登录页跟随（zh / en） */
         @android.webkit.JavascriptInterface
         fun setLocale(locale: String) {

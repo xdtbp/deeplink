@@ -47,8 +47,23 @@ export const Tooltip = ({
       <span
         ref={anchorRef}
         className={styles.trigger}
-        onMouseEnter={() => schedule(true, ENTER_DELAY)}
-        onMouseLeave={() => schedule(false, 0)}
+        onPointerEnter={(event) => {
+          if (event.pointerType === 'mouse') {
+            schedule(true, ENTER_DELAY)
+          }
+        }}
+        onPointerLeave={(event) => {
+          if (event.pointerType === 'mouse') {
+            schedule(false, 0)
+          }
+        }}
+        onPointerDown={(event) => {
+          // 触屏点击只触发操作，不保留悬浮提示
+          if (event.pointerType !== 'mouse') {
+            cancel()
+            setOpen(false)
+          }
+        }}
       >
         {children}
       </span>

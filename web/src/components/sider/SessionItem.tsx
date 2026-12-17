@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { memo, useState } from 'react'
+import { memo, useRef, useState, type PointerEvent } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
   IconBrowseOutline16,
@@ -145,6 +145,41 @@ export const SessionItem = memo(function SessionItem({
     closeMobileSider()
   }
 
+  // 真机触摸时若焦点切换/键盘收起吞掉 click，抬手兜底直接进入会话；
+  // 移动超过阈值视为滚动或下拉刷新，不触发；鼠标仍走原生 click。
+  const tapStartRef = useRef<{ x: number; y: number; id: number } | null>(null)
+  const pointerActivatedAtRef = useRef(0)
+  const isActionTarget = (target: EventTarget | null) =>
+    target instanceof Element && target.closest('button, [role="button"]') !== null
+  const onItemPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === 'mouse' || isActionTarget(event.target)) {
+      tapStartRef.current = null
+      return
+    }
+    tapStartRef.current = { x: event.clientX, y: event.clientY, id: event.pointerId }
+  }
+  const onItemPointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    const start = tapStartRef.current
+    tapStartRef.current = null
+    if (!start || start.id !== event.pointerId || isActionTarget(event.target)) {
+      return
+    }
+    const dx = event.clientX - start.x
+    const dy = event.clientY - start.y
+    if (dx * dx + dy * dy > 144) {
+      return
+    }
+    pointerActivatedAtRef.current = Date.now()
+    openResult()
+  }
+  const onItemClick = () => {
+    if (Date.now() - pointerActivatedAtRef.current < 700) {
+      pointerActivatedAtRef.current = 0
+      return
+    }
+    openResult()
+  }
+
   return (
     <div
       className={clsx(
@@ -154,7 +189,12 @@ export const SessionItem = memo(function SessionItem({
         selected && styles.selected
       )}
       data-session-id={session.id}
-      onClick={openResult}
+      onPointerDown={onItemPointerDown}
+      onPointerUp={onItemPointerUp}
+      onPointerCancel={() => {
+        tapStartRef.current = null
+      }}
+      onClick={onItemClick}
     >
       {selectionMode ? (
         <span className={clsx(styles.check, selected && styles.checkOn)} aria-hidden>

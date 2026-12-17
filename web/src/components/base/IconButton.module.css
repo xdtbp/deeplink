@@ -48,7 +48,7 @@
 }
 
 /* 移动端放大触摸目标，符合 40px 以上的舒适点击区 */
-@media not all and (min-width: 768px) {
+html:not([data-desktop-mode]) {
   .m {
     width: 40px;
     height: 40px;

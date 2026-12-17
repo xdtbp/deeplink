@@ -1,9 +1,10 @@
 .dialog.dialog {
   --modal-header-gap: 7px;
-  width: 760px;
-  height: 500px;
+  width: 620px;
+  height: 440px;
   max-height: calc(100vh - 32px);
-  padding: 19px 24px 22px;
+  padding: 16px 20px 18px;
+  border-radius: 20px;
 }
 
 .dialogMain {
@@ -19,8 +20,8 @@
   flex-direction: column;
   flex-shrink: 0;
   gap: 4px;
-  width: 172px;
-  margin: 6px 12px 0 -12px;
+  width: 152px;
+  margin: 6px 10px 0 -10px;
   padding-top: 4px;
 }
 
@@ -389,7 +390,7 @@
   }
 }
 
-@media not all and (min-width: 768px) {
+html:not([data-desktop-mode]) {
   /* 移动端整体放大字号与行高，贴近手指阅读 */
   .cell {
     min-height: 62px;
@@ -965,6 +966,7 @@
 }
 
 .relayDanger {
+  border: 1px solid var(--dsw-alias-state-error-primary);
   border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 40%, transparent);
   color: var(--dsw-alias-state-error-primary);
 }
@@ -1208,6 +1210,7 @@
 
 .relayChoiceOn {
   border-color: var(--dsw-alias-brand-primary);
+  background: transparent;
   background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent);
 }
 
@@ -1544,6 +1547,7 @@
 
 .storageActionDanger {
   color: var(--dsw-alias-state-error-primary);
+  border-color: var(--dsw-alias-state-error-primary);
   border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent);
 }
 
@@ -2061,4 +2065,54 @@
   font-size: 13px;
   line-height: 20px;
   overflow-wrap: anywhere;
+}
+
+.debugValue {
+  flex-shrink: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.debugSlider {
+  width: 100%;
+  accent-color: var(--dsw-alias-brand-primary);
+}
+
+/* 平板模式界面缩放输入 */
+.scaleInputWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.scaleInput {
+  width: 42px;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+  text-align: right;
+  -moz-appearance: textfield;
+}
+
+.scaleInput::-webkit-outer-spin-button,
+.scaleInput::-webkit-inner-spin-button {
+  margin: 0;
+  -webkit-appearance: none;
+}
+
+.scaleUnit {
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary);
 }

@@ -77,6 +77,11 @@ export const createConfig = ({
         },
         type: 'javascript/auto',
       },
+      {
+        test: /(mdast-util-gfm-autolink-literal[\\/]lib[\\/]index|marked[\\/]lib[\\/]marked\.esm)\.js$/,
+        enforce: 'pre',
+        loader: path.resolve(root, 'scripts/legacy-regex-loader.cjs'),
+      },
       { test: /\.(woff2?|ttf)$/, type: 'asset/resource' },
       { test: /\.(png|jpe?g|webp|gif|svg)$/, type: 'asset/resource' },
     ],

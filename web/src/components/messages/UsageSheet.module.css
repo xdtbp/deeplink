@@ -20,11 +20,13 @@
   --usage-note-text: #70757d;
   --usage-grabber: #d0d3d8;
   --usage-ring: #d5d8dd;
-  width: min(100%, 560px);
+  width: 100%;
+  max-width: 480px;
+  width: min(100%, 480px);
   max-height: 86vh;
   overflow-y: auto;
   box-sizing: border-box;
-  padding: 10px 20px calc(22px + env(safe-area-inset-bottom, 0px));
+  padding: 10px 16px calc(18px + env(safe-area-inset-bottom, 0px));
   border-radius: 24px 24px 0 0;
   background: var(--usage-sheet-bg);
   color: var(--dsw-alias-label-primary);
@@ -56,8 +58,8 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
-  padding: 0 4px 14px;
+  gap: 10px;
+  padding: 0 4px 10px;
 }
 
 .headText {
@@ -68,9 +70,25 @@
 }
 
 .title {
-  font-size: 17px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 15px;
   font-weight: 600;
-  line-height: 24px;
+  line-height: 22px;
+}
+
+.headIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--usage-muted);
+
+  svg {
+    width: 15px;
+    height: 15px;
+  }
 }
 
 .sub {
@@ -80,7 +98,7 @@
 
 .total {
   flex-shrink: 0;
-  font-size: 22px;
+  font-size: 19px;
   font-weight: 600;
   letter-spacing: 0.2px;
 }
@@ -92,12 +110,12 @@
 }
 
 .row {
-  padding: 14px 0;
+  padding: 10px 0;
 }
 
 .divider {
   height: 1px;
-  margin-bottom: 14px;
+  margin-bottom: 10px;
   background: var(--usage-divider);
 }
 
@@ -156,6 +174,9 @@
 }
 
 .note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
   margin-top: 12px;
   padding: 12px 14px;
   border-radius: 14px;
@@ -163,6 +184,26 @@
   font-size: 12px;
   line-height: 18px;
   color: var(--usage-note-text);
+
+  &::before {
+    content: 'i';
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 13px;
+    height: 13px;
+    margin-top: 2px;
+    box-sizing: border-box;
+    border: 1.2px solid currentColor;
+    border-radius: 50%;
+    font-family: Georgia, 'Times New Roman', serif;
+    font-style: italic;
+    font-weight: 700;
+    font-size: 9px;
+    line-height: 1;
+    opacity: 0.75;
+  }
 }
 
 .footer {
@@ -202,12 +243,13 @@
 }
 
 .badge {
-  margin-left: 8px;
+  margin-left: 2px;
   padding: 1px 6px;
   border-radius: 6px;
   background: var(--usage-note-bg);
   font-size: 11px;
   font-weight: 400;
+  line-height: 15px;
   color: var(--usage-note-text);
 }
 
@@ -241,5 +283,248 @@
   }
   to {
     opacity: 0;
+  }
+}
+
+/* 平板模式：用量信息作为锚定触发按钮的气泡弹出 */
+html[data-desktop-mode] .backdropBubble {
+  align-items: flex-start;
+  justify-content: flex-start;
+  background: transparent;
+  animation: none;
+}
+
+html[data-desktop-mode] .bubbleSheet {
+  position: fixed;
+  width: 248px;
+  max-width: calc(100vw - 24px);
+  max-height: none;
+  padding: 0;
+  overflow: visible;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 18px;
+  background: var(--usage-sheet-bg);
+  box-shadow:
+    0 14px 38px rgba(0, 0, 0, 0.2),
+    0 2px 8px rgba(0, 0, 0, 0.08);
+  animation: usageBubbleIn 0.2s cubic-bezier(0.22, 1.2, 0.36, 1) both;
+}
+
+html[data-desktop-mode] .bubbleAbove {
+  transform-origin: var(--arrow-x, 50%) bottom;
+}
+
+html[data-desktop-mode] .bubbleBelow {
+  transform-origin: var(--arrow-x, 50%) top;
+}
+
+html[data-desktop-mode] .bubbleSheet.sheetClosing {
+  animation: usageBubbleOut 0.16s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+html[data-desktop-mode] .bubbleContent {
+  box-sizing: border-box;
+  width: 100%;
+  max-height: min(78vh, 520px);
+  padding: 11px 11px 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: inherit;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-color) transparent;
+}
+
+html[data-desktop-mode] .bubbleArrow {
+  position: absolute;
+  z-index: 2;
+  width: 12px;
+  height: 12px;
+  left: var(--arrow-x, 50%);
+  background: var(--usage-sheet-bg);
+  border: 1px solid var(--dsw-alias-border-l2);
+  transform: translateX(-50%) rotate(45deg);
+  pointer-events: none;
+}
+
+html[data-desktop-mode] .bubbleAbove .bubbleArrow {
+  bottom: -7px;
+  border-top: none;
+  border-left: none;
+}
+
+html[data-desktop-mode] .bubbleBelow .bubbleArrow {
+  top: -7px;
+  border-right: none;
+  border-bottom: none;
+}
+
+html[data-desktop-mode] .bubbleSheet .head {
+  align-items: flex-start;
+  gap: 6px;
+  padding: 0 2px 5px;
+}
+
+html[data-desktop-mode] .bubbleSheet .headText {
+  gap: 2px;
+}
+
+html[data-desktop-mode] .bubbleSheet .title {
+  gap: 4px;
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+html[data-desktop-mode] .bubbleSheet .headIcon {
+  color: var(--usage-value);
+
+  svg {
+    width: 16px;
+    height: 16px;
+  }
+}
+
+html[data-desktop-mode] .bubbleSheet .badge {
+  margin-left: 1px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  line-height: 14px;
+}
+
+html[data-desktop-mode] .bubbleSheet .sub {
+  font-size: 10px;
+  line-height: 14px;
+}
+
+html[data-desktop-mode] .bubbleSheet .total {
+  padding-top: 1px;
+  font-size: 13px;
+  line-height: 18px;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+html[data-desktop-mode] .bubbleSheet .note {
+  align-items: flex-start;
+  gap: 5px;
+  margin: 6px 0 2px;
+  padding: 7px 8px;
+  border: 1px solid var(--usage-divider);
+  border-radius: 10px;
+  background: var(--usage-note-bg);
+  font-size: 10px;
+  line-height: 14px;
+
+  &::before {
+    width: 11px;
+    height: 11px;
+    margin-top: 1px;
+    font-size: 8px;
+  }
+}
+
+html[data-desktop-mode] .bubbleSheet .card {
+  padding: 0 2px;
+  border-radius: 0;
+  background: transparent;
+}
+
+html[data-desktop-mode] .bubbleSheet .card + .card {
+  margin-top: 0;
+  border-top: 1px solid var(--usage-divider);
+}
+
+html[data-desktop-mode] .bubbleSheet .row {
+  padding: 8px 0;
+}
+
+html[data-desktop-mode] .bubbleSheet .divider {
+  margin-bottom: 7px;
+}
+
+html[data-desktop-mode] .bubbleSheet .rowGrid {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+html[data-desktop-mode] .bubbleSheet .rowTitle {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 5px;
+  padding-top: 0;
+  font-size: 12.5px;
+  line-height: 17px;
+}
+
+html[data-desktop-mode] .bubbleSheet .rowSub {
+  font-size: 10px;
+  line-height: 15px;
+}
+
+html[data-desktop-mode] .bubbleSheet .fields {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1px;
+  flex: none;
+  width: 100%;
+  max-width: none;
+}
+
+html[data-desktop-mode] .bubbleSheet .field {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+html[data-desktop-mode] .bubbleSheet .fieldLabel {
+  flex-shrink: 0;
+  font-size: 10px;
+  line-height: 16px;
+}
+
+html[data-desktop-mode] .bubbleSheet .fieldValue {
+  flex: 1;
+  font-size: 10.5px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+html[data-desktop-mode] .bubbleSheet .footer {
+  gap: 5px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--usage-divider);
+  font-size: 10px;
+  line-height: 14px;
+}
+
+html[data-desktop-mode] .bubbleSheet .ring {
+  width: 11px;
+  height: 11px;
+  border-width: 1.5px;
+}
+
+@keyframes usageBubbleIn {
+  from {
+    opacity: 0;
+    transform: translateY(5px) scale(0.88);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes usageBubbleOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.92);
   }
 }

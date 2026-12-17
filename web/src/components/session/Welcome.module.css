@@ -10,10 +10,10 @@
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  width: 100%;
-  max-width: var(--message-list-max-width);
+  width: calc(100% - 2 * var(--chat-page-margin));
+  max-width: var(--composer-max-width, 916px);
   margin: auto;
-  padding: 0 32px 64px;
+  padding: 0 0 64px;
 }
 
 .heroArea {
@@ -109,7 +109,7 @@
   }
 }
 
-@media not all and (min-width: 768px) {
+html:not([data-desktop-mode]) {
   .container {
     flex-direction: column;
   }
@@ -118,6 +118,7 @@
     flex: 1;
     min-height: 0;
     justify-content: flex-end;
+    width: 100%;
     max-width: none;
     margin: 0;
     padding: 0 16px var(--ds-safe-bottom);
@@ -140,5 +141,12 @@
     text-align: center;
     color: var(--dsw-alias-label-tertiary);
     user-select: none;
+  }
+}
+
+@supports (width: min(1px, 2px)) {
+  .welcome {
+    width: min(var(--composer-max-width, 916px), calc(100% - 2 * var(--chat-page-margin)));
+    max-width: none;
   }
 }

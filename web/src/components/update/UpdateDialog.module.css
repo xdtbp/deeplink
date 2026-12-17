@@ -1,24 +1,45 @@
-.dialog {
-  width: 380px;
+.dialog.dialog {
+  width: 330px;
+  max-width: calc(100vw - 28px);
+  padding: 16px 18px 14px;
+  border-radius: 20px;
+}
+
+.dialog.dialog :global([class*='header']) {
+  margin-bottom: 8px;
+}
+
+.dialog.dialog :global([class*='title']) {
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.dialog.dialog :global([class*='footer']) {
+  margin-top: 12px;
+}
+
+.dialog.dialog :global(button) {
+  min-height: 32px;
+  font-size: 13px;
 }
 
 .body {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .text {
   margin: 0;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: 13px;
+  line-height: 20px;
   color: var(--dsw-alias-label-primary);
 }
 
 .hint {
   margin: 0;
-  font-size: 12px;
-  line-height: 19px;
+  font-size: 11px;
+  line-height: 16px;
   color: var(--dsw-alias-label-tertiary);
 }
 
@@ -26,8 +47,8 @@
 .sources {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin: 4px 0 2px;
+  gap: 6px;
+  margin: 2px 0;
 }
 
 /* 应用内下载：状态文案 + 进度条（百分比由原生侧推送） */
@@ -85,8 +106,9 @@
   cursor: pointer;
 }
 
-@media not all and (min-width: 768px) {
+html:not([data-desktop-mode]) {
   .dialog.dialog {
-    width: calc(100vw - 32px);
+    width: calc(100vw - 28px);
+    width: min(calc(100vw - 28px), 330px);
   }
 }

@@ -6,10 +6,11 @@ import {
   IconPanelLeftOutline16,
   IconSearchOutline16,
   IconSettingsOutline16,
+  NewChatIcon,
 } from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
-import { removeSession, selectRemoteSession, selectSession, useChatStore } from '../../services/chat/store.js'
+import { newChat, removeSession, selectRemoteSession, selectSession, useChatStore } from '../../services/chat/store.js'
 import { searchHistory, type SearchMatch } from '../../services/chat/search.js'
 import { isNativeDsSource } from '../../services/client/dsWeb.js'
 import { searchNativeDsHistory, searchRemoteHistory } from '../../services/client/remoteSearch.js'
@@ -37,6 +38,7 @@ import {
   clearSiderReveal,
   registerSiderList,
   revealSiderSession,
+  scrollSiderToTop,
   SIDER_PAGE_SIZE,
   useSiderListControl,
 } from './siderListControl.js'
@@ -369,7 +371,7 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
       return
     }
     setVisibleCount((count) =>
-      Math.min(sessions.length, Math.max(count, count + SIDER_PAGE_SIZE))
+      Math.max(SIDER_PAGE_SIZE, Math.min(sessions.length, count + SIDER_PAGE_SIZE))
     )
     // 远端列表服务端分页：当前页全部渲染完、滚到底时继续拉下一页
     if (!localMode && visibleCount >= sessions.length) {
@@ -499,6 +501,8 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
       openRevealRef.current = match.sessionId
     } else {
       revealSiderSession(match.sessionId)
+      // 平板模式：点击搜索命中后收起侧边栏，便于直接查看定位到的消息
+      setSiderCollapsed(true)
     }
     if (source === 'local') {
       selectSession(match.sessionId)
@@ -744,12 +748,14 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
         }
         return
       }
-      // 顶部下拉从一开始就接管手势，避免 WebView 原生 overscroll 抢走 touchmove
+      // 轻点时的几像素手指抖动不算下拉：达标前不能 preventDefault，
+      // 否则真机上点会话会被吞掉 click（需要点两次），模拟器零位移所以复现不了
+      if (!dragging && dy < 12) {
+        return
+      }
+      // 达标后才接管手势，避免 WebView 原生 overscroll 抢走 touchmove
       if (event.cancelable) {
         event.preventDefault()
-      }
-      if (!dragging && dy < 4) {
-        return
       }
       dragging = true
       distance = Math.min(100, dy * 0.5)
@@ -772,12 +778,15 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
         return
       }
       const wasArmed = armed
+      const wasDragging = dragging
       touchId = null
       startY = null
       startX = null
       dragging = false
       if (!wasArmed) {
-        reset(true)
+        if (wasDragging) {
+          reset(true)
+        }
         return
       }
       log.info('sider', '触发下拉刷新', { distance: Math.round(distance) })
@@ -943,7 +952,34 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
             }}
           />
         </div>
+        {mobile ? null : (
+          <IconButton
+            size="m"
+            icon={<IconPanelLeftOutline16 />}
+            tooltip={t('collapseSiderbarButton')}
+            tooltipPlacement="bottom"
+            className={styles.collapseButton}
+            onClick={() => setSiderCollapsed(true)}
+          />
+        )}
       </div>
+      <button
+        type="button"
+        className={styles.newChatButton}
+        onClick={() => {
+          scrollSiderToTop()
+          newChat()
+          setQuery('')
+          if (mobile) {
+            closeMobileSider()
+          }
+        }}
+      >
+        <span className={styles.newChatIcon} aria-hidden>
+          <NewChatIcon />
+        </span>
+        <span>{t('newChat')}</span>
+      </button>
       {/* 搜索框下方：本地 / 中继名称 → API + DS 账号 的账号切换器 */}
       <SourceSwitcher />
       {selectionMode ? (
@@ -1102,16 +1138,6 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
           </span>
           <span className={styles.settingsLabel}>{t('settings')}</span>
         </button>
-        {mobile ? null : (
-          <IconButton
-            size="m"
-            icon={<IconPanelLeftOutline16 />}
-            tooltip={t('collapseSiderbarButton')}
-            tooltipPlacement="top"
-            className={styles.collapseButton}
-            onClick={() => setSiderCollapsed(true)}
-          />
-        )}
       </div>
       {deleting ? (
         <Modal

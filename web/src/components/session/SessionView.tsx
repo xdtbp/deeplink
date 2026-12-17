@@ -1,26 +1,24 @@
 import clsx from 'clsx'
 import { useEffect, type CSSProperties } from 'react'
-import { useIsMobile } from '../../app/viewport.js'
+import { useAdaptiveChatPageMargin, useIsMobile } from '../../app/viewport.js'
 import { useTranslate } from '../../i18n/index.js'
 import { getVisibleMessages } from '../../services/chat/branches.js'
 import { useSources } from '../../services/client/sources.js'
 import { useShareSelection } from '../../services/client/shareSelection.js'
-import { useSettings } from '../../services/settings.js'
 import type { Session } from '../../services/chat/types.js'
 import { ChatInput } from '../chatInput/ChatInput.js'
 import { MessageList } from '../messages/MessageList.js'
 import { MobileHeader } from './MobileHeader.js'
+import { QuickJumpRail } from './QuickJumpRail.js'
 import styles from './SessionView.module.css'
 
 /** 会话页：标题栏（移动端为顶栏）+ 消息列表，输入框吸底 */
 export const SessionView = ({
   session,
   streaming,
-  siderCollapsed,
 }: {
   session: Session
   streaming: boolean
-  siderCollapsed: boolean
 }) => {
   const t = useTranslate()
   const isMobile = useIsMobile()
@@ -34,19 +32,23 @@ export const SessionView = ({
       closeShare()
     }
   }, [sharing, shareSessionId, session.id, closeShare])
-  const chatPageMargin = useSettings((state) => state.chatPageMargin)
-  const pageStyle = { '--chat-page-margin': `${chatPageMargin}px` } as CSSProperties
+  const pageMargin = useAdaptiveChatPageMargin(isMobile)
+  const pageStyle = {
+    '--chat-page-margin': `${pageMargin}px`,
+    '--composer-visible-width':
+      'min(calc(var(--message-list-max-width) - 64px), var(--composer-max-width, 916px), calc(100% - 2 * var(--chat-page-margin)))',
+  } as CSSProperties
   const title = session.title || t('untitledChat')
   // 菜单只列当前分支的提问：MessageList 渲染的也是 getVisibleMessages，
   // 否则列到未选中分支的历史提问时，DOM 里没有对应节点，点了跳不过去。
-  const visibleMessages = isMobile ? getVisibleMessages(session) : undefined
+  const visibleMessages = getVisibleMessages(session)
   return (
     <div className={styles.view} style={pageStyle}>
       {isMobile ? (
         <MobileHeader title={title} messages={visibleMessages} />
       ) : (
-        <div className={styles.header}>
-          <div className={clsx(styles.title, siderCollapsed && styles.withCollapsedSider)}>
+        <div className={styles.header} data-ds-session-header="">
+          <div className={clsx(styles.title, styles.withCollapsedSider)}>
             {title}
           </div>
         </div>
@@ -66,6 +68,7 @@ export const SessionView = ({
           )
         }
       />
+      {isMobile ? null : <QuickJumpRail messages={visibleMessages} />}
     </div>
   )
 }

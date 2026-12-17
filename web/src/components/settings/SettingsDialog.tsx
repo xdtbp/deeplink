@@ -45,6 +45,14 @@ import {
   setChatPageMargin,
   setLiquidGlass,
   setLiquidGlassControl,
+  setDesktopMode,
+  setDesktopSiderSwipeThreshold,
+  setTabletPageMargin,
+  setTabletUiScale,
+  TABLET_PAGE_MARGIN_OPTIONS,
+  DESKTOP_SIDER_SWIPE_MIN,
+  DESKTOP_SIDER_SWIPE_MAX,
+  DESKTOP_SIDER_SWIPE_STEP,
   setLocale,
   setLocation,
   setMaxTokens,
@@ -95,6 +103,7 @@ import { useSources } from '../../services/client/sources.js'
 import {
   IconSettingBolt,
   IconSettingCompress,
+  IconSettingDesktop,
   IconSettingElements,
   IconSettingFont,
   IconSettingGlobe,
@@ -211,7 +220,7 @@ const SettingsContent = () => {
     const touch = event.changedTouches[0]
     const dx = touch.clientX - start.x
     const dy = touch.clientY - start.y
-    if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.4) {
+    if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.15) {
       return
     }
     switchSection(dx < 0 ? 1 : -1)
@@ -231,10 +240,6 @@ const SettingsContent = () => {
       return
     }
     const measure = () => {
-      if (pages.length > 0) {
-        setNavIndicator(null)
-        return
-      }
       const item = nav.querySelector<HTMLElement>(`[data-settings-section="${section}"]`)
       if (!item) {
         setNavIndicator(null)
@@ -257,7 +262,7 @@ const SettingsContent = () => {
       observer.disconnect()
       window.removeEventListener('resize', measure)
     }
-  }, [section, pages.length, t])
+  }, [section, t])
 
   return (
     <>
@@ -266,6 +271,13 @@ const SettingsContent = () => {
         closable
         className={styles.dialog}
         mainClassName={styles.dialogMain}
+        mainProps={{
+          onTouchStart: onPanelTouchStart,
+          onTouchEnd: onPanelTouchEnd,
+          onTouchCancel: () => {
+            swipeStart.current = null
+          },
+        }}
         onClose={closeSettings}
       >
         <div ref={navRef} role="tablist" className={styles.navigation}>
@@ -288,10 +300,10 @@ const SettingsContent = () => {
               type="button"
               role="tab"
               data-settings-section={item.value}
-              aria-selected={section === item.value && pages.length === 0}
+              aria-selected={section === item.value}
               className={clsx(
                 styles.navItem,
-                section === item.value && pages.length === 0 && styles.navItemActive
+                section === item.value && styles.navItemActive
               )}
               onClick={() => setSettingsSection(item.value)}
             >
@@ -306,11 +318,6 @@ const SettingsContent = () => {
           role="tabpanel"
           className={styles.content}
           data-tour={section === 'general' ? 'settings-home' : 'data-home'}
-          onTouchStart={onPanelTouchStart}
-          onTouchEnd={onPanelTouchEnd}
-          onTouchCancel={() => {
-            swipeStart.current = null
-          }}
         >
           <div key={section} className={styles.contentInner}>
           {section === 'general' ? (
@@ -430,6 +437,8 @@ const SettingsContent = () => {
                 >
                   <FontSizeSetting />
                   <PageMarginSetting />
+                  <DesktopModeSetting />
+                  <TabletUiScaleSetting />
                   <ThemeSetting />
                   <LocaleSetting />
                   <ThinkingDisplaySetting />
@@ -707,6 +716,8 @@ const themeOptions: { value: ThemePreference; label: TranslationKey }[] = [
 const ThemeSetting = () => {
   const t = useTranslate()
   const themePreference = useSettings((state) => state.themePreference)
+  const desktopMode = useSettings((state) => state.desktopMode)
+  const tabletUiScale = useSettings((state) => state.tabletUiScale)
   const label = t('settingsDarkMode')
   const groupRef = useRef<HTMLDivElement>(null)
   const [indicator, setIndicator] = useState<{ left: number; width: number } | null>(null)
@@ -722,22 +733,25 @@ const ThemeSetting = () => {
         setIndicator(null)
         return
       }
-      const groupRect = group.getBoundingClientRect()
-      const activeRect = active.getBoundingClientRect()
-      setIndicator({
-        left: activeRect.left - groupRect.left,
-        width: activeRect.width,
-      })
+      // 用布局偏移测量，避免根元素 CSS zoom 变化时 getBoundingClientRect 的瞬时误差
+      const next = { left: active.offsetLeft, width: active.offsetWidth }
+      setIndicator((prev) =>
+        prev && prev.left === next.left && prev.width === next.width ? prev : next
+      )
     }
     measure()
+    const frame = requestAnimationFrame(measure)
     const observer = new ResizeObserver(measure)
     observer.observe(group)
     window.addEventListener('resize', measure)
+    window.addEventListener('orientationchange', measure)
     return () => {
+      cancelAnimationFrame(frame)
       observer.disconnect()
       window.removeEventListener('resize', measure)
+      window.removeEventListener('orientationchange', measure)
     }
-  }, [themePreference, t])
+  }, [themePreference, t, desktopMode, tabletUiScale])
   return (
     <SettingCell
       icon={<IconSettingMoon />}
@@ -779,31 +793,133 @@ const ThemeSetting = () => {
   )
 }
 
-/** 页边距：固定档位（10 小 / 20 默认 / 30 大 / 40 极大），不允许直接输入数字 */
+/** 桌面端模式：强制使用桌面布局与交互 */
+const DesktopModeSetting = () => {
+  const t = useTranslate()
+  const desktopMode = useSettings((state) => state.desktopMode)
+  return (
+    <SettingCell
+      icon={<IconSettingDesktop />}
+      label={t('settingsDesktopMode')}
+      status={null}
+      description={t('settingsDesktopModeDesc')}
+      action={
+        <button
+          type="button"
+          role="switch"
+          aria-checked={desktopMode}
+          aria-label={t('settingsDesktopMode')}
+          className={clsx(styles.switch, desktopMode && styles.switchOn)}
+          onClick={() => setDesktopMode(!desktopMode)}
+        >
+          <span className={styles.switchKnob} />
+        </button>
+      }
+    />
+  )
+}
+
+/** 页边距：手机模式与平板模式分别设置，不展示具体 px 数值 */
 const PageMarginSetting = () => {
   const t = useTranslate()
   const margin = useSettings((state) => state.chatPageMargin)
-  const labelOf = (value: number) => {
-    if (value === 10) return t('pageMarginSmall')
-    if (value === 30) return t('pageMarginLarge')
-    if (value === 40) return t('pageMarginXLarge')
-    return t('pageMarginDefault')
+  const tabletMargin = useSettings((state) => state.tabletPageMargin)
+  const phoneLabels: Record<number, TranslationKey> = {
+    10: 'pageMarginNarrow',
+    20: 'pageMarginStandard',
+    30: 'pageMarginWide',
+    40: 'pageMarginWider',
+  }
+  const tabletLabels: Record<number, TranslationKey> = {
+    120: 'pageMarginNarrow',
+    180: 'pageMarginWide',
+    240: 'pageMarginStandard',
+    300: 'pageMarginWider',
+    360: 'pageMarginExtraWide',
+  }
+  return (
+    <>
+      <SettingCell
+        icon={<IconSettingMargin />}
+        label={t('settingsPhonePageMargin')}
+        status={null}
+        action={
+          <Select
+            ariaLabel={t('settingsPhonePageMargin')}
+            value={String(margin)}
+            options={PAGE_MARGIN_OPTIONS.map((value) => ({
+              value: String(value),
+              label: t(phoneLabels[value] ?? 'pageMarginStandard'),
+            }))}
+            onChange={(value) => setChatPageMargin(Number(value))}
+          />
+        }
+      />
+      <SettingCell
+        icon={<IconSettingMargin />}
+        label={t('settingsTabletPageMargin')}
+        status={null}
+        action={
+          <Select
+            ariaLabel={t('settingsTabletPageMargin')}
+            value={String(tabletMargin)}
+            options={TABLET_PAGE_MARGIN_OPTIONS.map((value) => ({
+              value: String(value),
+              label: t(tabletLabels[value] ?? 'pageMarginStandard'),
+            }))}
+            onChange={(value) => setTabletPageMargin(Number(value))}
+          />
+        }
+      />
+    </>
+  )
+}
+
+/** 平板模式界面缩放：50%–150%，默认 80% */
+const TabletUiScaleSetting = () => {
+  const t = useTranslate()
+  const scale = useSettings((state) => state.tabletUiScale)
+  const [draft, setDraft] = useState(String(scale))
+  useEffect(() => {
+    setDraft(String(scale))
+  }, [scale])
+  const commit = () => {
+    const value = Number(draft)
+    if (!Number.isFinite(value)) {
+      setDraft(String(scale))
+      return
+    }
+    const clamped = Math.max(50, Math.min(150, Math.round(value)))
+    setTabletUiScale(clamped)
+    setDraft(String(clamped))
   }
   return (
     <SettingCell
-      icon={<IconSettingMargin />}
-      label={t('settingsPageMargin')}
+      icon={<IconSettingDesktop />}
+      label={t('settingsTabletUiScale')}
       status={null}
+      description={t('settingsTabletUiScaleDesc')}
       action={
-        <Select
-          ariaLabel={t('settingsPageMargin')}
-          value={String(margin)}
-          options={PAGE_MARGIN_OPTIONS.map((value) => ({
-            value: String(value),
-            label: labelOf(value),
-          }))}
-          onChange={(value) => setChatPageMargin(Number(value))}
-        />
+        <span className={styles.scaleInputWrap}>
+          <input
+            className={styles.scaleInput}
+            type="number"
+            inputMode="numeric"
+            min={50}
+            max={150}
+            step={5}
+            value={draft}
+            aria-label={t('settingsTabletUiScale')}
+            onChange={(event) => setDraft(event.target.value)}
+            onBlur={commit}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.currentTarget.blur()
+              }
+            }}
+          />
+          <span className={styles.scaleUnit}>%</span>
+        </span>
       }
     />
   )
@@ -1114,6 +1230,7 @@ const DebugPanel = ({ onClose }: { onClose: () => void }) => {
   const [debugOn, setDebugOn] = useState(() => webviewDebugEnabled())
   const liquidGlass = useSettings((state) => state.liquidGlass)
   const liquidGlassControls = useSettings((state) => state.liquidGlassControls)
+  const siderSwipeThreshold = useSettings((state) => state.desktopSiderSwipeThreshold)
   const [glassControlsOpen, setGlassControlsOpen] = useState(false)
   const [code, setCode] = useState(
     "const app = window.AndroidApp\nreturn app && app.logDump ? String(app.logDump()).slice(0, 4000) : Object.keys(window).filter((k) => k.startsWith('Android'))"
@@ -1313,6 +1430,26 @@ const DebugPanel = ({ onClose }: { onClose: () => void }) => {
             {t('debugConfigure')}
           </Button>
         </div>
+
+        <div className={styles.debugRow}>
+          <div className={styles.debugText}>
+            <div className={styles.debugLabel}>{t('debugSiderSwipeTitle')}</div>
+            <div className={styles.debugHint}>
+              {t('debugSiderSwipeHint', { px: String(siderSwipeThreshold) })}
+            </div>
+          </div>
+          <span className={styles.debugValue}>{siderSwipeThreshold}px</span>
+        </div>
+        <input
+          className={styles.debugSlider}
+          type="range"
+          aria-label={t('debugSiderSwipeTitle')}
+          min={DESKTOP_SIDER_SWIPE_MIN}
+          max={DESKTOP_SIDER_SWIPE_MAX}
+          step={DESKTOP_SIDER_SWIPE_STEP}
+          value={siderSwipeThreshold}
+          onChange={(event) => setDesktopSiderSwipeThreshold(Number(event.target.value))}
+        />
 
         <div className={styles.debugActions}>
           <Button size="s" variant="outlined" onClick={previewUpdate}>

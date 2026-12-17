@@ -75,7 +75,7 @@ export const MessageList = ({
   const proximityRef = useRef(1)
   const scrollTopRef = useRef(0)
   const jumpSeqRef = useRef(0)
-  const restoreScrollRef = useRef<{ messageId: string; top: number } | null>(null)
+  const restoreScrollRef = useRef<{ messageId: string; top: number; until: number } | null>(null)
   const messages = getVisibleMessages(session)
   // 会话没带 source 时回落到当前源，避免「source 为空 → 按钮整块消失」；
   // 三种来源都支持重新生成，具体走哪条通道由 store.regenerateAnswer 决定
@@ -114,11 +114,6 @@ export const MessageList = ({
 
   const updateComposerProximity = useCallback(
     (distance: number) => {
-      if (!isMobile) {
-        proximityRef.current = 1
-        setComposerProximity(1)
-        return
-      }
       const el = scrollRef.current
       const content = contentRef.current
       const pad = columnPadRef.current
@@ -150,7 +145,7 @@ export const MessageList = ({
       proximityRef.current = progress
       setComposerProximity(progress)
     },
-    [isMobile]
+    []
   )
 
   const stopFollow = useCallback(() => {
@@ -166,6 +161,7 @@ export const MessageList = ({
     if (!el) {
       return
     }
+    restoreScrollRef.current = null
     stopFollow()
     el.scrollTop = el.scrollHeight
     scrollTopRef.current = el.scrollTop
@@ -221,7 +217,31 @@ export const MessageList = ({
    */
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current
-    if (!el || !stickyRef.current) {
+    if (!el) {
+      return
+    }
+    // 切换回答版本后短暂锁定选择器锚点：新版本里的思考预览/公式/图表异步改变高度时继续对齐，
+    // 防止操作区被推到输入框下方；用户一旦主动触摸或滚轮就解除锁定。
+    const anchor = restoreScrollRef.current
+    if (anchor) {
+      if (performance.now() > anchor.until) {
+        restoreScrollRef.current = null
+      } else {
+        const switcher = el.querySelector<HTMLElement>(
+          `[data-message-version="${CSS.escape(anchor.messageId)}"]`
+        )
+        if (switcher) {
+          const delta = switcher.getBoundingClientRect().top - anchor.top
+          if (Math.abs(delta) > 0.5) {
+            el.scrollTop += delta
+            scrollTopRef.current = el.scrollTop
+          }
+          return
+        }
+        restoreScrollRef.current = null
+      }
+    }
+    if (!stickyRef.current) {
       return
     }
     const max = Math.max(0, el.scrollHeight - el.clientHeight)
@@ -256,7 +276,7 @@ export const MessageList = ({
       if (!column) {
         return
       }
-      if (isMobile && height > 0) {
+      if (height > 0) {
         column.style.paddingBottom = `${height + 16}px`
       } else {
         column.style.removeProperty('padding-bottom')
@@ -266,6 +286,14 @@ export const MessageList = ({
       const height = footer.offsetHeight
       const changed = Math.abs(height - footerHeightRef.current) > 0.5
       footerHeightRef.current = height
+      const host = footer.parentElement
+      if (host) {
+        host.style.setProperty('--ds-footer-height', `${height}px`)
+        const composer = footer.querySelector<HTMLElement>('[data-tour="composer"]')
+        if (composer) {
+          host.style.setProperty('--ds-composer-height', `${composer.offsetHeight}px`)
+        }
+      }
       if (scrollButtonRef.current) {
         scrollButtonRef.current.style.bottom = `${height + 16}px`
       }
@@ -295,20 +323,32 @@ export const MessageList = ({
 
   // 切换版本后将选择器留在原位置，避免回答长短变化导致操作区跳出视口。
   useLayoutEffect(() => {
+    const switched = previousSessionRef.current !== session.id
     const anchor = restoreScrollRef.current
     const scroll = scrollRef.current
-    if (anchor && scroll) {
+    if (!switched && anchor && scroll) {
       const switcher = scroll.querySelector<HTMLElement>(
         `[data-message-version="${CSS.escape(anchor.messageId)}"]`
       )
       if (switcher) {
-        scroll.scrollTop += switcher.getBoundingClientRect().top - anchor.top
+        const delta = switcher.getBoundingClientRect().top - anchor.top
+        if (Math.abs(delta) > 0.5) {
+          scroll.scrollTop += delta
+          scrollTopRef.current = scroll.scrollTop
+        }
+        // 保留到 until，等待子组件布局/异步渲染稳定；过期或用户接管后自动解除
+        if (performance.now() > anchor.until) {
+          restoreScrollRef.current = null
+        }
+      } else {
+        restoreScrollRef.current = null
       }
-      restoreScrollRef.current = null
       previousSessionRef.current = session.id
       return
     }
-    const switched = previousSessionRef.current !== session.id
+    if (switched) {
+      restoreScrollRef.current = null
+    }
     previousSessionRef.current = session.id
     if (switched) {
       stickyRef.current = true
@@ -356,7 +396,11 @@ export const MessageList = ({
       if (streaming) {
         return
       }
-      restoreScrollRef.current = { messageId, top: anchorTop }
+      restoreScrollRef.current = {
+        messageId,
+        top: anchorTop,
+        until: performance.now() + 1500,
+      }
       entryPinRef.current = false
       stickyRef.current = false
       closeSearchPanel()
@@ -399,6 +443,7 @@ export const MessageList = ({
     // 否则每帧新增内容都会把视图拉回底部，用户根本划不上去看清楚。
     const pauseFollow = () => {
       entryPinRef.current = false
+      restoreScrollRef.current = null
       const nearBottom = scrollDistanceFromBottom() <= STICKY_THRESHOLD
       if (!nearBottom || streamingRef.current) {
         stickyRef.current = false
@@ -414,9 +459,11 @@ export const MessageList = ({
     }
     const onMouseDown = () => {
       entryPinRef.current = false
+      restoreScrollRef.current = null
     }
     const onWheel = (event: WheelEvent) => {
       entryPinRef.current = false
+      restoreScrollRef.current = null
       const nearBottom = scrollDistanceFromBottom() <= STICKY_THRESHOLD
       if (!nearBottom || event.deltaY < 0) {
         stickyRef.current = false
@@ -459,8 +506,8 @@ export const MessageList = ({
   const uploadRetryId = getUploadRetryId(messages, streaming)
   return (
     <ScrollToBottomContext.Provider value={scrollToBottom}>
-      <div ref={isMobile ? undefined : scrollRef} className={styles.container}>
-        <div ref={isMobile ? scrollRef : undefined} className={styles.scroll}>
+      <div className={styles.container}>
+        <div ref={scrollRef} className={styles.scroll} data-ds-message-scroll="">
           <div
             ref={contentRef}
             className={styles.column}

@@ -245,6 +245,7 @@ const BalanceSheetDialog = ({ source }: { source: string }) => {
     <Modal
       title={localDs ? t('dsUsageTitle') : t('balanceSheetTitle')}
       closable
+      className={localDs ? styles.usageDialog : undefined}
       onClose={closeBalance}
       footer={
         <>

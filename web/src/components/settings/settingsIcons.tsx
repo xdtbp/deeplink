@@ -258,3 +258,11 @@ export const IconSettingTour = () => (
     <path d="M6.7 5.7 10.4 8l-3.7 2.3Z" {...stroke} />
   </svg>
 )
+
+/** 桌面端模式：显示器 */
+export const IconSettingDesktop = () => (
+  <svg {...base}>
+    <rect x="2" y="2.8" width="12" height="8.2" rx="1.4" {...stroke} />
+    <path d="M5.4 13.4h5.2M8 11v2.4" {...stroke} />
+  </svg>
+)

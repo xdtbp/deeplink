@@ -1,41 +1,48 @@
 .sheet {
   position: fixed;
-  left: 50%;
-  bottom: 0;
+  right: 20px;
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
   z-index: 900;
-  width: min(100%, 560px);
+  width: 352px;
+  max-width: calc(100vw - 24px);
+  width: min(352px, calc(100vw - 24px));
   box-sizing: border-box;
-  padding: 14px 18px calc(18px + env(safe-area-inset-bottom, 0px));
-  border-radius: 20px 20px 0 0;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 20px;
   background: var(--dsw-alias-bg-layer-2);
-  box-shadow: 0 -6px 30px rgba(0, 0, 0, 0.16);
-  transform: translateX(-50%);
+  box-shadow:
+    0 14px 38px rgba(0, 0, 0, 0.18),
+    0 2px 8px rgba(0, 0, 0, 0.08);
+  transform-origin: bottom right;
+  animation: bubbleIn 0.24s cubic-bezier(0.22, 1.2, 0.36, 1) both;
 }
 
 .head {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding-bottom: 10px;
+  gap: 8px;
+  padding-bottom: 6px;
 }
 
 .all {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   padding: 0;
   border: none;
   background: none;
   font: inherit;
-  font-size: 14px;
+  font-size: 12px;
+  line-height: 18px;
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
 }
 
 .checkbox {
   position: relative;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   box-sizing: border-box;
   border: 1.5px solid var(--dsw-alias-border-l2);
   border-radius: 50%;
@@ -48,25 +55,26 @@
 .checkbox[data-checked='true']::after {
   content: '';
   position: absolute;
-  inset: 4px;
+  inset: 3px;
   border-radius: 50%;
   background: var(--dsw-alias-brand-text);
 }
 
 .count {
   margin-left: auto;
-  font-size: 13px;
+  font-size: 11px;
+  line-height: 16px;
   color: var(--dsw-alias-label-tertiary);
 }
 
 .close {
-  width: 32px;
-  height: 32px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: none;
   border-radius: 50%;
   background: none;
-  font-size: 24px;
+  font-size: 18px;
   line-height: 1;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
@@ -75,23 +83,29 @@
 .actions {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 10px;
-  padding-top: 8px;
+  gap: 4px;
+  padding-top: 2px;
 }
 
 .action {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 6px 0;
+  gap: 5px;
+  padding: 4px 0;
   border: none;
+  border-radius: 12px;
   background: none;
   font: inherit;
-  font-size: 12px;
-  line-height: 17px;
+  font-size: 11px;
+  line-height: 15px;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
+  transition: background-color 0.16s ease;
+}
+
+.action:hover {
+  background-color: var(--dsw-alias-interactive-bg-hover);
 }
 
 .action:disabled {
@@ -102,10 +116,20 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 62px;
-  height: 62px;
+  width: 40px;
+  height: 40px;
   border-radius: 50%;
   color: #fff;
+  transition: transform 0.16s cubic-bezier(0.22, 1.2, 0.36, 1);
+
+  svg {
+    width: 19px;
+    height: 19px;
+  }
+}
+
+.action:active .bubble {
+  transform: scale(0.92);
 }
 
 .image,
@@ -122,33 +146,31 @@
   color: var(--dsw-alias-brand-text);
 }
 
-.sheet {
-  animation: sheetIn 0.22s var(--ds-ease-in-out);
-}
-
 .sheetClosing {
-  animation: sheetOut 0.2s var(--ds-ease-in-out) forwards;
+  animation: bubbleOut 0.18s cubic-bezier(0.4, 0, 1, 1) forwards;
   pointer-events: none;
 }
 
-@keyframes sheetIn {
+@keyframes bubbleIn {
   from {
-    transform: translate(-50%, 100%);
-    opacity: 0.6;
+    opacity: 0;
+    transform: translate(14px, 16px) scale(0.86);
   }
+
   to {
-    transform: translate(-50%, 0);
     opacity: 1;
+    transform: translate(0, 0) scale(1);
   }
 }
 
-@keyframes sheetOut {
+@keyframes bubbleOut {
   from {
-    transform: translate(-50%, 0);
     opacity: 1;
+    transform: translate(0, 0) scale(1);
   }
+
   to {
-    transform: translate(-50%, 100%);
     opacity: 0;
+    transform: translate(12px, 14px) scale(0.9);
   }
 }

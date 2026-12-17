@@ -103,6 +103,11 @@ const paint = (value: number, animate: boolean) => {
 export const currentSiderOffset = () => liveOffset
 
 export const openMobileSider = () => {
+  // 打开抽屉前先清掉输入框/按钮焦点，避免真机第一次点会话只触发失焦/收起键盘而吞掉点击
+  const active = document.activeElement
+  if (active instanceof HTMLElement && active !== document.body) {
+    active.blur()
+  }
   useMobileSider.setState({ open: true, drag: null, dragging: false, closing: false })
   paint(SIDER_WIDTH, true)
 }

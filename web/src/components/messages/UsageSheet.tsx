@@ -1,9 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslate } from '../../i18n/index.js'
 import { priceFor, totalInputTokens } from '../../services/chat/cost.js'
 import { pushBackHandler } from '../../services/backStack.js'
 import type { AssistantMessage } from '../../services/chat/types.js'
+import { useIsMobile } from '../../app/viewport.js'
+import { IconDataOutline16 } from '../base/icons.js'
+import { getLayoutViewportSize } from '../../utils/layoutViewport.js'
 import styles from './UsageSheet.module.css'
 
 const formatAmount = (value: number): string => {
@@ -61,15 +64,80 @@ const transferBreakdown = (value: unknown): unknown => {
 export const UsageSheet = ({
   message,
   turnTokens,
+  anchor,
   onClose,
 }: {
   message: AssistantMessage
   turnTokens?: number
+  anchor?: HTMLElement | null
   onClose: () => void
 }) => {
   const t = useTranslate()
+  const isMobile = useIsMobile()
   const [closing, setClosing] = useState(false)
   const timerRef = useRef(0)
+  const sheetRef = useRef<HTMLDivElement>(null)
+  const [bubblePos, setBubblePos] = useState<{
+    top: number
+    left: number
+    placement: 'top' | 'bottom'
+    arrowX: number
+  } | null>(null)
+
+  // 平板模式：以触发按钮为锚点，在按钮上方/下方显示气泡
+  useLayoutEffect(() => {
+    if (isMobile || !anchor) {
+      setBubblePos(null)
+      return
+    }
+    const update = () => {
+      const sheet = sheetRef.current
+      if (!sheet) {
+        return
+      }
+      const a = anchor.getBoundingClientRect()
+      const viewport = getLayoutViewportSize()
+      const bw = sheet.offsetWidth
+      const bh = sheet.offsetHeight
+      const margin = 12
+      const gap = 10
+      const spaceAbove = a.top - gap - margin
+      const spaceBelow = viewport.height - a.bottom - gap - margin
+      const placement: 'top' | 'bottom' =
+        spaceAbove >= bh || spaceAbove >= spaceBelow ? 'top' : 'bottom'
+      let top = placement === 'top' ? a.top - gap - bh : a.bottom + gap
+      top = Math.max(margin, Math.min(viewport.height - bh - margin, top))
+      const anchorCenter = a.left + a.width / 2
+      const left = Math.max(
+        margin,
+        Math.min(viewport.width - bw - margin, anchorCenter - bw / 2)
+      )
+      const arrowX = Math.max(18, Math.min(bw - 18, anchorCenter - left))
+      setBubblePos((prev) =>
+        prev &&
+        Math.abs(prev.top - top) < 0.5 &&
+        Math.abs(prev.left - left) < 0.5 &&
+        prev.placement === placement &&
+        Math.abs(prev.arrowX - arrowX) < 0.5
+          ? prev
+          : { top, left, placement, arrowX }
+      )
+    }
+    update()
+    const frame = requestAnimationFrame(update)
+    const observer = new ResizeObserver(update)
+    if (sheetRef.current) {
+      observer.observe(sheetRef.current)
+    }
+    window.addEventListener('resize', update)
+    window.addEventListener('scroll', update, true)
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+      window.removeEventListener('resize', update)
+      window.removeEventListener('scroll', update, true)
+    }
+  }, [isMobile, anchor, message.id, closing])
   const close = () => {
     if (closing) {
       return
@@ -116,7 +184,12 @@ export const UsageSheet = ({
         <div className={styles.head}>
           <div className={styles.headText}>
             <span className={styles.title}>
-              {breakdown.title || t('usageTitle')}
+              <span className={styles.headIcon} aria-hidden>
+                <IconDataOutline16 />
+              </span>
+              <span className={styles.titleText}>
+                {breakdown.title || t('usageTitle')}
+              </span>
               {(breakdown.badges ?? []).map((badge, index) =>
                 badge?.text ? (
                   <span key={index} className={styles.badge}>
@@ -131,6 +204,11 @@ export const UsageSheet = ({
           </div>
           {totalText ? <span className={styles.total}>{totalText}</span> : null}
         </div>
+        {notices.map((text, index) => (
+          <div key={index} className={styles.note}>
+            {text}
+          </div>
+        ))}
         {(breakdown.sections ?? []).map((section, sectionIndex) => (
           <div key={sectionIndex} className={styles.card}>
             {section.title ? <div className={styles.sectionTitle}>{section.title}</div> : null}
@@ -165,11 +243,6 @@ export const UsageSheet = ({
                 </div>
               </div>
             ))}
-          </div>
-        ))}
-        {notices.map((text, index) => (
-          <div key={index} className={styles.note}>
-            {text}
           </div>
         ))}
         <div className={styles.footer}>
@@ -224,13 +297,19 @@ export const UsageSheet = ({
       <>
         <div className={styles.head}>
           <div className={styles.headText}>
-            <span className={styles.title}>{t('usageTitle')}</span>
+            <span className={styles.title}>
+              <span className={styles.headIcon} aria-hidden>
+                <IconDataOutline16 />
+              </span>
+              <span className={styles.titleText}>{t('usageTitle')}</span>
+            </span>
             <span className={styles.sub}>
               {peak ? t('usagePricingPeak') : t('usagePricingOffPeak')}
             </span>
           </div>
           <span className={styles.total}>{formatAmount(total)} 元</span>
         </div>
+        {peak ? <div className={styles.note}>{t('usagePeakNote')}</div> : null}
         <div className={styles.card}>
           {rows.map((row, index) => (
             <div key={`${row.title}-${row.sub ?? ''}`} className={styles.row}>
@@ -260,7 +339,6 @@ export const UsageSheet = ({
             </div>
           ))}
         </div>
-        {peak ? <div className={styles.note}>{t('usagePeakNote')}</div> : null}
         <div className={styles.footer}>
           <span className={styles.ring} aria-hidden />
           {t('usageContextUsed', { percent: String(contextPercent) })}
@@ -269,18 +347,38 @@ export const UsageSheet = ({
     )
   }
 
+  const bubble = !isMobile && bubblePos !== null
   return createPortal(
     <div
-      className={`${styles.backdrop} ${closing ? styles.backdropClosing : ''}`}
+      className={`${styles.backdrop} ${closing ? styles.backdropClosing : ''} ${
+        isMobile ? '' : styles.backdropBubble
+      }`}
       onClick={close}
     >
       <div
-        className={`${styles.sheet} ${closing ? styles.sheetClosing : ''}`}
+        ref={sheetRef}
+        className={`${styles.sheet} ${closing ? styles.sheetClosing : ''} ${
+          isMobile ? '' : styles.bubbleSheet
+        } ${
+          bubble && bubblePos?.placement === 'top' ? styles.bubbleAbove : styles.bubbleBelow
+        }`}
         role="dialog"
         aria-label={t('usageTitle')}
+        style={
+          isMobile
+            ? undefined
+            : bubblePos
+              ? {
+                  top: bubblePos.top,
+                  left: bubblePos.left,
+                  ['--arrow-x' as string]: `${bubblePos.arrowX}px`,
+                }
+              : { visibility: 'hidden', top: 0, left: 0 }
+        }
         onClick={(event) => event.stopPropagation()}
       >
-        <div className={styles.grabber} aria-hidden />
+        {isMobile ? <div className={styles.grabber} aria-hidden /> : <div className={styles.bubbleArrow} aria-hidden />}
+        <div className={isMobile ? undefined : styles.bubbleContent}>
         {breakdown ? (
           renderBreakdown()
         ) : usage ? (
@@ -289,7 +387,12 @@ export const UsageSheet = ({
           <>
             <div className={styles.head}>
               <div className={styles.headText}>
-                <span className={styles.title}>{t('usageTitle')}</span>
+                <span className={styles.title}>
+                  <span className={styles.headIcon} aria-hidden>
+                    <IconDataOutline16 />
+                  </span>
+                  <span className={styles.titleText}>{t('usageTitle')}</span>
+                </span>
                 <span className={styles.sub}>官方未返回分项明细</span>
               </div>
             </div>
@@ -310,6 +413,7 @@ export const UsageSheet = ({
             </div>
           </>
         )}
+        </div>
       </div>
     </div>,
     document.body

@@ -254,6 +254,8 @@
 
 .ds-markdown .ds-math-pending-block {
   display: block;
+  width: 70%;
+  max-width: 260px;
   width: min(260px, 70%);
   height: 2.4em;
   margin: 0 auto;
@@ -428,7 +430,7 @@
 }
 
 /* 移动端正文放大，提升阅读舒适度 */
-@media not all and (min-width: 768px) {
+html:not([data-desktop-mode]) {
   .ds-markdown {
     font: 17px/30px var(--dsw-font-family);
   }

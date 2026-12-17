@@ -175,7 +175,7 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-@media not all and (min-width: 768px) {
+html:not([data-desktop-mode]) {
   .dialog.dialog {
     width: calc(100vw - 32px);
   }

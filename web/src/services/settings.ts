@@ -75,6 +75,14 @@ type Settings = {
   thinkingDisplay: ThinkingDisplay
   /** 各界面元素是否显示 */
   uiElements: UiElements
+  /** 平板模式：开启使用平板/桌面布局与交互，关闭为手机模式（首次按屏幕宽度决定默认值） */
+  desktopMode: boolean
+  /** 平板模式聊天区域左右页边距（px），调节幅度比手机模式更大 */
+  tabletPageMargin: number
+  /** 平板模式界面缩放百分比（50–150，默认 100） */
+  tabletUiScale: number
+  /** 平板侧栏侧滑完全拉出/收起的阈值（px，仅开发者选项调整） */
+  desktopSiderSwipeThreshold: number
   /** 实验性液态玻璃界面（仅开发者选项，默认不开启） */
   liquidGlass: boolean
   /** 仅对指定控件启用液态玻璃样式（开发者选项） */
@@ -111,6 +119,10 @@ const KEYS = {
   siderCollapsed: 'chat-demo:sider-collapsed',
   thinkingDisplay: 'chat-demo:thinking-display',
   uiElements: 'chat-demo:ui-elements',
+  desktopMode: 'chat-demo:desktop-mode',
+  tabletPageMargin: 'chat-demo:tablet-page-margin',
+  tabletUiScale: 'chat-demo:tablet-ui-scale',
+  desktopSiderSwipeThreshold: 'chat-demo:desktop-sider-swipe-threshold',
   liquidGlass: 'chat-demo:liquid-glass',
   liquidGlassControls: 'chat-demo:liquid-glass-controls',
 } as const
@@ -236,6 +248,62 @@ const initialLiquidGlassControls = (): LiquidGlassControls => {
   }
 }
 
+/** 平板设备自动识别：优先问原生 smallestScreenWidthDp，再退回屏幕最短边与宽屏媒体查询 */
+const isTabletDevice = (): boolean => {
+  try {
+    const bridge = (window as unknown as { AndroidApp?: { isTablet?: () => boolean } }).AndroidApp
+    if (bridge && typeof bridge.isTablet === 'function') {
+      return Boolean(bridge.isTablet())
+    }
+  } catch {
+    // 忽略桥异常，继续走 Web 侧判断
+  }
+  const screen = window.screen
+  if (screen) {
+    const shortest = Math.min(screen.width || 0, screen.height || 0)
+    if (shortest >= 600) {
+      return true
+    }
+  }
+  try {
+    return window.matchMedia('(min-width: 768px)').matches
+  } catch {
+    return true
+  }
+}
+
+const initialDesktopMode = (): boolean => {
+  const saved = read(KEYS.desktopMode)
+  if (saved === 'true' || saved === 'false') {
+    return saved === 'true'
+  }
+  return isTabletDevice()
+}
+
+export const DESKTOP_SIDER_SWIPE_MIN = 20
+export const DESKTOP_SIDER_SWIPE_MAX = 220
+export const DESKTOP_SIDER_SWIPE_STEP = 4
+export const DEFAULT_DESKTOP_SIDER_SWIPE_THRESHOLD = 72
+
+const clampSwipeThreshold = (value: number): number => {
+  if (!Number.isFinite(value)) {
+    return DEFAULT_DESKTOP_SIDER_SWIPE_THRESHOLD
+  }
+  const snapped = Math.round(value / DESKTOP_SIDER_SWIPE_STEP) * DESKTOP_SIDER_SWIPE_STEP
+  return Math.max(
+    DESKTOP_SIDER_SWIPE_MIN,
+    Math.min(DESKTOP_SIDER_SWIPE_MAX, snapped)
+  )
+}
+
+const initialDesktopSiderSwipeThreshold = (): number => {
+  const raw = read(KEYS.desktopSiderSwipeThreshold)
+  if (raw === null || raw.trim() === '') {
+    return DEFAULT_DESKTOP_SIDER_SWIPE_THRESHOLD
+  }
+  return clampSwipeThreshold(Number(raw))
+}
+
 /** 推理强度默认 high，与服务端思考模式默认强度一致 */
 const initialReasoningEffort = (): ThinkingEffort => {
   const saved = read(KEYS.reasoningEffort)
@@ -277,6 +345,12 @@ export const FONT_SCALES = [0.85, 0.95, 1.05, 1.15] as const
 /** 页边距固定档位：10 小 / 20 默认 / 30 大 / 40 极大 */
 export const PAGE_MARGIN_OPTIONS = [10, 20, 30, 40] as const
 export const DEFAULT_PAGE_MARGIN = 20
+/** 平板模式页边距档位：比手机模式调节幅度更大 */
+export const TABLET_PAGE_MARGIN_OPTIONS = [120, 180, 240, 300, 360] as const
+export const DEFAULT_TABLET_PAGE_MARGIN = 240
+export const TABLET_UI_SCALE_MIN = 50
+export const TABLET_UI_SCALE_MAX = 150
+export const DEFAULT_TABLET_UI_SCALE = 80
 
 const initialChatPageMargin = (): number => {
   const raw = read(KEYS.chatPageMargin)
@@ -287,6 +361,29 @@ const initialChatPageMargin = (): number => {
   return (PAGE_MARGIN_OPTIONS as readonly number[]).includes(value)
     ? value
     : DEFAULT_PAGE_MARGIN
+}
+
+const initialTabletPageMargin = (): number => {
+  const raw = read(KEYS.tabletPageMargin)
+  if (raw === null || raw.trim() === '') {
+    return DEFAULT_TABLET_PAGE_MARGIN
+  }
+  const value = Number(raw)
+  return (TABLET_PAGE_MARGIN_OPTIONS as readonly number[]).includes(value)
+    ? value
+    : DEFAULT_TABLET_PAGE_MARGIN
+}
+
+const initialTabletUiScale = (): number => {
+  const raw = read(KEYS.tabletUiScale)
+  if (raw === null || raw.trim() === '') {
+    return DEFAULT_TABLET_UI_SCALE
+  }
+  const value = Math.round(Number(raw))
+  if (!Number.isFinite(value)) {
+    return DEFAULT_TABLET_UI_SCALE
+  }
+  return Math.max(TABLET_UI_SCALE_MIN, Math.min(TABLET_UI_SCALE_MAX, value))
 }
 
 const initialFontScale = (): number => {
@@ -313,6 +410,10 @@ export const useSettings = create<Settings>(() => ({
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
   thinkingDisplay: initialThinkingDisplay(),
   uiElements: initialUiElements(),
+  desktopMode: initialDesktopMode(),
+  tabletPageMargin: initialTabletPageMargin(),
+  tabletUiScale: initialTabletUiScale(),
+  desktopSiderSwipeThreshold: initialDesktopSiderSwipeThreshold(),
   liquidGlass: read(KEYS.liquidGlass) === 'true',
   liquidGlassControls: initialLiquidGlassControls(),
 }))
@@ -442,6 +543,47 @@ export const applyLiquidGlassRootAttributes = () => {
   root.toggleAttribute('data-lg-icons', controls.settingsIcons)
 }
 
+export const setDesktopMode = (desktopMode: boolean) => {
+  write(KEYS.desktopMode, String(desktopMode))
+  useSettings.setState({ desktopMode })
+  applyLayoutModeAttributes()
+}
+
+export const applyLayoutModeAttributes = () => {
+  if (typeof document === 'undefined') {
+    return
+  }
+  const state = useSettings.getState()
+  const root = document.documentElement
+  root.toggleAttribute('data-desktop-mode', state.desktopMode)
+  // 平板模式界面缩放：通过 CSS zoom 模拟浏览器缩放
+  root.style.setProperty('--ds-ui-scale', String(state.tabletUiScale / 100))
+}
+
+export const setTabletPageMargin = (value: number) => {
+  const next = (TABLET_PAGE_MARGIN_OPTIONS as readonly number[]).includes(value)
+    ? value
+    : DEFAULT_TABLET_PAGE_MARGIN
+  write(KEYS.tabletPageMargin, String(next))
+  useSettings.setState({ tabletPageMargin: next })
+}
+
+export const setTabletUiScale = (value: number) => {
+  const next = Math.max(
+    TABLET_UI_SCALE_MIN,
+    Math.min(TABLET_UI_SCALE_MAX, Math.round(value))
+  )
+  write(KEYS.tabletUiScale, String(next))
+  useSettings.setState({ tabletUiScale: next })
+  applyLayoutModeAttributes()
+}
+
+export const setDesktopSiderSwipeThreshold = (value: number) => {
+  const next = clampSwipeThreshold(value)
+  write(KEYS.desktopSiderSwipeThreshold, String(next))
+  useSettings.setState({ desktopSiderSwipeThreshold: next })
+}
+
 export const setUiElementVisible = (key: UiElementKey, visible: boolean) => {
   const next = { ...useSettings.getState().uiElements, [key]: visible }
   write(KEYS.uiElements, JSON.stringify(next))
@@ -450,3 +592,36 @@ export const setUiElementVisible = (key: UiElementKey, visible: boolean) => {
 
 export const useUiElementVisible = (key: UiElementKey): boolean =>
   useSettings((state) => state.uiElements[key])
+
+/** 竖屏/窄屏下自动收缩平板页边距，同时保证内容宽度和侧边栏推开后的对称留白 */
+export const MIN_TABLET_PAGE_MARGIN = 117.5
+export const MIN_TABLET_CONTENT_WIDTH = 400
+
+export const adaptiveTabletPageMargin = (
+  preferred: number,
+  viewportWidth: number,
+  uiScale: number
+): number => {
+  const layoutWidth = viewportWidth / Math.max(0.5, uiScale)
+  const maxByContent = (layoutWidth - MIN_TABLET_CONTENT_WIDTH) / 2
+  const upper = Math.max(MIN_TABLET_PAGE_MARGIN, maxByContent)
+  const margin = Math.max(12, Math.min(preferred, upper))
+  return Math.round(margin * 2) / 2
+}
+
+/** 手机模式与平板模式分别使用各自的聊天左右页边距；平板模式自动适配竖屏/窄屏 */
+export const effectiveChatPageMargin = (
+  phoneMargin: number,
+  tabletMargin: number,
+  mobileLayout: boolean,
+  viewportWidth?: number,
+  uiScale = 1
+): number => {
+  if (mobileLayout) {
+    return phoneMargin
+  }
+  if (typeof viewportWidth === 'number' && viewportWidth > 0) {
+    return adaptiveTabletPageMargin(tabletMargin, viewportWidth, uiScale)
+  }
+  return tabletMargin
+}

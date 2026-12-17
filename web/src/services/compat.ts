@@ -56,6 +56,109 @@ const installObject = () => {
     }
     return result
   })
+  define(Object as unknown as Loose, 'values', (target: object) =>
+    Object.keys(target).map((key) => (target as Loose)[key])
+  )
+  define(Object as unknown as Loose, 'entries', (target: object) =>
+    Object.keys(target).map((key) => [key, (target as Loose)[key]] as [string, unknown])
+  )
+}
+
+/** 老 WebView 没有 Element.toggleAttribute（Chrome 69+） */
+const installElement = () => {
+  if (typeof Element === 'undefined') {
+    return
+  }
+  const proto = Element.prototype as unknown as Loose
+  define(proto, 'toggleAttribute', function (this: Element, name: string, force?: boolean) {
+    const attr = String(name)
+    const exists = this.hasAttribute(attr)
+    if (force === undefined) {
+      if (exists) {
+        this.removeAttribute(attr)
+        return false
+      }
+      this.setAttribute(attr, '')
+      return true
+    }
+    if (force) {
+      if (!exists) {
+        this.setAttribute(attr, '')
+      }
+      return true
+    }
+    if (exists) {
+      this.removeAttribute(attr)
+    }
+    return false
+  })
+}
+
+/** mermaid 等异步依赖会调用 structuredClone（Chrome 98+） */
+const installStructuredClone = () => {
+  const win = window as unknown as Loose
+  if (typeof win.structuredClone === 'function') {
+    return
+  }
+  const clone = (value: unknown, seen: Map<unknown, unknown>): unknown => {
+    if (value === null || typeof value !== 'object') {
+      if (typeof value === 'function') {
+        throw new TypeError('structuredClone: function could not be cloned')
+      }
+      return value
+    }
+    if (seen.has(value)) {
+      return seen.get(value)
+    }
+    if (value instanceof Date) {
+      return new Date(value.getTime())
+    }
+    if (value instanceof RegExp) {
+      return new RegExp(value.source, value.flags)
+    }
+    if (value instanceof ArrayBuffer) {
+      return value.slice(0)
+    }
+    if (ArrayBuffer.isView(value)) {
+      const view = value as ArrayBufferView
+      if (view instanceof DataView) {
+        return new DataView(view.buffer.slice(0), view.byteOffset, view.byteLength)
+      }
+      const Typed = (value as unknown as { constructor: new (source: ArrayBufferView) => ArrayBufferView }).constructor
+      return new Typed(view)
+    }
+    if (Array.isArray(value)) {
+      const list: unknown[] = []
+      seen.set(value, list)
+      for (let i = 0; i < value.length; i += 1) {
+        list[i] = clone(value[i], seen)
+      }
+      return list
+    }
+    if (value instanceof Map) {
+      const map = new Map()
+      seen.set(value, map)
+      value.forEach((item, key) => {
+        map.set(clone(key, seen), clone(item, seen))
+      })
+      return map
+    }
+    if (value instanceof Set) {
+      const set = new Set()
+      seen.set(value, set)
+      value.forEach((item) => {
+        set.add(clone(item, seen))
+      })
+      return set
+    }
+    const result = Object.create(Object.getPrototypeOf(value)) as Loose
+    seen.set(value, result)
+    for (const key of Object.keys(value)) {
+      result[key] = clone((value as Loose)[key], seen)
+    }
+    return result
+  }
+  win.structuredClone = (value: unknown) => clone(value, new Map())
 }
 
 const installArray = () => {
@@ -106,6 +209,48 @@ const installArray = () => {
 
 const installString = () => {
   const proto = String.prototype as unknown as Loose
+  define(proto, 'padStart', function (this: string, length: number, fill?: string) {
+    const str = String(this)
+    const target = Math.max(0, Math.floor(length))
+    if (str.length >= target) {
+      return str
+    }
+    const pad = String(fill ?? ' ').repeat(Math.ceil((target - str.length) / Math.max(1, String(fill ?? ' ').length)))
+    return pad.slice(0, target - str.length) + str
+  })
+  define(proto, 'padEnd', function (this: string, length: number, fill?: string) {
+    const str = String(this)
+    const target = Math.max(0, Math.floor(length))
+    if (str.length >= target) {
+      return str
+    }
+    const pad = String(fill ?? ' ').repeat(Math.ceil((target - str.length) / Math.max(1, String(fill ?? ' ').length)))
+    return str + pad.slice(0, target - str.length)
+  })
+  define(proto, 'matchAll', function (this: string, pattern: RegExp | string) {
+    const source = String(this)
+    let regex =
+      pattern instanceof RegExp
+        ? new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`)
+        : new RegExp(String(pattern), 'g')
+    if (!regex.global) {
+      throw new TypeError('String.prototype.matchAll called with a non-global RegExp argument')
+    }
+    const matches: RegExpMatchArray[] = []
+    let match: RegExpExecArray | null
+    while ((match = regex.exec(source)) !== null) {
+      const item = Object.assign(match, {
+        index: match.index,
+        input: source,
+        groups: match.groups,
+      })
+      matches.push(item as unknown as RegExpMatchArray)
+      if (match[0] === '') {
+        regex.lastIndex += 1
+      }
+    }
+    return matches
+  })
   define(proto, 'trimStart', function (this: string) {
     return this.replace(/^\s+/, '')
   })
@@ -217,6 +362,19 @@ const installGlobals = () => {
   if (!win.globalThis) {
     win.globalThis = window
   }
+  if (!('isSecureContext' in win)) {
+    try {
+      Object.defineProperty(win, 'isSecureContext', {
+        value:
+          window.location.protocol === 'https:' ||
+          window.location.protocol === 'file:' ||
+          /^(localhost|127\.0\.0\.1)$/.test(window.location.hostname),
+        configurable: true,
+      })
+    } catch {
+      win.isSecureContext = true
+    }
+  }
   if (typeof win.queueMicrotask !== 'function') {
     win.queueMicrotask = (callback: () => void) => {
       Promise.resolve()
@@ -294,7 +452,8 @@ const installResizeObserver = () => {
       this.watcher = { callback, sizes: new Map() }
     }
     observe(element: Element) {
-      this.watcher.sizes.set(element, measure(element))
+      // 与原生一致：observe 后首轮先回调一次初始尺寸
+      this.watcher.sizes.set(element, { w: -1, h: -1 })
       watchers.add(this.watcher)
       schedule()
     }
@@ -344,6 +503,15 @@ const installAbort = () => {
       if (index >= 0) {
         this.listeners.splice(index, 1)
       }
+    }
+    throwIfAborted() {
+      if (!this.aborted) {
+        return
+      }
+      if (this.reason !== undefined) {
+        throw this.reason
+      }
+      throw new DOMException('The operation was aborted.', 'AbortError')
     }
   }
   class AbortControllerPolyfill {
@@ -415,8 +583,10 @@ export const installCompat = () => {
   }
   installed = true
   installObject()
+  installElement()
   installArray()
   installString()
+  installStructuredClone()
   installCrypto()
   installPromise()
   installBlob()

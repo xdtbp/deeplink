@@ -7,6 +7,7 @@ import {
   type MutableRefObject,
   type RefObject,
 } from 'react'
+import { getLayoutViewportSize } from '../../utils/layoutViewport.js'
 
 /** 浮层与视口边缘的最小间距 */
 export const VIEWPORT_PADDING = 8
@@ -49,17 +50,30 @@ export type AnchoredOptions = {
   measureKey?: unknown
 }
 
-const clampLeft = (left: number, width: number) =>
-  Math.max(VIEWPORT_PADDING, Math.min(left, window.innerWidth - width - VIEWPORT_PADDING))
+const clampLeft = (left: number, width: number, viewportWidth: number) =>
+  Math.max(
+    VIEWPORT_PADDING,
+    Math.min(left, viewportWidth - width - VIEWPORT_PADDING)
+  )
 
-const alignLeft = (anchor: DOMRect, width: number, align: Align, alignOffset: number) => {
+const alignLeft = (
+  anchor: DOMRect,
+  width: number,
+  align: Align,
+  alignOffset: number,
+  viewportWidth: number
+) => {
   if (align === 'center') {
-    return clampLeft(anchor.left + anchor.width / 2 - width / 2 + alignOffset, width)
+    return clampLeft(
+      anchor.left + anchor.width / 2 - width / 2 + alignOffset,
+      width,
+      viewportWidth
+    )
   }
   if (align === 'end') {
     return Math.max(VIEWPORT_PADDING, anchor.right - width + alignOffset)
   }
-  return clampLeft(anchor.left + alignOffset, width)
+  return clampLeft(anchor.left + alignOffset, width, viewportWidth)
 }
 
 /** 只有一侧放得下时用那一侧；两侧都放得下用优先侧；都放不下时退到空间更大的一侧 */
@@ -129,15 +143,16 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
       return
     }
     const rect = anchor.getBoundingClientRect()
+    const viewport = getLayoutViewportSize()
     const spaceAbove = rect.top - offset - VIEWPORT_PADDING
-    const spaceBelow = window.innerHeight - rect.bottom - offset - VIEWPORT_PADDING
+    const spaceBelow = viewport.height - rect.bottom - offset - VIEWPORT_PADDING
 
     if (maxHeight === undefined) {
       const { width, height } = floating.getBoundingClientRect()
       const resolved = resolveSide(spaceAbove, spaceBelow, side, height)
       applyPosition({
         top: resolved === 'top' ? rect.top - offset - height : rect.bottom + offset,
-        left: alignLeft(rect, width, align, alignOffset),
+        left: alignLeft(rect, width, align, alignOffset, viewport.width),
       })
       return
     }
@@ -151,7 +166,7 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
         resolved === 'top'
           ? Math.max(VIEWPORT_PADDING, rect.top - offset - height)
           : rect.bottom + offset,
-      right: Math.max(VIEWPORT_PADDING, window.innerWidth - rect.right),
+      right: Math.max(VIEWPORT_PADDING, viewport.width - rect.right),
       maxHeight: height,
     })
   }, [align, alignOffset, applyPosition, floatingRef, getAnchor, maxHeight, minSpace, offset, side])

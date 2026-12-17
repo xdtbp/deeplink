@@ -1,10 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import clsx from 'clsx'
 import { useTranslate } from '../i18n/index.js'
-import { applyLiquidGlassRootAttributes, setAuthRoute, useSettings } from '../services/settings.js'
+import { applyLayoutModeAttributes, applyLiquidGlassRootAttributes, setAuthRoute, setSiderCollapsed, useSettings } from '../services/settings.js'
 import { useAccount } from '../services/account.js'
 import { setupAccount } from '../services/account.js'
-import { hasNativeShell, useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
+import {
+  hasNativeShell,
+  useAdaptiveChatPageMargin,
+  useIsMobile,
+  useMobileViewport,
+  usePreventPageScroll,
+} from './viewport.js'
 import { keyboardVisible } from '../services/keyboard.js'
+import { getLayoutViewportSize } from '../utils/layoutViewport.js'
 import {
   bindChatPersistence,
   continueReply,
@@ -75,6 +83,7 @@ import styles from './App.module.css'
 export const App = () => {
   const t = useTranslate()
   const isMobile = useIsMobile()
+  const adaptivePageMargin = useAdaptiveChatPageMargin(isMobile)
   const locale = useSettings((state) => state.locale)
   const fontScale = useSettings((state) => state.fontScale)
   const accountStatus = useAccount((state) => state.status)
@@ -90,6 +99,9 @@ export const App = () => {
   // 移动端侧边栏以独立抽屉管理开合状态
   const siderCollapsed = useSettings((state) => state.siderCollapsed) && !isMobile
   const liquidGlass = useSettings((state) => state.liquidGlass)
+  const desktopMode = useSettings((state) => state.desktopMode)
+  const siderSwipeThreshold = useSettings((state) => state.desktopSiderSwipeThreshold)
+  const tabletUiScale = useSettings((state) => state.tabletUiScale)
   const liquidGlassControlsKey = useSettings((state) =>
     JSON.stringify(state.liquidGlassControls)
   )
@@ -101,6 +113,8 @@ export const App = () => {
   const activeSource = useSources((state) => state.activeSource)
   /** 侧边栏拖动时直接写这个元素的 transform，不走 React 渲染 */
   const mainRef = useRef<HTMLElement>(null)
+  const siderSlotRef = useRef<HTMLDivElement>(null)
+  const [searchOpen, setSearchOpen] = useState(false)
   const initError = useChatStore((state) => state.initError)
   const saveError = useChatStore((state) => Object.values(state.sessionSaveErrors).some(Boolean))
   const importingHistory = useChatStore((state) => state.importingHistory)
@@ -137,9 +151,23 @@ export const App = () => {
   usePreventPageScroll(isMobile)
 
   useEffect(() => {
+    applyLayoutModeAttributes()
     applyLiquidGlassRootAttributes()
     syncPageBackground()
-  }, [liquidGlass, liquidGlassControlsKey])
+    const updateLayoutViewport = () => {
+      const size = getLayoutViewportSize()
+      const root = document.documentElement
+      root.style.setProperty('--ds-layout-width', `${size.width}px`)
+      root.style.setProperty('--ds-layout-height', `${size.height}px`)
+    }
+    updateLayoutViewport()
+    window.addEventListener('resize', updateLayoutViewport)
+    window.addEventListener('orientationchange', updateLayoutViewport)
+    return () => {
+      window.removeEventListener('resize', updateLayoutViewport)
+      window.removeEventListener('orientationchange', updateLayoutViewport)
+    }
+  }, [desktopMode, tabletUiScale, liquidGlass, liquidGlassControlsKey])
 
   useEffect(() => {
     if (!loading) {
@@ -454,7 +482,8 @@ export const App = () => {
       const dx = touch.clientX - startX
       const dy = touch.clientY - startY
       if (!dragging) {
-        if (Math.abs(dx) < 6) {
+        // 留出与系统触摸 slop 相近的余量，避免真机轻点时的几像素抖动被当成横向拖动、吞掉会话点击
+        if (Math.abs(dx) < 10) {
           return
         }
         // 纵向为主的手势交还给页面滚动
@@ -858,6 +887,217 @@ export const App = () => {
     }
   }, [])
 
+  // 平板模式侧栏：照搬移动端跟手拖拽开合逻辑（左边缘右滑拉出、侧栏内左滑收起），
+  // 松手后按开发者阈值滑块的像素阈值决定完全拉出还是收起。
+  useEffect(() => {
+    if (isMobile) {
+      return
+    }
+    const slot = siderSlotRef.current
+    if (!slot) {
+      return
+    }
+    const WIDTH = 235
+    const SLOP = 10
+    let phase: 'idle' | 'candidate' | 'dragging' = 'idle'
+    let startX = 0
+    let startY = 0
+    let touchId = -1
+    let baseOpen = false
+    let currentWidth = 0
+    let cleanupTimer = 0
+    const main = mainRef.current
+    const clearInline = () => {
+      if (cleanupTimer) {
+        window.clearTimeout(cleanupTimer)
+        cleanupTimer = 0
+      }
+      slot.style.transition = ''
+      slot.style.transform = ''
+      slot.style.pointerEvents = ''
+      if (main) {
+        main.style.transition = ''
+        main.style.transform = ''
+      }
+    }
+    const paint = (width: number) => {
+      currentWidth = width
+      slot.style.transition = 'none'
+      slot.style.transform = `translateX(${width - WIDTH}px)`
+      slot.style.pointerEvents = 'auto'
+      if (main) {
+        main.style.transition = 'none'
+        main.style.transform = `translateX(${width / 2}px)`
+      }
+    }
+    const settle = (open: boolean) => {
+      const targetX = open ? 0 : -WIDTH
+      const mainX = open ? WIDTH / 2 : 0
+      if (cleanupTimer) {
+        window.clearTimeout(cleanupTimer)
+        cleanupTimer = 0
+      }
+      slot.style.transition = 'transform 0.22s cubic-bezier(0.22, 0.8, 0.28, 1)'
+      if (main) {
+        main.style.transition = 'transform 0.22s cubic-bezier(0.22, 0.8, 0.28, 1)'
+      }
+      requestAnimationFrame(() => {
+        slot.style.transform = `translateX(${targetX}px)`
+        if (main) {
+          main.style.transform = `translateX(${mainX}px)`
+        }
+      })
+      setSiderCollapsed(!open)
+      cleanupTimer = window.setTimeout(clearInline, 260)
+    }
+    const onStart = (event: TouchEvent) => {
+      if (event.touches.length !== 1) {
+        phase = 'idle'
+        return
+      }
+      const touch = event.touches[0]
+      const target = event.target instanceof Element ? event.target : null
+      // 搜索结果面板打开（含收起动画）期间禁止侧滑拉出侧边栏
+      if (
+        useSearchPanel.getState().entry ||
+        document.querySelector('[data-ds-search-slot]')
+      ) {
+        phase = 'idle'
+        return
+      }
+      // 与移动端手势一致：输入框、文字选择、弹层与横向可滚区域不抢手势
+      if (
+        target?.closest(
+          'input, textarea, [contenteditable="true"], canvas, [data-ds-no-swipe]'
+        )
+      ) {
+        phase = 'idle'
+        return
+      }
+      if (document.querySelector('[role="dialog"], [data-ds-no-swipe]')) {
+        phase = 'idle'
+        return
+      }
+      const selection = window.getSelection()
+      if (selection && selection.toString().trim().length > 0) {
+        phase = 'idle'
+        return
+      }
+      for (let el = target; el && el !== document.body; el = el.parentElement) {
+        const style = getComputedStyle(el)
+        if (
+          /auto|scroll/.test(style.overflowX) &&
+          el.scrollWidth - el.clientWidth > 4
+        ) {
+          phase = 'idle'
+          return
+        }
+      }
+      baseOpen = !useSettings.getState().siderCollapsed
+      startX = touch.clientX
+      startY = touch.clientY
+      touchId = touch.identifier
+      phase = 'candidate'
+    }
+    const onMove = (event: TouchEvent) => {
+      if (phase === 'idle') {
+        return
+      }
+      const touch = [...event.touches].find((item) => item.identifier === touchId)
+      if (!touch) {
+        return
+      }
+      const dx = touch.clientX - startX
+      const dy = touch.clientY - startY
+      if (phase === 'candidate') {
+        if (Math.abs(dx) < SLOP) {
+          return
+        }
+        if (Math.abs(dx) < Math.abs(dy) * 1.05) {
+          phase = 'idle'
+          return
+        }
+        if ((baseOpen && dx >= 0) || (!baseOpen && dx <= 0)) {
+          return
+        }
+        if (cleanupTimer) {
+          window.clearTimeout(cleanupTimer)
+          cleanupTimer = 0
+        }
+        slot.style.transition = 'none'
+        slot.style.transform = `translateX(${baseOpen ? 0 : -WIDTH}px)`
+        slot.style.pointerEvents = 'auto'
+        if (main) {
+          main.style.transition = 'none'
+          main.style.transform = `translateX(${baseOpen ? WIDTH / 2 : 0}px)`
+        }
+        phase = 'dragging'
+      }
+      if (phase === 'dragging') {
+        const width = baseOpen
+          ? Math.min(WIDTH, Math.max(0, WIDTH + dx))
+          : Math.min(WIDTH, Math.max(0, dx))
+        paint(width)
+      }
+    }
+    const finish = (event: TouchEvent) => {
+      if (phase === 'idle') {
+        return
+      }
+      const wasDragging = phase === 'dragging'
+      phase = 'idle'
+      if (!wasDragging) {
+        return
+      }
+      const touch = [...event.changedTouches].find((item) => item.identifier === touchId)
+      if (touch) {
+        const threshold = useSettings.getState().desktopSiderSwipeThreshold
+        const shouldOpen = baseOpen
+          ? WIDTH - currentWidth < threshold
+          : currentWidth >= threshold
+        settle(shouldOpen)
+      } else {
+        clearInline()
+      }
+    }
+    const cancel = () => {
+      if (phase === 'dragging') {
+        phase = 'idle'
+        settle(baseOpen)
+      } else {
+        phase = 'idle'
+      }
+    }
+    window.addEventListener('touchstart', onStart, { passive: true })
+    window.addEventListener('touchmove', onMove, { passive: true })
+    window.addEventListener('touchend', finish, { passive: true })
+    window.addEventListener('touchcancel', cancel, { passive: true })
+    return () => {
+      window.removeEventListener('touchstart', onStart)
+      window.removeEventListener('touchmove', onMove)
+      window.removeEventListener('touchend', finish)
+      window.removeEventListener('touchcancel', cancel)
+      clearInline()
+    }
+  }, [isMobile, siderSwipeThreshold])
+
+  // 平板模式侧栏与搜索面板互斥，避免主界面平移后与搜索面板重叠
+  useEffect(() => {
+    if (isMobile || siderCollapsed) {
+      return
+    }
+    if (useSearchPanel.getState().entry) {
+      closeSearchPanel()
+    }
+  }, [isMobile, siderCollapsed])
+
+  const searchEntry = useSearchPanel((state) => state.entry)
+  useEffect(() => {
+    if (!isMobile && searchEntry && !siderCollapsed) {
+      setSiderCollapsed(true)
+    }
+  }, [isMobile, searchEntry, siderCollapsed])
+
   // 把 <main> 交给手势模块：拖动时只写它的 transform，不经过 React
   useEffect(() => {
     bindSiderElements({ main: mainRef.current })
@@ -866,9 +1106,29 @@ export const App = () => {
 
   return (
     <>
-      <div ref={frameRef} className={styles.frame}>
+      <div
+        ref={frameRef}
+        className={clsx(styles.frame, !isMobile && searchOpen && styles.frameSearchOpen, !isMobile && !siderCollapsed && styles.frameSiderOpen)}
+        style={
+          {
+            '--chat-page-margin': `${adaptivePageMargin}px`,
+            '--search-push': `${Math.min(176.25, adaptivePageMargin)}px`,
+            '--search-panel-width': `${Math.min(352.5, adaptivePageMargin * 2)}px`,
+          } as CSSProperties
+        }
+      >
         {liquidGlass ? <LiquidGlassBackdrop /> : null}
-        {isMobile ? <MobileSider /> : siderCollapsed ? null : <Sider />}
+        {isMobile ? (
+          <MobileSider />
+        ) : (
+          <div
+            ref={siderSlotRef}
+            className={styles.siderSlot}
+            aria-hidden={siderCollapsed}
+          >
+            <Sider />
+          </div>
+        )}
         <main ref={mainRef} className={styles.main} data-tour="main">
           {saveError ? (
             <div className={styles.saveError} role="alert">
@@ -891,7 +1151,6 @@ export const App = () => {
                   <SessionView
                     session={displaySession}
                     streaming={tourActive ? false : streaming}
-                    siderCollapsed={siderCollapsed}
                   />
                 </SessionErrorBoundary>
               ) : (
@@ -928,7 +1187,7 @@ export const App = () => {
             ) : null}
           </div>
         </main>
-        <SearchPanel />
+        <SearchPanel onOpenChange={setSearchOpen} />
       </div>
       {!disclaimerAccepted ? (
         <DisclaimerGate onAccept={() => setDisclaimerAccepted(true)} />

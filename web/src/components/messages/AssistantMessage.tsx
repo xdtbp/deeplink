@@ -91,6 +91,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   const shareSelected = useShareSelection((state) => state.selected.has(message.id))
   const [feedbackBusy, setFeedbackBusy] = useState(false)
   const [usageOpen, setUsageOpen] = useState(false)
+  const [usageAnchor, setUsageAnchor] = useState<HTMLElement | null>(null)
   const showLike = useUiElementVisible('like')
   const showDislike = useUiElementVisible('dislike')
   const showUsage = useUiElementVisible('usage')
@@ -285,7 +286,10 @@ export const AssistantMessage = memo(function AssistantMessage({
                 icon={<IconDataOutline16 />}
                 tooltip={t('usageTitle')}
                 tooltipPlacement="bottom"
-                onClick={() => setUsageOpen(true)}
+                onClick={(event) => {
+                  setUsageAnchor(event.currentTarget)
+                  setUsageOpen(true)
+                }}
               />
             ) : null}
             {canRegenerate && showRegenerate ? (
@@ -329,7 +333,11 @@ export const AssistantMessage = memo(function AssistantMessage({
         <UsageSheet
           message={message}
           turnTokens={turnTokens}
-          onClose={() => setUsageOpen(false)}
+          anchor={usageAnchor}
+          onClose={() => {
+            setUsageOpen(false)
+            setUsageAnchor(null)
+          }}
         />
       ) : null}
     </div>

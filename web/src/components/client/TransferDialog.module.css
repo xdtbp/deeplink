@@ -1,5 +1,5 @@
 .dialog {
-  width: 440px;
+  width: 380px;
 }
 
 .body {
@@ -360,7 +360,7 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
-@media not all and (min-width: 768px) {
+html:not([data-desktop-mode]) {
   .dialog.dialog {
     width: calc(100vw - 32px);
   }

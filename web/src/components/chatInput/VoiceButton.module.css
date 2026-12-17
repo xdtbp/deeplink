@@ -16,7 +16,7 @@
 }
 
 /* 窄屏空间不足：隐藏读秒，只保留「上滑取消」提示 */
-@media not all and (min-width: 768px) {
+html:not([data-desktop-mode]) {
   .timer {
     font-size: 11px;
   }

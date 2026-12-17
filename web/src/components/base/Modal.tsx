@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type HTMLAttributes, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslate } from '../../i18n/index.js'
 import { IconCloseOutline16 } from './icons.js'
@@ -17,6 +17,7 @@ export const Modal = ({
   closable = false,
   className,
   mainClassName,
+  mainProps,
   onClose,
 }: {
   title: ReactNode
@@ -27,6 +28,8 @@ export const Modal = ({
   className?: string
   /** 内容区的 class */
   mainClassName?: string
+  /** 内容区的额外属性（触摸手势等） */
+  mainProps?: HTMLAttributes<HTMLDivElement>
   onClose: () => void
 }) => {
   const t = useTranslate()
@@ -95,7 +98,7 @@ export const Modal = ({
             />
           ) : null}
         </div>
-        {children ? <div className={clsx(styles.main, mainClassName)}>{children}</div> : null}
+        {children ? <div className={clsx(styles.main, mainClassName)} {...mainProps}>{children}</div> : null}
         {footer ? <div className={styles.footer}>{footer}</div> : null}
       </div>
     </div>,

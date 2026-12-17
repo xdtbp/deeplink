@@ -1,4 +1,5 @@
 .frame {
+  --search-push: 176.25px;
   position: absolute;
   inset: 0;
   display: flex;
@@ -76,7 +77,7 @@
   text-align: center;
 }
 
-@media not all and (min-width: 768px) {
+html:not([data-desktop-mode]) {
   .frame {
     position: fixed;
     top: var(--app-viewport-top, 0px);
@@ -116,12 +117,18 @@
   width: 44px;
   height: 44px;
   padding: 0;
-  border: 0;
+  border: 1px solid rgba(255, 255, 255, 0.75);
   border-radius: 50%;
-  color: #fff;
-  background-color: rgba(255, 255, 255, 0.16);
+  color: #162033;
+  background-color: rgba(255, 255, 255, 0.94);
+  box-shadow:
+    0 6px 20px rgba(0, 0, 0, 0.36),
+    0 1px 4px rgba(0, 0, 0, 0.24);
   cursor: pointer;
-  transition: background-color var(--ds-transition-duration) var(--ds-ease-in-out);
+  transition:
+    background-color var(--ds-transition-duration) var(--ds-ease-in-out),
+    transform 0.14s cubic-bezier(0.22, 1.2, 0.36, 1),
+    box-shadow var(--ds-transition-duration) var(--ds-ease-in-out);
 
   svg {
     width: 20px;
@@ -131,7 +138,14 @@
 
 .previewDownload:hover,
 .previewDownload:active {
-  background-color: rgba(255, 255, 255, 0.28);
+  background-color: #fff;
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.44),
+    0 2px 6px rgba(0, 0, 0, 0.28);
+}
+
+.previewDownload:active {
+  transform: scale(0.92);
 }
 
 @keyframes previewIn {
@@ -157,9 +171,55 @@
 }
 
 /* 侧边栏推开主界面时走合成层，避免大列表重排 */
-@media not all and (min-width: 768px) {
+html:not([data-desktop-mode]) {
   .main {
     will-change: transform;
     backface-visibility: hidden;
   }
+}
+
+/* 平板模式侧边栏：照搬移动端的推拉动画，主界面与侧边栏一起平移，不重排聊天内容 */
+.siderSlot {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 30;
+  width: 235px;
+  height: 100%;
+  overflow: hidden;
+  transform: translateX(-100%);
+  transition:
+    transform 0.22s cubic-bezier(0.22, 0.8, 0.28, 1),
+    box-shadow 0.22s ease;
+  will-change: transform;
+}
+
+.siderSlot > * {
+  width: 235px;
+  height: 100%;
+}
+
+.frameSiderOpen .siderSlot {
+  transform: translateX(0);
+  box-shadow: 8px 0 26px rgba(16, 52, 116, 0.14);
+}
+
+.frameSearchOpen .main {
+  transform: translateX(calc(0px - var(--search-push)));
+}
+
+/* 搜索结果打开时主界面左移，顶部标题与左侧按钮组反向补偿保持原位，避免被视口裁切 */
+[data-ds-session-header],
+[data-ds-collapsed-sider] {
+  transition: transform 0.22s cubic-bezier(0.22, 0.8, 0.28, 1);
+}
+
+.frameSearchOpen:not(.frameSiderOpen) [data-ds-session-header],
+.frameSearchOpen:not(.frameSiderOpen) [data-ds-collapsed-sider] {
+  transform: translateX(var(--search-push));
+}
+
+.frameSiderOpen .main {
+  transform: translateX(117.5px);
 }

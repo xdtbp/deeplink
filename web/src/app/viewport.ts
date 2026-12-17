@@ -1,14 +1,32 @@
-import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { effectiveChatPageMargin, useSettings } from '../services/settings.js'
 
-/** 窄于 768px 按移动端布局 */
-const query = window.matchMedia('not all and (min-width: 768px)')
-
-const subscribe = (onChange: () => void) => {
-  query.addEventListener('change', onChange)
-  return () => query.removeEventListener('change', onChange)
+/** 当前聊天页边距：手机模式用手机配置；平板模式随视口宽度与界面缩放自适应 */
+export const useAdaptiveChatPageMargin = (mobileLayout: boolean): number => {
+  const phoneMargin = useSettings((state) => state.chatPageMargin)
+  const tabletMargin = useSettings((state) => state.tabletPageMargin)
+  const uiScale = useSettings((state) => state.tabletUiScale) / 100
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window === 'undefined' ? 1024 : window.innerWidth
+  )
+  useEffect(() => {
+    if (mobileLayout) {
+      return
+    }
+    const update = () => setViewportWidth(window.innerWidth)
+    update()
+    window.addEventListener('resize', update)
+    window.addEventListener('orientationchange', update)
+    return () => {
+      window.removeEventListener('resize', update)
+      window.removeEventListener('orientationchange', update)
+    }
+  }, [mobileLayout])
+  return effectiveChatPageMargin(phoneMargin, tabletMargin, mobileLayout, viewportWidth, uiScale)
 }
 
-export const useIsMobile = () => useSyncExternalStore(subscribe, () => query.matches)
+/** 桌面端模式关闭时使用移动端布局；开启时无视屏幕宽度强制桌面布局 */
+export const useIsMobile = () => !useSettings((state) => state.desktopMode)
 
 const preventPageScroll = (event: TouchEvent) => {
   if (event.touches.length !== 1) {

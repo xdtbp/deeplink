@@ -8,7 +8,7 @@ import { ensureKatex } from './services/markdown/katex.js'
 import { installImeHook } from './services/keyboard.js'
 import { hasNativeShell } from './app/viewport.js'
 import { logStartup } from './services/log.js'
-import { applyLiquidGlassRootAttributes } from './services/settings.js'
+import { applyLayoutModeAttributes, applyLiquidGlassRootAttributes } from './services/settings.js'
 import './app/theme.css'
 import './app/global.css'
 import './liquid-glass/liquid-glass.css'
@@ -28,6 +28,7 @@ const shareRender = new URLSearchParams(window.location.search).has('shareRender
 if (shareRender) {
   document.documentElement.setAttribute('data-share-render', '')
 } else {
+  applyLayoutModeAttributes()
   applyLiquidGlassRootAttributes()
 }
 

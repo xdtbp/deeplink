@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import clsx from 'clsx'
 import styles from './Hint.module.css'
+import { getRootZoom } from '../../utils/layoutViewport.js'
 
 /** 与可视边缘的最小间距 */
 const MARGIN = 8
@@ -19,24 +20,31 @@ type TipPosition = { top: number; left: number; maxWidth: number; maxHeight: num
  * 不是用户真正看得见的那块区域。
  */
 const visibleRect = () => {
+  const zoom = getRootZoom()
   const vv = window.visualViewport
   if (vv) {
+    const left = vv.offsetLeft / zoom
+    const top = vv.offsetTop / zoom
+    const width = vv.width / zoom
+    const height = vv.height / zoom
     return {
-      left: vv.offsetLeft,
-      top: vv.offsetTop,
-      right: vv.offsetLeft + vv.width,
-      bottom: vv.offsetTop + vv.height,
-      width: vv.width,
-      height: vv.height,
+      left,
+      top,
+      right: left + width,
+      bottom: top + height,
+      width,
+      height,
     }
   }
+  const width = window.innerWidth / zoom
+  const height = window.innerHeight / zoom
   return {
     left: 0,
     top: 0,
-    right: window.innerWidth,
-    bottom: window.innerHeight,
-    width: window.innerWidth,
-    height: window.innerHeight,
+    right: width,
+    bottom: height,
+    width,
+    height,
   }
 }
 

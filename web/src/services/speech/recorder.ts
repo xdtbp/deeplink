@@ -21,6 +21,9 @@ export type Recording = {
 
 /** 打开麦克风：先按降噪/单声道约束申请，失败再退回最宽松的 audio:true */
 const openMicrophone = async (): Promise<MediaStream> => {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new DOMException('microphone api unavailable', 'NotSupportedError')
+  }
   try {
     return await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },

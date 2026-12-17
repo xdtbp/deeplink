@@ -60,6 +60,7 @@ import { ACCEPT, useUploads } from '../../services/attachments.js'
 import { DraftAttachments } from './DraftAttachments.js'
 import { useVoiceInput } from './useVoiceInput.js'
 import { getComposerProximity, useComposerProximity } from '../../services/composerExpansion.js'
+import { setComposerMotionFrom, takeComposerMotionFrom } from '../../services/composerMotion.js'
 import { prepareVoiceServiceOnUse } from '../../services/voiceService.js'
 import { VoiceButton } from './VoiceButton.js'
 import { Spectrum } from './Spectrum.js'
@@ -392,6 +393,60 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const suppressFocusRef = useRef(false)
   const pendingExpandRef = useRef(false)
 
+  useEffect(
+    () => () => {
+      document
+        .querySelector('[data-composer-collapsed]')
+        ?.removeAttribute('data-composer-collapsed')
+    },
+    []
+  )
+
+  // 从新建对话发送首条消息后，输入框从居中位置平滑移动到屏幕底端
+  useLayoutEffect(() => {
+    const from = takeComposerMotionFrom()
+    const wrapper = wrapperRef.current
+    if (!from || !wrapper || sessionId === null) {
+      return
+    }
+    const to = wrapper.getBoundingClientRect()
+    if (to.width <= 0 || to.height <= 0) {
+      return
+    }
+    const dx = from.left - to.left
+    const dy = from.top - to.top
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) {
+      return
+    }
+    wrapper.style.transition = 'none'
+    wrapper.style.transform = `translate(${dx}px, ${dy}px)`
+    wrapper.style.willChange = 'transform'
+    void wrapper.offsetHeight
+    wrapper.style.transition = 'transform 0.42s cubic-bezier(0.22, 0.8, 0.24, 1)'
+    wrapper.style.transform = 'translate(0px, 0px)'
+    let done = false
+    let timer = 0
+    const cleanup = () => {
+      if (done) {
+        return
+      }
+      done = true
+      window.clearTimeout(timer)
+      wrapper.style.transition = ''
+      wrapper.style.transform = ''
+      wrapper.style.willChange = ''
+      wrapper.removeEventListener('transitionend', onEnd)
+    }
+    const onEnd = (event: TransitionEvent) => {
+      if (event.target === wrapper && event.propertyName === 'transform') {
+        cleanup()
+      }
+    }
+    wrapper.addEventListener('transitionend', onEnd)
+    timer = window.setTimeout(cleanup, 700)
+    return cleanup
+  }, [])
+
   useLayoutEffect(() => {
     const toggles = togglesRef.current
     if (!toggles) {
@@ -456,7 +511,6 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
 
   const composerEmpty =
     sessionId !== null &&
-    isMobile &&
     !tourActive &&
     !importingHistory &&
     text.trim().length === 0 &&
@@ -469,34 +523,46 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   canCollapseRef.current = composerEmpty
   inputFocusedRef.current = inputFocused
 
-  const applyExpansion = useCallback((progress: number, animate: boolean) => {
-    const metrics = expansionMetricsRef.current
-    const textareaWrapper = textareaWrapperRef.current
-    const row = functionRowRef.current
-    if (!metrics || !textareaWrapper || !row) {
-      return
-    }
-    const p = Math.max(0, Math.min(1, progress))
-    const ease = 'cubic-bezier(0.22, 1, 0.36, 1)'
-    collapsedRef.current = p <= 0.5
-    textareaWrapper.style.transition = animate ? `height 280ms ${ease}` : 'none'
-    textareaWrapper.style.overflow = 'hidden'
-    textareaWrapper.style.height = `${(
-      metrics.compactH +
-      (metrics.expandedH - metrics.compactH) * p
-    ).toFixed(2)}px`
-    row.style.transition = animate
-      ? `height 280ms ${ease}, padding 280ms ${ease}, margin 280ms ${ease}, opacity 200ms ease`
-      : 'none'
-    row.style.overflow = 'hidden'
-    row.style.boxSizing = 'border-box'
-    row.style.height = `${(metrics.rowH * p).toFixed(2)}px`
-    row.style.paddingTop = `${(metrics.rowPadTop * p).toFixed(2)}px`
-    row.style.paddingBottom = `${(metrics.rowPadBottom * p).toFixed(2)}px`
-    row.style.marginTop = `${(metrics.rowMarginTop * p).toFixed(2)}px`
-    row.style.opacity = `${Math.min(1, p * 1.35).toFixed(3)}`
-    row.style.pointerEvents = p < 0.9 ? 'none' : ''
-  }, [])
+  const applyExpansion = useCallback(
+    (progress: number, animate: boolean, scrollDamped = false) => {
+      const metrics = expansionMetricsRef.current
+      const textareaWrapper = textareaWrapperRef.current
+      const row = functionRowRef.current
+      if (!metrics || !textareaWrapper || !row) {
+        return
+      }
+      const p = Math.max(0, Math.min(1, progress))
+      const ease = scrollDamped
+        ? 'cubic-bezier(0.22, 0.9, 0.28, 1)'
+        : 'cubic-bezier(0.22, 1, 0.36, 1)'
+      const duration = scrollDamped ? 340 : 280
+      const nextCollapsed = p <= 0.5
+      if (nextCollapsed !== collapsedRef.current) {
+        collapsedRef.current = nextCollapsed
+        const wrapper = wrapperRef.current
+        const host = wrapper?.closest('[class*="footer-"]')?.parentElement
+        host?.toggleAttribute('data-composer-collapsed', nextCollapsed)
+      }
+      textareaWrapper.style.transition = animate ? `height ${duration}ms ${ease}` : 'none'
+      textareaWrapper.style.overflow = 'hidden'
+      textareaWrapper.style.height = `${(
+        metrics.compactH +
+        (metrics.expandedH - metrics.compactH) * p
+      ).toFixed(2)}px`
+      row.style.transition = animate
+        ? `height ${duration}ms ${ease}, padding ${duration}ms ${ease}, margin ${duration}ms ${ease}, opacity 200ms ease`
+        : 'none'
+      row.style.overflow = 'hidden'
+      row.style.boxSizing = 'border-box'
+      row.style.height = `${(metrics.rowH * p).toFixed(2)}px`
+      row.style.paddingTop = `${(metrics.rowPadTop * p).toFixed(2)}px`
+      row.style.paddingBottom = `${(metrics.rowPadBottom * p).toFixed(2)}px`
+      row.style.marginTop = `${(metrics.rowMarginTop * p).toFixed(2)}px`
+      row.style.opacity = `${Math.min(1, p * 1.35).toFixed(3)}`
+      row.style.pointerEvents = p < 0.9 ? 'none' : ''
+    },
+    []
+  )
 
   const syncExpansionMetrics = useCallback(() => {
     const mirror = mirrorRef.current
@@ -544,6 +610,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   useComposerProximity((value) => {
     const previous = proximityRef.current
     const decreasing = value < previous - 0.01
+    const increasing = value > previous + 0.01
     const delta = Math.abs(value - previous)
     proximityRef.current = value
     if (
@@ -554,12 +621,17 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
       pinnedOpenRef.current = false
     }
     if (canCollapseRef.current && !inputFocusedRef.current && expansionMountedRef.current) {
-      // 跟随手指滚动时直接贴进度，避免每帧重启 CSS 过渡造成延迟和额外合成开销；大跨度跳变才走动画
+      // 跟随手指上滑/下拉收起时直接贴进度；快速滑到底部展开时给一点阻尼过渡，
+      // 避免折叠状态一瞬间弹开；点击输入框展开走 applyExpansionTarget，不受影响
       const target =
         !canCollapseRef.current || inputFocusedRef.current || pinnedOpenRef.current
           ? 1
           : proximityRef.current
-      applyExpansion(target, delta > 0.25)
+      if (increasing) {
+        applyExpansion(target, true, true)
+      } else {
+        applyExpansion(target, delta > 0.25)
+      }
     }
   })
 
@@ -666,17 +738,24 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     if (!clientReady()) {
       return
     }
+    const captureWelcomeMotion = () => {
+      if (sessionId === null && !isMobile && wrapperRef.current) {
+        setComposerMotionFrom(wrapperRef.current.getBoundingClientRect())
+      }
+    }
     // 会话列表还在后台初始化：等 ready 再发，别把用户刚打的字吞掉
     if (!useChatStore.getState().ready) {
       const unsubscribe = useChatStore.subscribe((state) => {
         if (state.ready) {
           unsubscribe()
+          captureWelcomeMotion()
           sendMessage(sessionId)
           stopReadAloud()
         }
       })
       return
     }
+    captureWelcomeMotion()
     if (!sendMessage(sessionId)) {
       return
     }
@@ -693,6 +772,8 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
       ref={wrapperRef}
       className={clsx(styles.wrapper, sessionId === null ? styles.home : styles.session)}
       data-tour="composer"
+      data-panel-open={showPanel ? 'true' : undefined}
+      data-has-attachments={attachments.length > 0 ? 'true' : undefined}
       onClick={(event) => {
         if (suppressFocusRef.current) {
           suppressFocusRef.current = false
@@ -781,6 +862,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
               data-ds-control="think"
               aria-label={t('thinkingSwitch')}
               aria-pressed={thinking}
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() => setThinking(!thinking)}
             >
               <IconThinkOutline14 />
@@ -803,6 +885,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
               aria-label={t('search')}
               aria-pressed={search}
               aria-disabled={searchDisabled}
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 if (modelCannotSearch) {
                   showToast({ key: 'searchModelUnavailable' })
