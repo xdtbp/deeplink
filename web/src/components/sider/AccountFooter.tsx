@@ -90,7 +90,7 @@ const SourceAccountFooter = ({
         </span>
       </span>
       <IconButton
-        size="xs"
+        size="m"
         icon={<IconEllipsisOutline16 />}
         tooltip={localDs ? t('dsUsageTitle') : t('balanceMore')}
         tooltipPlacement="top"

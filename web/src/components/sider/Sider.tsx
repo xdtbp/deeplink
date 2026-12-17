@@ -963,23 +963,22 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
           />
         )}
       </div>
-      <button
-        type="button"
-        className={styles.newChatButton}
-        onClick={() => {
-          scrollSiderToTop()
-          newChat()
-          setQuery('')
-          if (mobile) {
-            closeMobileSider()
-          }
-        }}
-      >
-        <span className={styles.newChatIcon} aria-hidden>
-          <NewChatIcon />
-        </span>
-        <span>{t('newChat')}</span>
-      </button>
+      {mobile ? null : (
+        <button
+          type="button"
+          className={styles.newChatButton}
+          onClick={() => {
+            scrollSiderToTop()
+            newChat()
+            setQuery('')
+          }}
+        >
+          <span className={styles.newChatIcon} aria-hidden>
+            <NewChatIcon />
+          </span>
+          <span>{t('newChat')}</span>
+        </button>
+      )}
       {/* 搜索框下方：本地 / 中继名称 → API + DS 账号 的账号切换器 */}
       <SourceSwitcher />
       {selectionMode ? (
