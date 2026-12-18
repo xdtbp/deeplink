@@ -39,6 +39,7 @@ type AccountsBridge = {
   addApi?: (name: string, key: string, baseUrl: string) => string
   addDsh?: (name: string, token: string, avatar: string, email: string) => string
   addDs?: (name: string, token: string, avatar: string) => string
+  addDsImported?: (name: string, token: string, avatar: string, uid: string) => string
   migrateLegacyApi?: (key: string) => string
   rename?: (id: string, name: string) => string
   remove?: (id: string) => string
@@ -247,10 +248,19 @@ export const addDshAccount = (name: string, token: string, avatar: string, email
   return { ok: true, account }
 }
 
-export const addDsAccount = (name: string, token: string, avatar: string): Result => {
+export const addDsAccount = (
+  name: string,
+  token: string,
+  avatar: string,
+  uid = '',
+  imported = false
+): Result => {
   const api = bridge()
   if (api?.addDs) {
-    const result = parseResult(api.addDs(name, token, avatar))
+    const result =
+      imported && api.addDsImported
+        ? parseResult(api.addDsImported(name, token, avatar, uid))
+        : parseResult(api.addDs(name, token, avatar))
     notifyLocalAccountsChanged()
     return result
   }
@@ -259,10 +269,11 @@ export const addDsAccount = (name: string, token: string, avatar: string): Resul
   if (existing) {
     if (!existing.name && name) existing.name = name
     if (!existing.avatar && avatar) existing.avatar = avatar
+    if (uid) existing.uid = uid
     webSave(list)
     return { ok: true, account: existing }
   }
-  const account = { ...webAccount('ds', name || 'DS 网页账号'), token, avatar }
+  const account = { ...webAccount('ds', name || 'DS 网页账号'), token, avatar, ...(uid ? { uid } : {}) }
   list.push(account)
   webSave(list)
   return { ok: true, account }

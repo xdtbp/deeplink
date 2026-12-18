@@ -297,7 +297,7 @@ html[data-desktop-mode] .backdropBubble {
 html[data-desktop-mode] .bubbleSheet {
   position: fixed;
   width: 248px;
-  max-width: calc(100vw - 24px);
+  max-width: calc(var(--ds-layout-width, 100vw) - 24px);
   max-height: none;
   padding: 0;
   overflow: visible;

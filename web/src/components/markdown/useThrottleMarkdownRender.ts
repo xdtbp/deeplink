@@ -1,44 +1,59 @@
 import { useEffect, useRef, useState } from 'react'
 
-/** 两次更新的最长间隔 */
-const MAX_WAIT = 2000
-/** 上次渲染耗时的倍数，过了这段时间才允许下次更新 */
-const TIME_CONSUMING_RATE = 2
-
 /**
- * 流式过程中按渲染耗时节流 Markdown 内容的更新：
- * 更新输出时记录开始时间，提交后按耗时 × TIME_CONSUMING_RATE（不超过 MAX_WAIT）
- * 算出下次允许更新的时间点；新内容在到期时更新，连续输入合并为最新内容。
- * 关闭节流时直接返回最新内容。
+ * 流式 Markdown 按帧节流：内容变化时合并到下一帧渲染，既保持即时输出，
+ * 又避免单帧内反复解析/重建 Markdown 造成的卡顿。
  */
 export const useThrottleMarkdownRender = (content: string, enable: boolean) => {
-  // 首次渲染从挂载时开始计时
-  const startRef = useRef(performance.now())
-  const updatableAtRef = useRef(0)
   const [output, setOutput] = useState(content)
-
-  useEffect(() => {
-    const now = performance.now()
-    updatableAtRef.current =
-      now + Math.min(MAX_WAIT, (now - startRef.current) * TIME_CONSUMING_RATE)
-  }, [output])
+  const latestRef = useRef(content)
+  latestRef.current = content
+  const frameRef = useRef(0)
+  const timerRef = useRef(0)
+  const enableRef = useRef(enable)
+  enableRef.current = enable
 
   useEffect(() => {
     if (!enable) {
-      return
-    }
-    const update = () => {
-      startRef.current = performance.now()
+      if (frameRef.current) {
+        window.cancelAnimationFrame(frameRef.current)
+        frameRef.current = 0
+      }
+      if (timerRef.current) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = 0
+      }
       setOutput(content)
-    }
-    const delay = updatableAtRef.current - performance.now()
-    if (delay <= 0) {
-      update()
       return
     }
-    const timer = setTimeout(update, delay)
-    return () => clearTimeout(timer)
+    if (frameRef.current || timerRef.current) {
+      return
+    }
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = 0
+      if (!enableRef.current) {
+        return
+      }
+      frameRef.current = window.requestAnimationFrame(() => {
+        frameRef.current = 0
+        if (enableRef.current) {
+          setOutput(latestRef.current)
+        }
+      })
+    }, 16)
   }, [content, enable])
+
+  useEffect(
+    () => () => {
+      if (frameRef.current) {
+        window.cancelAnimationFrame(frameRef.current)
+      }
+      if (timerRef.current) {
+        window.clearTimeout(timerRef.current)
+      }
+    },
+    []
+  )
 
   return enable ? output : content
 }

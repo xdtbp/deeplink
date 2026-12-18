@@ -12,6 +12,7 @@ export type SettingsPage =
   | { key: 'profile' }
   | { key: 'model-config' }
   | { key: 'interface' }
+  | { key: 'key-settings' }
   | { key: 'ui-elements' }
   | { key: 'image-compress' }
   | { key: 'chat-compress' }
@@ -21,6 +22,11 @@ export type SettingsPage =
   | { key: 'storage' }
   | { key: 'interfaces' }
   | { key: 'guide' }
+  | { key: 'dev' }
+  | { key: 'dev-liquid' }
+  | { key: 'dev-tokens' }
+  | { key: 'dev-keyboard' }
+  | { key: 'dev-previews' }
 
 /** 设置弹窗：侧边栏底部、没有 API Key 时的操作与 401 提示都可以打开；section 为打开时选中的分组 */
 export const useSettingsDialog = create(() => ({

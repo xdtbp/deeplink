@@ -1,0 +1,315 @@
+.keyFloat,
+.liquidFloat {
+  position: fixed;
+  z-index: 1500;
+  box-sizing: border-box;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  background: rgba(28, 34, 52, 0.88);
+  color: #fff;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  overflow: hidden;
+}
+
+.keyFloat {
+  width: 220px;
+}
+
+.liquidFloat {
+  display: flex;
+  flex-direction: column;
+  width: 304px;
+  max-height: calc(var(--ds-layout-height, 100vh) - 8px);
+}
+
+.floatHeader {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px 7px 12px;
+  cursor: move;
+  touch-action: none;
+}
+
+.floatTitle {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  color: rgba(255, 255, 255, 0.92);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.floatHeaderActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.floatClose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.keyFloatBody {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 6px;
+  min-height: 48px;
+  max-height: 160px;
+  overflow: auto;
+  padding: 4px 12px 12px;
+  touch-action: pan-y;
+}
+
+.keyFloatIdle {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.keyChip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(122, 162, 255, 0.28);
+  border: 1px solid rgba(158, 190, 255, 0.55);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.liquidFloatBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 12px 12px;
+  touch-action: pan-y;
+  scrollbar-width: thin;
+}
+
+.floatSwitchRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.9);
+  cursor: pointer;
+}
+
+.floatSwitchRow input {
+  width: 18px;
+  height: 18px;
+  accent-color: #5b8cff;
+}
+
+.floatDivider {
+  margin-top: 2px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.55);
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  padding-top: 7px;
+}
+
+.controlTabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.controlTab {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.controlTabActive {
+  border-color: rgba(143, 176, 255, 0.75);
+  background: rgba(91, 140, 255, 0.24);
+  color: #fff;
+}
+
+.controlTabText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.controlTabDot {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.controlTabDotOn {
+  background: #7ea8ff;
+  box-shadow: 0 0 8px rgba(126, 168, 255, 0.9);
+}
+
+.paramList {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.paramRow {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.paramHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.paramValue {
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.paramSlider {
+  width: 100%;
+  height: 18px;
+  margin: 0;
+  accent-color: #6f9bff;
+  touch-action: pan-y;
+}
+
+.floatActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.floatButton {
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.floatHint {
+  font-size: 10px;
+  line-height: 14px;
+  color: rgba(255, 255, 255, 0.5);
+  text-align: right;
+}
+
+.liquidBall {
+  position: fixed;
+  z-index: 1500;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  background: radial-gradient(circle at 30% 25%, #9ec5ff, #4d6bfe 62%, #2942c8);
+  color: #fff;
+  font-size: 16px;
+  font-weight: 700;
+  box-shadow: 0 10px 26px rgba(41, 66, 200, 0.42);
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+
+.paramSelectRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.paramSelect {
+  min-width: 0;
+  max-width: 190px;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font-size: 11px;
+}
+
+.floatButtonActive {
+  border-color: rgba(143, 176, 255, 0.85);
+  background: rgba(91, 140, 255, 0.32);
+}
+
+.pickOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1490;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 84px;
+  background: rgba(20, 60, 120, 0.14);
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.pickBanner {
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(20, 24, 36, 0.88);
+  color: #fff;
+  font-size: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+}

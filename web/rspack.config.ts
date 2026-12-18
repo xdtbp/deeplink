@@ -55,6 +55,7 @@ export const createConfig = ({
     extensions: ['.tsx', '.ts', '.js'],
     // 将 .js 导入路径解析到同名 .ts、.tsx 或 .js 文件
     extensionAlias: { '.js': ['.ts', '.tsx', '.js'] },
+    alias: { '@': path.resolve(root, 'src') },
   },
   module: {
     // CSS Modules 使用默认导出：`import styles from './x.module.css'`

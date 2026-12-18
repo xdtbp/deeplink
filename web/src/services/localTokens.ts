@@ -104,10 +104,11 @@ export const importLocalTokenBundle = (
         }
       } else if (type === 'ds') {
         const token = typeof item.token === 'string' ? item.token.trim() : ''
+        const uid = typeof item.uid === 'string' ? item.uid.trim() : ''
         if (!token || seenDs.has(token)) {
           continue
         }
-        const result = addDsAccount(name || 'DS 网页账号', token, avatar)
+        const result = addDsAccount(name || 'DS 网页账号', token, avatar, uid, true)
         if (result.ok) {
           seenDs.add(token)
           imported += 1

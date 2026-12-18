@@ -241,6 +241,24 @@
   width: 100%;
 }
 
+.voiceModeWrapper {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.voiceModeWrapper .mirror {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.voiceModeRow {
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+
 .textarea,
 .mirror {
   display: block;
@@ -364,10 +382,16 @@ html:not([data-desktop-mode]) {
   align-items: center;
   gap: 10px;
   min-width: 0;
-}
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  touch-action: pan-x;
 
-.collapsedToggles .toggleLabel {
-  display: none;
+  &::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
 }
 
 .toggle {
@@ -426,6 +450,22 @@ html:not([data-desktop-mode]) {
 
   &:active {
     transform: scale(0.95);
+  }
+
+  &:active:not(.toggleDisabled) svg {
+    transform: scale(0.84) rotate(-6deg);
+  }
+
+  &.selected::after {
+    content: '';
+    position: absolute;
+    inset: -1px;
+    z-index: 0;
+    border-radius: inherit;
+    border: 1px solid var(--dsw-alias-brand-primary);
+    opacity: 0;
+    pointer-events: none;
+    animation: toggleMicroripple 0.42s cubic-bezier(0.22, 0.8, 0.3, 1);
   }
 
   &:hover:not(:disabled) {
@@ -742,9 +782,15 @@ html:not([data-desktop-mode]) {
 
 /* 移动端：加大开关与发送按钮的触摸区 */
 html:not([data-desktop-mode]) {
+  .toggles {
+    gap: 6px;
+    padding-right: 2px;
+  }
+
   .toggle {
     height: 37px;
-    padding: 0 14px;
+    padding: 0 10px;
+    gap: 3px;
     font-size: 13px;
   }
 
@@ -942,6 +988,17 @@ html:not([data-desktop-mode]) {
 
 [data-ds-dark-theme] .toggle {
   --toggle-fill: rgba(126, 174, 255, 0.22);
+}
+
+@keyframes toggleMicroripple {
+  0% {
+    opacity: 0.5;
+    transform: scale(0.86);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.22);
+  }
 }
 
 @keyframes toggleIconPop {

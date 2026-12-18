@@ -163,6 +163,7 @@ export const HoverCard = ({
             <div
               ref={floatingRef}
               className={clsx(styles.card, closing && styles.closing)}
+              data-ds-hover-card=""
               style={position ?? { top: 0, left: 0, visibility: 'hidden' }}
               onPointerEnter={(event) => {
                 if (event.pointerType === 'mouse') {

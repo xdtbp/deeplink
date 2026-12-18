@@ -6,7 +6,7 @@ import { pushBackHandler } from '../../services/backStack.js'
 import type { AssistantMessage } from '../../services/chat/types.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { IconDataOutline16 } from '../base/icons.js'
-import { getLayoutViewportSize } from '../../utils/layoutViewport.js'
+import { getLayoutRect, getLayoutViewportSize } from '../../utils/layoutViewport.js'
 import styles from './UsageSheet.module.css'
 
 const formatAmount = (value: number): string => {
@@ -95,7 +95,7 @@ export const UsageSheet = ({
       if (!sheet) {
         return
       }
-      const a = anchor.getBoundingClientRect()
+      const a = getLayoutRect(anchor)
       const viewport = getLayoutViewportSize()
       const bw = sheet.offsetWidth
       const bh = sheet.offsetHeight
@@ -210,7 +210,7 @@ export const UsageSheet = ({
           </div>
         ))}
         {(breakdown.sections ?? []).map((section, sectionIndex) => (
-          <div key={sectionIndex} className={styles.card}>
+          <div key={sectionIndex} className={styles.card} data-ds-usage-card="">
             {section.title ? <div className={styles.sectionTitle}>{section.title}</div> : null}
             {(section.items ?? []).map((item, itemIndex) => (
               <div key={itemIndex} className={styles.row}>
@@ -310,7 +310,7 @@ export const UsageSheet = ({
           <span className={styles.total}>{formatAmount(total)} 元</span>
         </div>
         {peak ? <div className={styles.note}>{t('usagePeakNote')}</div> : null}
-        <div className={styles.card}>
+        <div className={styles.card} data-ds-usage-card="">
           {rows.map((row, index) => (
             <div key={`${row.title}-${row.sub ?? ''}`} className={styles.row}>
               {index > 0 ? <div className={styles.divider} /> : null}
@@ -364,6 +364,7 @@ export const UsageSheet = ({
         }`}
         role="dialog"
         aria-label={t('usageTitle')}
+        data-ds-usage-sheet=""
         style={
           isMobile
             ? undefined
@@ -396,7 +397,7 @@ export const UsageSheet = ({
                 <span className={styles.sub}>官方未返回分项明细</span>
               </div>
             </div>
-            <div className={styles.card}>
+            <div className={styles.card} data-ds-usage-card="">
               <div className={styles.row}>
                 <div className={styles.rowGrid}>
                   <div className={styles.rowTitle}>

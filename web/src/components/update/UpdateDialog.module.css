@@ -1,6 +1,6 @@
 .dialog.dialog {
   width: 330px;
-  max-width: calc(100vw - 28px);
+  max-width: calc(var(--ds-layout-width, 100vw) - 28px);
   padding: 16px 18px 14px;
   border-radius: 20px;
 }
@@ -108,7 +108,7 @@
 
 html:not([data-desktop-mode]) {
   .dialog.dialog {
-    width: calc(100vw - 28px);
-    width: min(calc(100vw - 28px), 330px);
+    width: calc(var(--ds-layout-width, 100vw) - 28px);
+    width: min(calc(var(--ds-layout-width, 100vw) - 28px), 330px);
   }
 }

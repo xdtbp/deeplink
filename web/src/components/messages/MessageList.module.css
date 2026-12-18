@@ -45,6 +45,11 @@
   pointer-events: auto;
 }
 
+/* 平板模式：底部遮挡背景只跟随中间输入框区域，左右两侧不再铺白条盖住消息 */
+html[data-desktop-mode] .footer {
+  background: none;
+}
+
 html:not([data-desktop-mode]) {
   .scroll {
     scrollbar-gutter: auto;

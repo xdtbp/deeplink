@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import clsx from 'clsx'
 import styles from './Hint.module.css'
-import { getRootZoom } from '../../utils/layoutViewport.js'
+import { getLayoutRect, getRootZoom, type LayoutRect } from '../../utils/layoutViewport.js'
 
 /** 与可视边缘的最小间距 */
 const MARGIN = 8
@@ -57,7 +57,7 @@ const clamp = (value: number, min: number, max: number) =>
  * - top：优先问号上方，上方放不下翻到下方；上下都放不下就贴边并靠 maxHeight 收缩。
  */
 const measurePosition = (
-  anchor: DOMRect,
+  anchor: LayoutRect,
   tip: HTMLElement,
   placement: Placement
 ): TipPosition => {
@@ -146,7 +146,7 @@ export const Hint = ({ text, placement = 'right' }: { text: string; placement?: 
       if (!anchor || !tip) {
         return
       }
-      const next = measurePosition(anchor.getBoundingClientRect(), tip, placement)
+      const next = measurePosition(getLayoutRect(anchor), tip, placement)
       setPosition((previous) =>
         previous &&
         previous.top === next.top &&

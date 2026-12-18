@@ -112,7 +112,7 @@ const AttachmentItem = ({
       className={clsx(styles.attachment, failed && styles.attachmentFailed)}
       title={error ?? item.file.name}
     >
-      <img src={item.previewUrl} alt={item.file.name} />
+      <img src={item.previewUrl} alt={item.file.name} loading="lazy" decoding="async" />
       {/* 点缩略图先看大图，再由预览里的「编辑」进入圈画 */}
       <button
         type="button"

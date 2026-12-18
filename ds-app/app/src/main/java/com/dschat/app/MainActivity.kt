@@ -49,6 +49,119 @@ class MainActivity : Activity() {
     /** 等待系统麦克风权限结果的网页授权请求 */
     private var pendingMicRequest: PermissionRequest? = null
 
+    /** 手机模式 Enter=发送时，长按文本选择菜单显示“换行”项 */
+    @Volatile
+    private var composerNewlineActionEnabled = false
+    @Volatile
+    private var composerTextFocused = false
+    private var composerInputActive = false
+
+    /** 硬件键盘修饰键位掩码：1 Ctrl / 2 Shift / 4 Alt / 8 Meta */
+    @Volatile
+    private var hardwareModifiersMask = 0
+
+    @Volatile
+    private var cachedImePackage = ""
+    @Volatile
+    private var cachedImePackageAt = 0L
+
+    /** 当前输入法包名：优先系统默认输入法设置，其次当前 IME 服务，避免切换输入法后读到旧值 */
+    private fun currentInputMethodPackage(): String {
+        val now = android.os.SystemClock.uptimeMillis()
+        val cached = cachedImePackage
+        if (cached.isNotEmpty() && now - cachedImePackageAt < 1000L) {
+            return cached
+        }
+        var pkg = ""
+        try {
+            val id = android.provider.Settings.Secure.getString(
+                contentResolver,
+                android.provider.Settings.Secure.DEFAULT_INPUT_METHOD,
+            )
+            pkg = id?.substringBefore('/') ?: ""
+        } catch (_: Exception) {
+        }
+        if (pkg.isEmpty()) {
+            try {
+                val imm = getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+                val info = if (Build.VERSION.SDK_INT >= 34) imm?.currentInputMethodInfo else null
+                pkg = (info?.id ?: "").substringBefore('/')
+            } catch (_: Exception) {
+            }
+        }
+        cachedImePackage = pkg
+        cachedImePackageAt = now
+        return pkg
+    }
+
+    /** 微信输入法收到任何 Shift 都会切换中英文，需要由原生层区分单按 Shift 与 Shift 组合键 */
+    private fun isWeChatInputMethod(): Boolean {
+        val pkg = currentInputMethodPackage()
+        return pkg.contains("wetype", ignoreCase = true) ||
+            pkg.contains("wechat", ignoreCase = true) ||
+            pkg.contains("wxinput", ignoreCase = true) ||
+            pkg.contains("weixin", ignoreCase = true)
+    }
+
+    /** 微信 / 讯飞原生支持系统硬件按键路径，保留原始事件以维持大写字母等物理键盘语义 */
+    private fun isNativeHardwareKeyIme(): Boolean {
+        if (isWeChatInputMethod()) {
+            return true
+        }
+        val pkg = currentInputMethodPackage()
+        return pkg.contains("iflytek", ignoreCase = true) ||
+            pkg.contains("flyime", ignoreCase = true)
+    }
+
+    /** 按键测试页开启时把原始硬件 KeyEvent 转发给网页，避免输入法激活后 DOM 收不到按键 */
+    @Volatile
+    private var keyTestActive = false
+    @Volatile
+    private var keyFloatActive = false
+    private var lastForwardedKeyStamp = Long.MIN_VALUE
+    private var imeAnchorValid = false
+    private var imeAnchorX = 0f
+    private var imeAnchorY = 0f
+    private var imeAnchorTop = 0f
+    private var imeAnchorBottom = 0f
+    private var imeAnchorSelStart = 0
+    private var imeAnchorSelEnd = 0
+    private val imeAnchorHeartbeat = object : Runnable {
+        override fun run() {
+            if (!composerInputActive || !imeAnchorValid) {
+                return
+            }
+            applyImeCursorAnchor()
+            webView.postDelayed(this, 24)
+        }
+    }
+
+    private fun applyImeCursorAnchor() {
+        if (!imeAnchorValid || !composerInputActive || !::webView.isInitialized) {
+            return
+        }
+        try {
+            val loc = IntArray(2)
+            webView.getLocationOnScreen(loc)
+            val builder = android.view.inputmethod.CursorAnchorInfo.Builder()
+            builder.setMatrix(android.graphics.Matrix())
+            if (imeAnchorSelStart >= 0 && imeAnchorSelEnd >= imeAnchorSelStart) {
+                builder.setSelectionRange(imeAnchorSelStart, imeAnchorSelEnd)
+            }
+            builder.setInsertionMarkerLocation(
+                loc[0] + imeAnchorX,
+                loc[1] + imeAnchorY,
+                loc[1] + imeAnchorTop,
+                loc[1] + imeAnchorBottom,
+                1,
+            )
+            val imm = getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+            imm?.updateCursorAnchorInfo(webView, builder.build())
+        } catch (_: Exception) {
+        }
+    }
+
+
     /** 引导页逐项申请时，记录当前等待结果的权限名 */
     private var pendingAppPermission: String? = null
 
@@ -141,7 +254,7 @@ class MainActivity : Activity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
 
-        webView = WebView(this)
+        webView = DsWebView(this)
         try {
             // 提高当前窗口 WebView 渲染进程优先级，减少切换会话/流式渲染时的掉帧
             webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
@@ -434,15 +547,15 @@ class MainActivity : Activity() {
      */
     private fun applyWindowInsets(root: android.view.ViewGroup) {
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val bars = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-            )
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val resize = (window.attributes.softInputMode and
                 WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST) ==
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
             val bottom = if (resize) maxOf(bars.bottom, ime.bottom) else bars.bottom
-            view.setPadding(bars.left, bars.top, bars.right, bottom)
+            // 横屏时勿把摄像头挖孔当成整条左侧/右侧留白；仅顶部状态栏保留必要避让
+            view.setPadding(bars.left, maxOf(bars.top, cutout.top), bars.right, bottom)
             if (ime.bottom != lastImeBottom) {
                 lastImeBottom = ime.bottom
                 val density = resources.displayMetrics.density
@@ -979,13 +1092,119 @@ class MainActivity : Activity() {
         record("life", "onResume")
         super.onResume()
         webView.onResume()
+        try {
+            // 让 WebView 本身持有原生焦点，网页侧新对话自动聚焦输入框才能真正生效
+            if (!webView.isFocused) {
+                webView.requestFocus()
+            }
+        } catch (_: Exception) {
+        }
         webView.resumeTimers()
+        if (composerInputActive && imeAnchorValid) {
+            webView.removeCallbacks(imeAnchorHeartbeat)
+            webView.post(imeAnchorHeartbeat)
+        }
         ViewCompat.requestApplyInsets(webView)
         // 从「安装未知应用」授权页回来：授权给了就把刚才挂起的包装上
         val waiting = pendingInstallFile
         if (waiting != null && waiting.exists() && canRequestPackageInstalls()) {
             pendingInstallFile = null
             installApkFile(waiting)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && ::webView.isInitialized) {
+            try {
+                if (!webView.isFocused) {
+                    webView.requestFocus()
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        updateHardwareModifiers(event)
+        return super.dispatchKeyEvent(event)
+    }
+
+    /**
+     * 追踪硬件键盘修饰键状态：部分输入法聚焦到输入框后会吞掉单独的 Ctrl/Shift keydown，
+     * 但 Activity 仍能看到带 metaState 的按键事件，网页可通过桥接读取准确修饰键。
+     */
+    private fun updateHardwareModifiers(event: android.view.KeyEvent) {
+        val action = event.action
+        if (action == android.view.KeyEvent.ACTION_DOWN || action == android.view.KeyEvent.ACTION_UP) {
+            val code = event.keyCode
+            val modifierBit = when (code) {
+                android.view.KeyEvent.KEYCODE_CTRL_LEFT,
+                android.view.KeyEvent.KEYCODE_CTRL_RIGHT -> 1
+                android.view.KeyEvent.KEYCODE_SHIFT_LEFT,
+                android.view.KeyEvent.KEYCODE_SHIFT_RIGHT -> 2
+                android.view.KeyEvent.KEYCODE_ALT_LEFT,
+                android.view.KeyEvent.KEYCODE_ALT_RIGHT -> 4
+                android.view.KeyEvent.KEYCODE_META_LEFT,
+                android.view.KeyEvent.KEYCODE_META_RIGHT -> 8
+                else -> 0
+            }
+            if (modifierBit != 0) {
+                hardwareModifiersMask =
+                    if (action == android.view.KeyEvent.ACTION_DOWN) {
+                        hardwareModifiersMask or modifierBit
+                    } else {
+                        hardwareModifiersMask and modifierBit.inv()
+                    }
+            } else {
+                val meta = event.metaState
+                var bits = 0
+                if (meta and android.view.KeyEvent.META_CTRL_ON != 0) bits = bits or 1
+                if (meta and android.view.KeyEvent.META_SHIFT_ON != 0) bits = bits or 2
+                if (meta and android.view.KeyEvent.META_ALT_ON != 0) bits = bits or 4
+                if (meta and android.view.KeyEvent.META_META_ON != 0) bits = bits or 8
+                hardwareModifiersMask = hardwareModifiersMask or bits
+            }
+        }
+    }
+
+    /** 按键测试：把原始 KeyEvent 同步转发到网页，即使输入法/ROM 拦截了 DOM 事件也能记录 */
+    private fun forwardKeyTestEvent(event: android.view.KeyEvent) {
+        if (!(keyTestActive || keyFloatActive) || !::webView.isInitialized) {
+            return
+        }
+        val action = event.action
+        if (action != android.view.KeyEvent.ACTION_DOWN && action != android.view.KeyEvent.ACTION_UP) {
+            return
+        }
+        val stamp = event.eventTime * 4 + action
+        if (stamp == lastForwardedKeyStamp) {
+            return
+        }
+        lastForwardedKeyStamp = stamp
+        try {
+            val payload = JSONObject().apply {
+                put("action", action)
+                put("keyCode", event.keyCode)
+                put("keyCodeName", android.view.KeyEvent.keyCodeToString(event.keyCode))
+                put("scanCode", event.scanCode)
+                put("metaState", event.metaState)
+                put("ctrl", event.isCtrlPressed || (hardwareModifiersMask and 1) != 0)
+                put("shift", event.isShiftPressed || (hardwareModifiersMask and 2) != 0)
+                put("alt", event.isAltPressed || (hardwareModifiersMask and 4) != 0)
+                put("meta", event.isMetaPressed || (hardwareModifiersMask and 8) != 0)
+                put("repeatCount", event.repeatCount)
+                put("eventTime", event.eventTime)
+                put("deviceId", event.deviceId)
+                put("unicodeChar", try { event.getUnicodeChar(event.metaState) } catch (_: Exception) { 0 })
+            }.toString()
+            webView.post {
+                webView.evaluateJavascript(
+                    "window.__dsNativeKeyInput && window.__dsNativeKeyInput($payload)",
+                    null,
+                )
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -1002,10 +1221,20 @@ class MainActivity : Activity() {
             "window.__dsSystemDarkChange && window.__dsSystemDarkChange($dark)",
             null
         )
+        // 旋转屏幕后重新派发 insets，避免部分 ROM 把旧方向的安全区留白留在左侧
+        if (::rootView.isInitialized) {
+            val root = rootView
+            ViewCompat.requestApplyInsets(root)
+            root.post { ViewCompat.requestApplyInsets(root) }
+        }
     }
 
     override fun onPause() {
+        if (::webView.isInitialized) {
+            webView.removeCallbacks(imeAnchorHeartbeat)
+        }
         record("life", "onPause")
+        hardwareModifiersMask = 0
         // 不调用 webView.onPause()：生成中的流要留在后台继续跑
         super.onPause()
     }
@@ -1062,6 +1291,294 @@ class MainActivity : Activity() {
             runOnUiThread {
                 webView.settings.textZoom = percent.coerceIn(60, 200)
             }
+        }
+    }
+
+    /**
+     * 自定义 WebView：包装文本选择 ActionMode。
+     * 手机模式选择 Enter=发送时，在长按文本呼出的选择菜单里追加“换行”，点击向输入框插入换行。
+     */
+    inner class DsWebView(context: android.content.Context) : WebView(context) {
+        private val newlineMenuId = 0x4c4e
+        private var swallowedEnterDownTime = Long.MIN_VALUE
+        private var swallowedEnterUpTime = Long.MIN_VALUE
+        private var wechatShiftKeyCode = 0
+        private var wechatShiftSolo = false
+
+        private fun isHardwareShift(event: android.view.KeyEvent): Boolean =
+            event.keyCode == android.view.KeyEvent.KEYCODE_SHIFT_LEFT ||
+                event.keyCode == android.view.KeyEvent.KEYCODE_SHIFT_RIGHT
+
+        private fun isHardwareEnter(event: android.view.KeyEvent): Boolean =
+            event.keyCode == android.view.KeyEvent.KEYCODE_ENTER ||
+                event.keyCode == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER
+
+        /**
+         * 微信输入法在 Shift 抬起时切换中英文，连 Shift+Enter 也会误切；
+         * 因此按下照常交给输入法，只有单独轻按 Shift 才放行抬起事件，组合键的抬起事件由原生层吞掉。
+         */
+        private fun handleWeChatShiftKey(event: android.view.KeyEvent): Boolean {
+            if (!isHardwareShift(event) || !isWeChatInputMethod()) {
+                return false
+            }
+            when (event.action) {
+                android.view.KeyEvent.ACTION_DOWN -> {
+                    if (event.repeatCount == 0) {
+                        wechatShiftKeyCode = event.keyCode
+                        wechatShiftSolo = true
+                    }
+                    // 按下事件交给输入法记录 Shift 状态，但不让它提前切换语言
+                    return false
+                }
+                android.view.KeyEvent.ACTION_UP -> {
+                    if (wechatShiftKeyCode == event.keyCode) {
+                        val solo = wechatShiftSolo
+                        wechatShiftKeyCode = 0
+                        wechatShiftSolo = false
+                        // 只有单独轻按 Shift 才把抬起事件交给输入法完成中英文切换；
+                        // 组合键（Shift+Enter / Shift+字母等）吞掉抬起事件，避免微信输入法误切语言
+                        return !solo
+                    }
+                    return true
+                }
+            }
+            return true
+        }
+
+        private fun markWeChatShiftCombo(event: android.view.KeyEvent) {
+            if (wechatShiftKeyCode != 0 &&
+                event.action == android.view.KeyEvent.ACTION_DOWN &&
+                !isHardwareShift(event)
+            ) {
+                wechatShiftSolo = false
+            }
+        }
+
+        /**
+         * Ctrl/Alt+Enter 在原生层直接接管并交给网页执行设置的动作：
+         * 部分 ROM（如鸿蒙 4.2）或输入法会把组合键改成普通 Enter 或直接吞掉。
+         * Shift+Enter 对除微信外的输入法不拦截，交给输入法识别组合键，避免搜狗把被吞掉的 Enter 误当成单独按 Shift 切换语言。
+         */
+        private fun handleHardwareEnterShortcut(event: android.view.KeyEvent): Boolean {
+            if (!isHardwareEnter(event)) {
+                return false
+            }
+            val action = event.action
+            if (action == android.view.KeyEvent.ACTION_UP) {
+                if (swallowedEnterUpTime == event.eventTime) {
+                    return true
+                }
+                if (swallowedEnterDownTime != Long.MIN_VALUE &&
+                    kotlin.math.abs(event.eventTime - swallowedEnterDownTime) <= 2000
+                ) {
+                    swallowedEnterUpTime = event.eventTime
+                    swallowedEnterDownTime = Long.MIN_VALUE
+                    return true
+                }
+                return false
+            }
+            if (action != android.view.KeyEvent.ACTION_DOWN) {
+                return false
+            }
+            if (swallowedEnterDownTime == event.eventTime) {
+                return true
+            }
+            if (!composerInputActive) {
+                return false
+            }
+            val ctrl = event.isCtrlPressed || (hardwareModifiersMask and 1) != 0
+            val shift = event.isShiftPressed || (hardwareModifiersMask and 2) != 0
+            val alt = event.isAltPressed || (hardwareModifiersMask and 4) != 0
+            val meta = event.isMetaPressed || (hardwareModifiersMask and 8) != 0
+            if ((!ctrl && !shift && !alt) || meta) {
+                swallowedEnterDownTime = Long.MIN_VALUE
+                return false
+            }
+            swallowedEnterDownTime = event.eventTime
+            val script =
+                "window.__dsHandleHardwareEnter && window.__dsHandleHardwareEnter(" +
+                    "${if (ctrl) "true" else "false"}," +
+                    "${if (shift) "true" else "false"}," +
+                    "${if (alt) "true" else "false"})"
+            webView.post { webView.evaluateJavascript(script, null) }
+            return true
+        }
+
+        override fun onCreateInputConnection(
+            outAttrs: android.view.inputmethod.EditorInfo,
+        ): android.view.inputmethod.InputConnection? {
+            val base = super.onCreateInputConnection(outAttrs) ?: return null
+            // 不向 Chromium 请求它自带的光标锚点更新：WebView 下坐标错误会与原生锚点互相覆盖造成候选窗闪烁；
+            // 这里仍向输入法返回支持，由原生 updateImeCursorAnchor 主动推送正确锚点。
+            return object : android.view.inputmethod.InputConnectionWrapper(base, true) {
+                override fun requestCursorUpdates(cursorUpdateMode: Int): Boolean {
+                    applyImeCursorAnchor()
+                    webView.post { applyImeCursorAnchor() }
+                    return true
+                }
+
+                override fun requestCursorUpdates(cursorUpdateMode: Int, displayId: Int): Boolean {
+                    applyImeCursorAnchor()
+                    webView.post { applyImeCursorAnchor() }
+                    return true
+                }
+            }
+        }
+
+        override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+            updateHardwareModifiers(event)
+            forwardKeyTestEvent(event)
+            if (handleWeChatShiftKey(event)) {
+                return true
+            }
+            markWeChatShiftCombo(event)
+            val shiftHeld = event.isShiftPressed || (hardwareModifiersMask and 2) != 0
+            val passShiftEnter = shiftHeld && !isWeChatInputMethod()
+            if (isHardwareEnter(event) && !passShiftEnter) {
+                updateHardwareModifiers(event)
+                if (handleHardwareEnterShortcut(event)) {
+                    return true
+                }
+            }
+            // 部分输入法（如搜狗）只把带虚拟事件特征（deviceId=-1/source=0/flags=0）的硬件按键交给输入法处理；
+            // 交给 WebView 前统一成虚拟按键形态，同时保留 metaState，保证字母、退格、候选确认等仍按物理键盘语义工作。
+            val shouldNormalize =
+                (event.action == android.view.KeyEvent.ACTION_DOWN ||
+                    event.action == android.view.KeyEvent.ACTION_UP) &&
+                    (event.deviceId > 0 || event.source != 0 || event.flags != 0) &&
+                    !isNativeHardwareKeyIme() &&
+                    (composerInputActive ||
+                        (!event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed))
+            val superEvent =
+                if (shouldNormalize) {
+                    android.view.KeyEvent(
+                        event.downTime,
+                        event.eventTime,
+                        event.action,
+                        event.keyCode,
+                        event.repeatCount,
+                        event.metaState,
+                        -1,
+                        0,
+                        0,
+                        0,
+                    )
+                } else {
+                    event
+                }
+            val handled = super.dispatchKeyEvent(superEvent)
+            if (event.action == android.view.KeyEvent.ACTION_DOWN ||
+                event.action == android.view.KeyEvent.ACTION_UP
+            ) {
+                applyImeCursorAnchor()
+                webView.postDelayed({ applyImeCursorAnchor() }, 12)
+                webView.postDelayed({ applyImeCursorAnchor() }, 28)
+            }
+            return handled
+        }
+
+        override fun onKeyPreIme(keyCode: Int, event: android.view.KeyEvent): Boolean {
+            updateHardwareModifiers(event)
+            forwardKeyTestEvent(event)
+            if (handleWeChatShiftKey(event)) {
+                return true
+            }
+            markWeChatShiftCombo(event)
+            val shiftHeld = event.isShiftPressed || (hardwareModifiersMask and 2) != 0
+            val passShiftEnter = shiftHeld && !isWeChatInputMethod()
+            if (isHardwareEnter(event) && !passShiftEnter && handleHardwareEnterShortcut(event)) {
+                return true
+            }
+            return super.onKeyPreIme(keyCode, event)
+        }
+
+        private fun wrapActionMode(callback: android.view.ActionMode.Callback?): android.view.ActionMode.Callback? {
+            if (callback == null) {
+                return null
+            }
+            return object : android.view.ActionMode.Callback2() {
+                override fun onGetContentRect(
+                    mode: android.view.ActionMode,
+                    view: View,
+                    outRect: android.graphics.Rect,
+                ) {
+                    val source = callback
+                    if (source is android.view.ActionMode.Callback2) {
+                        source.onGetContentRect(mode, view, outRect)
+                    } else {
+                        super.onGetContentRect(mode, view, outRect)
+                    }
+                }
+
+                private fun syncNewlineItem(menu: android.view.Menu): Boolean {
+                    val show = composerNewlineActionEnabled && composerTextFocused
+                    val existing = menu.findItem(newlineMenuId)
+                    if (show) {
+                        if (existing == null) {
+                            menu.add(android.view.Menu.NONE, newlineMenuId, android.view.Menu.NONE, "换行")
+                            return true
+                        }
+                        if (!existing.isVisible) {
+                            existing.isVisible = true
+                            return true
+                        }
+                    } else if (existing != null && existing.isVisible) {
+                        existing.isVisible = false
+                        return true
+                    }
+                    return false
+                }
+
+                override fun onCreateActionMode(
+                    mode: android.view.ActionMode,
+                    menu: android.view.Menu,
+                ): Boolean {
+                    val created = callback.onCreateActionMode(mode, menu)
+                    if (created) {
+                        syncNewlineItem(menu)
+                    }
+                    return created
+                }
+
+                override fun onPrepareActionMode(
+                    mode: android.view.ActionMode,
+                    menu: android.view.Menu,
+                ): Boolean {
+                    val changed = callback.onPrepareActionMode(mode, menu)
+                    val itemChanged = syncNewlineItem(menu)
+                    return changed || itemChanged
+                }
+
+                override fun onActionItemClicked(
+                    mode: android.view.ActionMode,
+                    item: android.view.MenuItem,
+                ): Boolean {
+                    if (item.itemId == newlineMenuId) {
+                        webView.evaluateJavascript(
+                            "window.__dsInsertComposerNewline && window.__dsInsertComposerNewline()",
+                            null,
+                        )
+                        mode.finish()
+                        return true
+                    }
+                    return callback.onActionItemClicked(mode, item)
+                }
+
+                override fun onDestroyActionMode(mode: android.view.ActionMode) {
+                    callback.onDestroyActionMode(mode)
+                }
+            }
+        }
+
+        override fun startActionMode(
+            callback: android.view.ActionMode.Callback?,
+            type: Int,
+        ): android.view.ActionMode? {
+            return super.startActionMode(wrapActionMode(callback), type)
+        }
+
+        override fun startActionMode(callback: android.view.ActionMode.Callback?): android.view.ActionMode? {
+            return super.startActionMode(wrapActionMode(callback))
         }
     }
 
@@ -1151,6 +1668,86 @@ class MainActivity : Activity() {
         @android.webkit.JavascriptInterface
         fun isTablet(): Boolean =
             resources.configuration.smallestScreenWidthDp >= 600
+
+        /** 同步输入框焦点与手机模式 Enter=发送状态，用于选择菜单显示“换行” */
+        @android.webkit.JavascriptInterface
+        fun setComposerNewlineAction(enabled: Boolean, focused: Boolean) {
+            composerNewlineActionEnabled = enabled
+            composerTextFocused = focused
+        }
+
+        /** 输入框真实焦点状态：失焦立即停止光标锚点心跳与硬件 Enter 组合键接管 */
+        @android.webkit.JavascriptInterface
+        fun setComposerInputActive(active: Boolean) {
+            composerInputActive = active
+            if (active) {
+                cachedImePackageAt = 0L
+            }
+            if (!::webView.isInitialized) {
+                return
+            }
+            runOnUiThread {
+                if (!active) {
+                    webView.removeCallbacks(imeAnchorHeartbeat)
+                } else if (imeAnchorValid) {
+                    webView.removeCallbacks(imeAnchorHeartbeat)
+                    webView.post(imeAnchorHeartbeat)
+                }
+            }
+        }
+
+        /** 上报输入框光标位置，修正 WebView 下第三方输入法候选窗/外接键盘候选条定位 */
+        @android.webkit.JavascriptInterface
+        fun updateImeCursorAnchor(
+            x: Float,
+            y: Float,
+            top: Float,
+            bottom: Float,
+            selectionStart: Int,
+            selectionEnd: Int,
+        ) {
+            if (!x.isFinite() || !y.isFinite() || !top.isFinite() || !bottom.isFinite()) {
+                return
+            }
+            imeAnchorX = x
+            imeAnchorY = y
+            imeAnchorTop = top
+            imeAnchorBottom = bottom
+            imeAnchorSelStart = selectionStart
+            imeAnchorSelEnd = selectionEnd
+            imeAnchorValid = true
+            runOnUiThread {
+                if (!composerInputActive) {
+                    return@runOnUiThread
+                }
+                applyImeCursorAnchor()
+                // 输入激活期间定时重报正确锚点，失焦后立即停止，避免输入法在收起时被锚点更新重新唤起
+                webView.removeCallbacks(imeAnchorHeartbeat)
+                webView.postDelayed(imeAnchorHeartbeat, 24)
+            }
+        }
+
+        /** 当前硬件键盘修饰键位掩码：1 Ctrl / 2 Shift / 4 Alt / 8 Meta */
+        @android.webkit.JavascriptInterface
+        fun hardwareModifiersMask(): Int = hardwareModifiersMask
+
+        /** 按键测试界面开关：仅打开测试页时转发原始 KeyEvent，平时零开销 */
+        @android.webkit.JavascriptInterface
+        fun setKeyTestActive(active: Boolean) {
+            keyTestActive = active
+            if (active) {
+                lastForwardedKeyStamp = Long.MIN_VALUE
+            }
+        }
+
+        /** 按键悬浮窗开关：让悬浮窗同样能看到被原生/输入法拦截的 Shift、Ctrl+Enter 等按键 */
+        @android.webkit.JavascriptInterface
+        fun setKeyFloatActive(active: Boolean) {
+            keyFloatActive = active
+            if (active) {
+                lastForwardedKeyStamp = Long.MIN_VALUE
+            }
+        }
 
         /** 记录界面语言，供 DS 官方登录页跟随（zh / en） */
         @android.webkit.JavascriptInterface
@@ -1427,6 +2024,10 @@ class MainActivity : Activity() {
         @android.webkit.JavascriptInterface
         fun addDs(name: String, token: String, avatar: String): String =
             localAccounts.addDs(name, token, avatar)
+
+        @android.webkit.JavascriptInterface
+        fun addDsImported(name: String, token: String, avatar: String, uid: String): String =
+            localAccounts.addDsImported(name, token, avatar, uid)
 
         /** 旧 DS 账号没有昵称/头像时，用官方当前用户接口补一次 */
         @android.webkit.JavascriptInterface

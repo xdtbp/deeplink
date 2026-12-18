@@ -1,8 +1,18 @@
 import clsx from 'clsx'
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react'
 import { createPortal } from 'react-dom'
 import {
   IconGlobeLanguageOutline14,
+  IconKeyboardOutline20,
+  IconMicOutline16,
   IconSendOutline16,
   IconStopFill16,
   IconThinkOutline14,
@@ -24,6 +34,7 @@ import {
   useUiElementVisible,
 } from '../../services/settings.js'
 import { useIsMobile } from '../../app/viewport.js'
+import { getRootZoom, hasStandardZoom } from '../../utils/layoutViewport.js'
 import { useRelay } from '../../services/relay.js'
 import { isFlashLikeModel } from '../../services/relayModels.js'
 import { sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
@@ -64,6 +75,7 @@ import { setComposerMotionFrom, takeComposerMotionFrom } from '../../services/co
 import { prepareVoiceServiceOnUse } from '../../services/voiceService.js'
 import { VoiceButton } from './VoiceButton.js'
 import { Spectrum } from './Spectrum.js'
+import { VoiceRecordingOverlay } from './VoiceRecordingOverlay.js'
 import { useTranslate } from '../../i18n/index.js'
 import styles from './ChatInput.module.css'
 
@@ -104,13 +116,23 @@ const TOUR_DEMO_PHOTOS = [
   },
 ]
 
+// 新对话首次发送后会切换成带 id 的会话，此时重挂载也要保持输入框聚焦
+let focusComposerOnNextMount = false
+
 /** 输入框：自适应高度的文本框 + 文件 + 深度思考与智能搜索开关 + 语音输入 + 发送 / 停止 */
 export const ChatInput = memo(function ChatInput({ sessionId }: { sessionId: string | null }) {
   // 切换目标时释放录音、转写和 DOM 状态；文字与附件由草稿服务保留。
-  return <Input key={sessionId === null ? 'new' : `session:${sessionId}`} sessionId={sessionId} />
+  const autoFocusComposer = sessionId === null || focusComposerOnNextMount
+  return (
+    <Input
+      key={sessionId === null ? 'new' : `session:${sessionId}`}
+      sessionId={sessionId}
+      autoFocusComposer={autoFocusComposer}
+    />
+  )
 })
 
-const Input = ({ sessionId }: { sessionId: string | null }) => {
+const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; autoFocusComposer: boolean }) => {
   const t = useTranslate()
   const showVoiceInput = useUiElementVisible('voiceInput')
   const tourActive = useGuide((state) => state.tour)
@@ -127,6 +149,12 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const importingHistory = useChatStore((state) => state.importingHistory)
   const isMobile = useIsMobile()
   const search = useSettings((state) => state.search)
+  const phoneEnterAction = useSettings((state) => state.phoneEnterAction)
+  const tabletEnterAction = useSettings((state) => state.tabletEnterAction)
+  const tabletCtrlEnterAction = useSettings((state) => state.tabletCtrlEnterAction)
+  const tabletShiftEnterAction = useSettings((state) => state.tabletShiftEnterAction)
+  const tabletAltEnterAction = useSettings((state) => state.tabletAltEnterAction)
+  const keyCustomizationEnabled = useSettings((state) => state.keyCustomizationEnabled)
   // 网页搜索接口被禁用、或当前模型不支持服务端工具时，按钮保留但不可用；已开启的搜索自动关掉
   const searchBlocked = useRelay((state) => state.routes.search.target === 'disabled')
   const searchDisabled = searchBlocked || modelCannotSearch
@@ -139,6 +167,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const cameraInputRef = useRef<HTMLInputElement>(null)
   const galleryInputRef = useRef<HTMLInputElement>(null)
   const [showPanel, setShowPanel] = useState(false)
+  const [inputMode, setInputMode] = useState<'text' | 'voice'>('text')
   // 关闭时先播收起动画再卸载
   const [panelClosing, setPanelClosing] = useState(false)
   const panelTimer = useRef<number | null>(null)
@@ -376,6 +405,156 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const functionRowRef = useRef<HTMLDivElement>(null)
   const togglesRef = useRef<HTMLDivElement>(null)
   const [inputFocused, setInputFocused] = useState(false)
+  const [voiceCancelArmed, setVoiceCancelArmed] = useState(false)
+  const readNativeModifiers = () => {
+    try {
+      const mask = Number(
+        (
+          window as unknown as {
+            AndroidApp?: { hardwareModifiersMask?: () => number }
+          }
+        ).AndroidApp?.hardwareModifiersMask?.()
+      )
+      if (!Number.isFinite(mask) || mask <= 0) {
+        return { ctrl: false, shift: false, alt: false, meta: false }
+      }
+      return {
+        ctrl: (mask & 1) !== 0,
+        shift: (mask & 2) !== 0,
+        alt: (mask & 4) !== 0,
+        meta: (mask & 8) !== 0,
+      }
+    } catch {
+      return { ctrl: false, shift: false, alt: false, meta: false }
+    }
+  }
+  const imeAnchorRafRef = useRef(0)
+  const reportImeCursorAnchor = useCallback(() => {
+    if (imeAnchorRafRef.current) {
+      return
+    }
+    imeAnchorRafRef.current = window.requestAnimationFrame(() => {
+      imeAnchorRafRef.current = 0
+      const ta = textareaRef.current
+      const bridge = (
+        window as unknown as {
+          AndroidApp?: {
+            updateImeCursorAnchor?: (
+              x: number,
+              y: number,
+              top: number,
+              bottom: number,
+              selectionStart: number,
+              selectionEnd: number
+            ) => void
+          }
+        }
+      ).AndroidApp
+      if (!ta || document.activeElement !== ta || !bridge?.updateImeCursorAnchor) {
+        return
+      }
+      try {
+        const style = getComputedStyle(ta)
+        const mirror = document.createElement('div')
+        mirror.setAttribute('aria-hidden', 'true')
+        mirror.style.cssText =
+          'position:fixed;left:0;top:0;visibility:hidden;pointer-events:none;white-space:pre-wrap;overflow-wrap:break-word;'
+        mirror.style.font = style.font
+        mirror.style.fontFamily = style.fontFamily
+        mirror.style.fontSize = style.fontSize
+        mirror.style.fontWeight = style.fontWeight
+        mirror.style.letterSpacing = style.letterSpacing
+        mirror.style.lineHeight = style.lineHeight
+        mirror.style.padding = style.padding
+        mirror.style.border = style.border
+        mirror.style.boxSizing = style.boxSizing
+        mirror.style.width = style.width
+        mirror.style.textAlign = style.textAlign
+        mirror.style.tabSize = style.tabSize
+        const caret = ta.selectionEnd ?? ta.value.length
+        mirror.textContent = ta.value.slice(0, caret)
+        const marker = document.createElement('span')
+        const nextChar = ta.value.charAt(caret)
+        marker.textContent = nextChar && nextChar !== '\n' ? nextChar : '\u200b'
+        mirror.appendChild(marker)
+        document.body.appendChild(mirror)
+        const mirrorRect = mirror.getBoundingClientRect()
+        const markerRect = marker.getBoundingClientRect()
+        document.body.removeChild(mirror)
+        const taRect = ta.getBoundingClientRect()
+        const zoom = getRootZoom()
+        const standard = hasStandardZoom()
+        const oldZoom =
+          !!document.documentElement.hasAttribute('data-desktop-mode') && zoom !== 1 && !standard
+        const dpr = window.devicePixelRatio || 1
+        const rectScale = (oldZoom ? zoom : 1) * dpr
+        const scrollScale = standard ? zoom : 1
+        const localX = taRect.left + (markerRect.left - mirrorRect.left) - ta.scrollLeft * scrollScale
+        const localY = taRect.top + (markerRect.top - mirrorRect.top) - ta.scrollTop * scrollScale
+        const lineCss = markerRect.height || parseFloat(style.lineHeight) || 20
+        const x = localX * rectScale
+        const caretTop = localY * rectScale
+        const linePx = Math.max(1, lineCss * rectScale)
+        const caretBottom = caretTop + linePx
+        const viewportH = window.innerHeight * dpr
+        let y = caretTop
+        let top = caretTop
+        let bottom = caretBottom
+        if (caretTop > viewportH * 0.35) {
+          // 输入框位于屏幕下半部：抬高插入标记，让候选条显示在输入框上方
+          y = caretTop - linePx
+          top = y - linePx * 0.7
+          bottom = viewportH - 6
+        }
+        bridge.updateImeCursorAnchor(
+          x,
+          y,
+          top,
+          bottom,
+          ta.selectionStart ?? 0,
+          ta.selectionEnd ?? 0
+        )
+      } catch {
+        // 忽略部分老 WebView 的光标测量异常
+      }
+    })
+  }, [])
+  useEffect(() => {
+    const ta = textareaRef.current
+    if (!ta) {
+      return
+    }
+    const schedule = () => reportImeCursorAnchor()
+    const events = ['input', 'click', 'select', 'focus', 'scroll', 'compositionupdate', 'compositionend']
+    const vv = window.visualViewport
+    events.forEach((name) => ta.addEventListener(name, schedule))
+    document.addEventListener('selectionchange', schedule)
+    document.addEventListener('visibilitychange', schedule)
+    window.addEventListener('resize', schedule)
+    window.addEventListener('scroll', schedule, true)
+    vv?.addEventListener('resize', schedule)
+    vv?.addEventListener('scroll', schedule)
+    const timer = window.setTimeout(schedule, 160)
+    return () => {
+      events.forEach((name) => ta.removeEventListener(name, schedule))
+      document.removeEventListener('selectionchange', schedule)
+      document.removeEventListener('visibilitychange', schedule)
+      window.removeEventListener('resize', schedule)
+      window.removeEventListener('scroll', schedule, true)
+      vv?.removeEventListener('resize', schedule)
+      vv?.removeEventListener('scroll', schedule)
+      window.clearTimeout(timer)
+      if (imeAnchorRafRef.current) {
+        window.cancelAnimationFrame(imeAnchorRafRef.current)
+        imeAnchorRafRef.current = 0
+      }
+    }
+  }, [sessionId, reportImeCursorAnchor])
+  useEffect(() => {
+    if (inputFocused) {
+      reportImeCursorAnchor()
+    }
+  }, [text, inputFocused, reportImeCursorAnchor])
   const expansionMetricsRef = useRef<{
     compactH: number
     expandedH: number
@@ -392,9 +571,20 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const collapsedRef = useRef(false)
   const suppressFocusRef = useRef(false)
   const pendingExpandRef = useRef(false)
+  const expansionValueRef = useRef(1)
+  const expansionVelocityRef = useRef(0)
+  const expansionTargetRef = useRef(1)
+  const expansionRafRef = useRef(0)
+  const expansionLastRef = useRef(0)
+  const inputModeRef = useRef<'text' | 'voice'>('text')
+  inputModeRef.current = inputMode
 
   useEffect(
     () => () => {
+      if (expansionRafRef.current) {
+        cancelAnimationFrame(expansionRafRef.current)
+        expansionRafRef.current = 0
+      }
       document
         .querySelector('[data-composer-collapsed]')
         ?.removeAttribute('data-composer-collapsed')
@@ -447,23 +637,6 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     return cleanup
   }, [])
 
-  useLayoutEffect(() => {
-    const toggles = togglesRef.current
-    if (!toggles) {
-      return
-    }
-
-    const updateLabels = () => {
-      toggles.classList.remove(styles.collapsedToggles)
-      toggles.classList.toggle(styles.collapsedToggles, toggles.scrollWidth > toggles.clientWidth)
-    }
-
-    updateLabels()
-    const observer = new ResizeObserver(updateLabels)
-    observer.observe(toggles)
-    return () => observer.disconnect()
-  }, [t])
-
   const retryFile = useCallback(
     (id: string) => {
       if (!useChatStore.getState().importingHistory && clientReady()) {
@@ -482,12 +655,19 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   )
 
   /** 转写结果插入到光标处，并把光标移到插入内容之后 */
+  useEffect(() => {
+    if (!showVoiceInput && inputMode === 'voice') {
+      setInputMode('text')
+    }
+  }, [showVoiceInput, inputMode])
+
   const voice = useVoiceInput((transcript) => {
     const textarea = textareaRef.current
     const current = getDraft(sessionId).text
     const start = textarea?.selectionStart ?? current.length
     const end = textarea?.selectionEnd ?? current.length
     setText(current.slice(0, start) + transcript + current.slice(end))
+    setInputMode('text')
     requestAnimationFrame(() => {
       textarea?.focus({ preventScroll: true })
       textarea?.setSelectionRange(start + transcript.length, start + transcript.length)
@@ -513,6 +693,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     sessionId !== null &&
     !tourActive &&
     !importingHistory &&
+    inputMode === 'text' &&
     text.trim().length === 0 &&
     attachments.length === 0 &&
     voice.status === 'idle' &&
@@ -523,45 +704,97 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   canCollapseRef.current = composerEmpty
   inputFocusedRef.current = inputFocused
 
-  const applyExpansion = useCallback(
-    (progress: number, animate: boolean, scrollDamped = false) => {
-      const metrics = expansionMetricsRef.current
-      const textareaWrapper = textareaWrapperRef.current
-      const row = functionRowRef.current
-      if (!metrics || !textareaWrapper || !row) {
+  const applyExpansion = useCallback((progress: number) => {
+    const metrics = expansionMetricsRef.current
+    const textareaWrapper = textareaWrapperRef.current
+    const row = functionRowRef.current
+    if (!metrics || !textareaWrapper || !row) {
+      return
+    }
+    const p = Math.max(0, Math.min(1, progress))
+    const nextCollapsed = p <= 0.5
+    if (nextCollapsed !== collapsedRef.current) {
+      collapsedRef.current = nextCollapsed
+      const wrapper = wrapperRef.current
+      const host = wrapper?.closest('[class*="footer-"]')?.parentElement
+      host?.toggleAttribute('data-composer-collapsed', nextCollapsed)
+    }
+    textareaWrapper.style.transition = 'none'
+    textareaWrapper.style.overflow = 'hidden'
+    textareaWrapper.style.height = `${(
+      metrics.compactH +
+      (metrics.expandedH - metrics.compactH) * p
+    ).toFixed(2)}px`
+    row.style.transition = 'none'
+    row.style.overflow = 'hidden'
+    row.style.boxSizing = 'border-box'
+    row.style.height = `${(metrics.rowH * p).toFixed(2)}px`
+    row.style.paddingTop = `${(metrics.rowPadTop * p).toFixed(2)}px`
+    row.style.paddingBottom = `${(metrics.rowPadBottom * p).toFixed(2)}px`
+    row.style.marginTop = `${(metrics.rowMarginTop * p).toFixed(2)}px`
+    row.style.opacity = `${Math.min(1, p * 1.45).toFixed(3)}`
+    row.style.pointerEvents = p < 0.9 ? 'none' : ''
+  }, [])
+
+  // 用阻尼弹簧逐帧驱动展开/收起，避免滚动过程中频繁重启 CSS 过渡造成卡顿
+  const springTo = useCallback(
+    (target: number, immediate = false) => {
+      const clamped = Math.max(0, Math.min(1, target))
+      expansionTargetRef.current = clamped
+      if (immediate) {
+        if (expansionRafRef.current) {
+          cancelAnimationFrame(expansionRafRef.current)
+          expansionRafRef.current = 0
+        }
+        expansionValueRef.current = clamped
+        expansionVelocityRef.current = 0
+        applyExpansion(clamped)
         return
       }
-      const p = Math.max(0, Math.min(1, progress))
-      const ease = scrollDamped
-        ? 'cubic-bezier(0.22, 0.9, 0.28, 1)'
-        : 'cubic-bezier(0.22, 1, 0.36, 1)'
-      const duration = scrollDamped ? 340 : 280
-      const nextCollapsed = p <= 0.5
-      if (nextCollapsed !== collapsedRef.current) {
-        collapsedRef.current = nextCollapsed
-        const wrapper = wrapperRef.current
-        const host = wrapper?.closest('[class*="footer-"]')?.parentElement
-        host?.toggleAttribute('data-composer-collapsed', nextCollapsed)
+      const value = expansionValueRef.current
+      const velocity = expansionVelocityRef.current
+      if (Math.abs(value - clamped) < 0.001 && Math.abs(velocity) < 0.01) {
+        expansionValueRef.current = clamped
+        expansionVelocityRef.current = 0
+        applyExpansion(clamped)
+        return
       }
-      textareaWrapper.style.transition = animate ? `height ${duration}ms ${ease}` : 'none'
-      textareaWrapper.style.overflow = 'hidden'
-      textareaWrapper.style.height = `${(
-        metrics.compactH +
-        (metrics.expandedH - metrics.compactH) * p
-      ).toFixed(2)}px`
-      row.style.transition = animate
-        ? `height ${duration}ms ${ease}, padding ${duration}ms ${ease}, margin ${duration}ms ${ease}, opacity 200ms ease`
-        : 'none'
-      row.style.overflow = 'hidden'
-      row.style.boxSizing = 'border-box'
-      row.style.height = `${(metrics.rowH * p).toFixed(2)}px`
-      row.style.paddingTop = `${(metrics.rowPadTop * p).toFixed(2)}px`
-      row.style.paddingBottom = `${(metrics.rowPadBottom * p).toFixed(2)}px`
-      row.style.marginTop = `${(metrics.rowMarginTop * p).toFixed(2)}px`
-      row.style.opacity = `${Math.min(1, p * 1.35).toFixed(3)}`
-      row.style.pointerEvents = p < 0.9 ? 'none' : ''
+      if (expansionRafRef.current) {
+        return
+      }
+      expansionLastRef.current = performance.now()
+      const step = (now: number) => {
+        const dt = Math.min(0.032, Math.max(0.001, (now - expansionLastRef.current) / 1000))
+        expansionLastRef.current = now
+        const goal = expansionTargetRef.current
+        const current = expansionValueRef.current
+        const stiffness = 260
+        const damping = 34
+        const accel = -stiffness * (current - goal) - damping * expansionVelocityRef.current
+        let nextVelocity = expansionVelocityRef.current + accel * dt
+        let next = current + nextVelocity * dt
+        if (next >= 1) {
+          next = 1
+          nextVelocity = Math.min(0, nextVelocity)
+        } else if (next <= 0) {
+          next = 0
+          nextVelocity = Math.max(0, nextVelocity)
+        }
+        if (Math.abs(next - goal) < 0.0012 && Math.abs(nextVelocity) < 0.02) {
+          expansionValueRef.current = goal
+          expansionVelocityRef.current = 0
+          expansionRafRef.current = 0
+          applyExpansion(goal)
+          return
+        }
+        expansionValueRef.current = next
+        expansionVelocityRef.current = nextVelocity
+        applyExpansion(next)
+        expansionRafRef.current = requestAnimationFrame(step)
+      }
+      expansionRafRef.current = requestAnimationFrame(step)
     },
-    []
+    [applyExpansion]
   )
 
   const syncExpansionMetrics = useCallback(() => {
@@ -573,8 +806,9 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     const mirrorStyle = getComputedStyle(mirror)
     const lineHeight = parseFloat(mirrorStyle.lineHeight) || (isMobile ? 25 : 23)
     const paddingTop = parseFloat(mirrorStyle.paddingTop) || 12
-    const compactH = Math.round(lineHeight + paddingTop + 12)
-    const expandedH = Math.max(compactH, mirror.offsetHeight)
+    const voiceMode = inputModeRef.current === 'voice'
+    const compactH = voiceMode ? 56 : Math.round(lineHeight + paddingTop + 12)
+    const expandedH = voiceMode ? 56 : Math.max(compactH, mirror.offsetHeight)
     const previous = expansionMetricsRef.current
     const captureRow = !previous || previous.rowH <= 0
     if (captureRow) {
@@ -602,16 +836,14 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
         !canCollapseRef.current || inputFocusedRef.current || pinnedOpenRef.current
           ? 1
           : proximityRef.current
-      applyExpansion(target, animate && expansionMountedRef.current)
+      springTo(target, !(animate && expansionMountedRef.current))
     },
-    [applyExpansion]
+    [springTo]
   )
 
   useComposerProximity((value) => {
     const previous = proximityRef.current
     const decreasing = value < previous - 0.01
-    const increasing = value > previous + 0.01
-    const delta = Math.abs(value - previous)
     proximityRef.current = value
     if (
       decreasing &&
@@ -621,17 +853,11 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
       pinnedOpenRef.current = false
     }
     if (canCollapseRef.current && !inputFocusedRef.current && expansionMountedRef.current) {
-      // 跟随手指上滑/下拉收起时直接贴进度；快速滑到底部展开时给一点阻尼过渡，
-      // 避免折叠状态一瞬间弹开；点击输入框展开走 applyExpansionTarget，不受影响
       const target =
         !canCollapseRef.current || inputFocusedRef.current || pinnedOpenRef.current
           ? 1
           : proximityRef.current
-      if (increasing) {
-        applyExpansion(target, true, true)
-      } else {
-        applyExpansion(target, delta > 0.25)
-      }
+      springTo(target, false)
     }
   })
 
@@ -692,7 +918,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     syncExpansionMetrics()
     if (!expansionMountedRef.current) {
       expansionMountedRef.current = true
-      applyExpansion(1, false)
+      springTo(1, true)
       return
     }
     applyExpansionTarget(true)
@@ -700,13 +926,15 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     text,
     composerEmpty,
     inputFocused,
+    inputMode,
     isMobile,
     showPanel,
     panelClosing,
     attachments.length,
     voice.status,
+    showVoiceInput,
     syncExpansionMetrics,
-    applyExpansion,
+    springTo,
     applyExpansionTarget,
   ])
 
@@ -749,23 +977,329 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
         if (state.ready) {
           unsubscribe()
           captureWelcomeMotion()
-          sendMessage(sessionId)
-          stopReadAloud()
+          const createdFromNew = sessionId === null
+          if (sendMessage(sessionId)) {
+            if (createdFromNew) {
+              focusComposerOnNextMount = true
+            }
+            stopReadAloud()
+          }
         }
       })
       return
     }
     captureWelcomeMotion()
+    const createdFromNew = sessionId === null
     if (!sendMessage(sessionId)) {
       return
     }
+    if (createdFromNew) {
+      focusComposerOnNextMount = true
+    }
     stopReadAloud()
-    if (isMobile) {
-      textareaRef.current?.blur()
-    } else {
-      textareaRef.current?.focus()
+    textareaRef.current?.focus()
+  }
+
+  /** 在光标/选区处插入换行（组合键换行与长按菜单“换行”共用） */
+  const insertNewlineAtCursor = useCallback(() => {
+    const textarea = textareaRef.current
+    const current = getDraft(sessionId).text
+    let start = textarea?.selectionStart ?? current.length
+    let end = textarea?.selectionEnd ?? current.length
+    if (!Number.isFinite(start) || start < 0 || start > current.length) {
+      start = current.length
+    }
+    if (!Number.isFinite(end) || end < start || end > current.length) {
+      end = start
+    }
+    const next = `${current.slice(0, start)}\n${current.slice(end)}`
+    setDraftText(sessionId, next)
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current
+      if (!el) {
+        return
+      }
+      el.focus({ preventScroll: true })
+      const pos = start + 1
+      try {
+        el.setSelectionRange(pos, pos)
+      } catch {
+        // 忽略部分老 WebView 的选区异常
+      }
+    })
+  }, [sessionId])
+
+  // 原生长按文本选择菜单：手机模式且 Enter=发送时，同步是否显示“换行”项
+  const longPressNewlineEnabled =
+    keyCustomizationEnabled && isMobile && phoneEnterAction === 'send'
+  useEffect(() => {
+    const bridge = (
+      window as unknown as {
+        AndroidApp?: {
+          setComposerNewlineAction?: (enabled: boolean, focused: boolean) => void
+        }
+      }
+    ).AndroidApp
+    if (!bridge?.setComposerNewlineAction) {
+      return
+    }
+    if (inputFocused) {
+      bridge.setComposerNewlineAction(longPressNewlineEnabled, true)
+      return
+    }
+    const timer = window.setTimeout(() => {
+      bridge.setComposerNewlineAction?.(longPressNewlineEnabled, false)
+    }, 1200)
+    return () => window.clearTimeout(timer)
+  }, [longPressNewlineEnabled, inputFocused])
+  useEffect(
+    () => () => {
+      const bridge = (
+        window as unknown as {
+          AndroidApp?: {
+            setComposerNewlineAction?: (enabled: boolean, focused: boolean) => void
+            setComposerInputActive?: (active: boolean) => void
+          }
+        }
+      ).AndroidApp
+      bridge?.setComposerNewlineAction?.(false, false)
+      bridge?.setComposerInputActive?.(false)
+    },
+    []
+  )
+  useEffect(() => {
+    const bridge = (
+      window as unknown as {
+        AndroidApp?: { setComposerInputActive?: (active: boolean) => void }
+      }
+    ).AndroidApp
+    bridge?.setComposerInputActive?.(inputFocused)
+  }, [inputFocused])
+  // autoFocus / 页面恢复后浏览器可能已把焦点放回输入框但未触发 onFocus，主动同步状态与原生键盘处理
+  useEffect(() => {
+    const syncFocus = () => {
+      const ta = textareaRef.current
+      if (!ta || document.activeElement !== ta) {
+        return
+      }
+      setInputFocused(true)
+      const bridge = (
+        window as unknown as {
+          AndroidApp?: { setComposerNewlineAction?: (enabled: boolean, focused: boolean) => void }
+        }
+      ).AndroidApp
+      bridge?.setComposerNewlineAction?.(longPressNewlineEnabled, true)
+      ;(
+        window as unknown as {
+          AndroidApp?: { setComposerInputActive?: (active: boolean) => void }
+        }
+      ).AndroidApp?.setComposerInputActive?.(true)
+    }
+    syncFocus()
+    const timer = window.setTimeout(syncFocus, 180)
+    window.addEventListener('focus', syncFocus)
+    document.addEventListener('visibilitychange', syncFocus)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('focus', syncFocus)
+      document.removeEventListener('visibilitychange', syncFocus)
+    }
+  }, [sessionId, longPressNewlineEnabled])
+  // 进入新对话（或新对话首次发送后）挂载时自动聚焦输入框；进入已有对话不聚焦
+  useEffect(() => {
+    focusComposerOnNextMount = false
+  }, [])
+
+  // 供原生选择菜单“换行”调用
+  useEffect(() => {
+    const win = window as unknown as { __dsInsertComposerNewline?: () => void }
+    const handler = () => {
+      insertNewlineAtCursor()
+    }
+    win.__dsInsertComposerNewline = handler
+    return () => {
+      if (win.__dsInsertComposerNewline === handler) {
+        delete win.__dsInsertComposerNewline
+      }
+    }
+  }, [insertNewlineAtCursor])
+
+  const isEnterKey = (event: { key: string; code: string; keyCode: number }) =>
+    event.key === 'Enter' || event.code === 'Enter' || event.code === 'NumpadEnter' || event.keyCode === 13
+
+  const resolveEnterAction = (
+    ctrl: boolean,
+    shift: boolean,
+    alt: boolean
+  ): 'newline' | 'send' | 'none' => {
+    if (!keyCustomizationEnabled) {
+      return 'newline'
+    }
+    if (ctrl && !shift) {
+      return tabletCtrlEnterAction
+    }
+    if (shift && !ctrl) {
+      return tabletShiftEnterAction
+    }
+    if (alt && !ctrl && !shift) {
+      return tabletAltEnterAction
+    }
+    if (!ctrl && !shift && !alt) {
+      return isMobile
+        ? phoneEnterAction === 'send'
+          ? 'send'
+          : 'newline'
+        : tabletEnterAction
+    }
+    return 'newline'
+  }
+
+  const hardwareEnterHandlerRef = useRef<
+    (ctrl: boolean, shift: boolean, alt: boolean) => void
+  >(() => {})
+  hardwareEnterHandlerRef.current = (ctrl, shift, alt) => {
+    if (document.querySelector('[role="dialog"]')) {
+      return
+    }
+    if (!keyCustomizationEnabled) {
+      insertNewlineAtCursor()
+      return
+    }
+    const action = resolveEnterAction(ctrl, shift, alt)
+    if (action === 'send') {
+      if (canSend) {
+        send()
+      }
+      return
+    }
+    if (action === 'none') {
+      return
+    }
+    insertNewlineAtCursor()
+  }
+  useEffect(() => {
+    const win = window as unknown as {
+      __dsHandleHardwareEnter?: (ctrl: boolean, shift: boolean, alt: boolean) => void
+    }
+    const handler = (ctrl: boolean, shift: boolean, alt: boolean) =>
+      hardwareEnterHandlerRef.current(ctrl, shift, alt)
+    win.__dsHandleHardwareEnter = handler
+    return () => {
+      if (win.__dsHandleHardwareEnter === handler) {
+        delete win.__dsHandleHardwareEnter
+      }
+    }
+  }, [])
+
+  const handleEditorKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    const mod = (name: 'Control' | 'Shift' | 'Alt' | 'Meta') => {
+      try {
+        return event.getModifierState?.(name) === true
+      } catch {
+        return false
+      }
+    }
+    const nativeMods = readNativeModifiers()
+    const ctrlKey = event.ctrlKey || mod('Control') || nativeMods.ctrl
+    const shiftKey = event.shiftKey || mod('Shift') || nativeMods.shift
+    const altKey = event.altKey || mod('Alt') || nativeMods.alt
+    const metaKey = event.metaKey || mod('Meta') || nativeMods.meta
+    const hasModifier = ctrlKey || shiftKey || altKey || metaKey
+    // 输入法组合输入确认候选词时不触发普通 Enter；带修饰键的组合键仍按快捷键处理
+    if (
+      !hasModifier &&
+      (event.nativeEvent.isComposing ||
+        (event.keyCode === 229 && (event.key === 'Unidentified' || event.key === 'Process')))
+    ) {
+      return
+    }
+    if (!keyCustomizationEnabled) {
+      if (!isEnterKey(event)) {
+        return
+      }
+      event.preventDefault()
+      insertNewlineAtCursor()
+      return
+    }
+    if (!isEnterKey(event) || metaKey || (ctrlKey && shiftKey)) {
+      return
+    }
+    const action = resolveEnterAction(ctrlKey, shiftKey, altKey)
+    if (action === 'send') {
+      event.preventDefault()
+      if (canSend) {
+        send()
+      }
+      return
+    }
+    if (action === 'none') {
+      event.preventDefault()
+      return
+    }
+    if (ctrlKey || shiftKey || altKey) {
+      event.preventDefault()
+      insertNewlineAtCursor()
     }
   }
+
+  const enterHint =
+    keyCustomizationEnabled && (isMobile ? phoneEnterAction : tabletEnterAction) === 'send'
+      ? 'send'
+      : 'enter'
+
+  // 组合键兜底：焦点不在输入框（例如点击按钮、滚动后焦点落到页面）时，
+  // 外接键盘的 Ctrl/Shift+Enter 仍可按平板模式配置执行（弹窗打开时不触发）。
+  const globalKeyHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {})
+  globalKeyHandlerRef.current = (event: KeyboardEvent) => {
+    if (
+      !keyCustomizationEnabled ||
+      event.defaultPrevented ||
+      document.querySelector('[role="dialog"]')
+    ) {
+      return
+    }
+    const active = document.activeElement as HTMLElement | null
+    if (
+      active === textareaRef.current ||
+      (active &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
+          active.isContentEditable))
+    ) {
+      return
+    }
+    if (!isEnterKey(event)) {
+      return
+    }
+    const nativeMods = readNativeModifiers()
+    const ctrl = event.ctrlKey || nativeMods.ctrl
+    const shift = event.shiftKey || nativeMods.shift
+    const alt = event.altKey || nativeMods.alt
+    const meta = event.metaKey || nativeMods.meta
+    if ((!ctrl && !shift && !alt) || meta || (ctrl && shift)) {
+      return
+    }
+    const action = resolveEnterAction(ctrl, shift, alt)
+    if (action === 'send') {
+      event.preventDefault()
+      if (canSend) {
+        send()
+      }
+      return
+    }
+    if (action === 'none') {
+      event.preventDefault()
+      return
+    }
+    event.preventDefault()
+    insertNewlineAtCursor()
+  }
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => globalKeyHandlerRef.current(event)
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   return (
     <div
@@ -805,18 +1339,46 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
         onRemove={removeFile}
         onPreview={setPreviewItem}
       />
-      <div ref={textareaWrapperRef} className={styles.textareaWrapper}>
+      <div
+        ref={textareaWrapperRef}
+        className={clsx(styles.textareaWrapper, inputMode === 'voice' && styles.voiceModeWrapper)}
+      >
+        {inputMode === 'voice' ? (
+          <VoiceButton
+            variant="panel"
+            status={voice.status}
+            disabled={!voice.available}
+            seconds={voice.seconds}
+            onStart={() => {
+              if (!useChatStore.getState().importingHistory) {
+                prepareVoiceServiceOnUse()
+                void voice.start()
+              }
+            }}
+            onFinish={() => {
+              void voice.finish()
+            }}
+            onCancel={() => {
+              voice.cancel()
+              showToast({ key: 'voiceCancelled' })
+            }}
+            onCancelArmedChange={setVoiceCancelArmed}
+          />
+        ) : null}
         <textarea
           ref={textareaRef}
-          className={clsx(styles.textarea, recording && isMobile && styles.textareaHidden)}
+          autoFocus={autoFocusComposer}
+          className={clsx(
+            styles.textarea,
+            (inputMode === 'voice' || (recording && isMobile)) && styles.textareaHidden
+          )}
           placeholder={t('chatInputPlaceholderChat')}
           rows={2}
-          enterKeyHint="enter"
-          // 移动端不自动聚焦，避免一打开就弹出键盘
-          autoFocus={!isMobile}
+          enterKeyHint={enterHint}
           disabled={importingHistory}
           value={text}
           onChange={(event) => setText(event.target.value)}
+          onKeyDown={handleEditorKeyDown}
           onMouseDown={(event) => {
             // 输入框获得焦点时收起快捷面板，避免键盘把面板顶得过高
             closePanel()
@@ -847,12 +1409,12 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
             }
           }}
         />
-        {recording && isMobile ? <Spectrum getAnalyser={voice.getAnalyser} /> : null}
+        {recording && !isMobile && inputMode === 'text' ? <Spectrum getAnalyser={voice.getAnalyser} /> : null}
         <div ref={mirrorRef} className={styles.mirror} aria-hidden>
           {`${text}\n`}
         </div>
       </div>
-      <div ref={functionRowRef} className={styles.functionRow}>
+      <div ref={functionRowRef} className={clsx(styles.functionRow, inputMode === 'voice' && styles.voiceModeRow)}>
         {/* 深度思考 / 智能搜索开关，tooltip 在按钮上方 */}
         <div ref={togglesRef} className={styles.toggles}>
           <Tooltip content={t('deactivatedThinkTooltip')}>
@@ -904,26 +1466,6 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
           </Tooltip>
         </div>
         <div className={styles.right}>
-          {showVoiceInput ? (
-            <VoiceButton
-              status={voice.status}
-              disabled={!voice.available}
-              seconds={voice.seconds}
-              onStart={() => {
-                if (!useChatStore.getState().importingHistory) {
-                  prepareVoiceServiceOnUse()
-                  void voice.start()
-                }
-              }}
-              onFinish={() => {
-                void voice.finish()
-              }}
-              onCancel={() => {
-                voice.cancel()
-                showToast({ key: 'voiceCancelled' })
-              }}
-            />
-          ) : null}
           <IconButton
             size="m"
             tone="primary"
@@ -1002,13 +1544,50 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
             >
               <IconStopFill16 />
             </button>
-          ) : (
+          ) : inputMode === 'voice' ? (
+            <button
+              type="button"
+              className={styles.sendButton}
+              aria-label={t('voiceModeKeyboard')}
+              onClick={() => {
+                setInputMode('text')
+                requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }))
+              }}
+            >
+              <IconKeyboardOutline20 />
+            </button>
+          ) : text.trim().length > 0 || attachments.length > 0 ? (
             <button
               type="button"
               className={clsx(styles.sendButton, !canSend && styles.disabled)}
               aria-label={t('send')}
               aria-disabled={!canSend}
               onClick={send}
+            >
+              <IconSendOutline16 />
+            </button>
+          ) : showVoiceInput ? (
+            <button
+              type="button"
+              className={clsx(styles.sendButton, !voice.available && styles.disabled)}
+              aria-label={t('voiceModeEnter')}
+              aria-disabled={!voice.available}
+              onClick={() => {
+                if (!voice.available) return
+                prepareVoiceServiceOnUse()
+                closePanel()
+                textareaRef.current?.blur()
+                setInputMode('voice')
+              }}
+            >
+              <IconMicOutline16 />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={clsx(styles.sendButton, styles.disabled)}
+              aria-label={t('send')}
+              aria-disabled
             >
               <IconSendOutline16 />
             </button>
@@ -1159,6 +1738,15 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
           }}
         />
       ) : null}
+      {recording && isMobile
+        ? createPortal(
+            <VoiceRecordingOverlay
+              cancelArmed={voiceCancelArmed}
+              getAnalyser={voice.getAnalyser}
+            />,
+            document.body
+          )
+        : null}
     </div>
   )
 }

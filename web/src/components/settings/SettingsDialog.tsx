@@ -26,11 +26,6 @@ import {
   type UpdateLink,
 } from '../../services/update.js'
 import { canDownloadApk, formatBytes, useApkDownload } from '../update/useApkDownload.js'
-import {
-  setWebviewDebug,
-  webviewDebugEnabled,
-  webviewDebugSupported,
-} from '../../services/webviewDebug.js'
 import { HistoryProgress } from '../history/HistoryProgress.js'
 import { useHistoryImport } from '../history/useHistoryImport.js'
 import { useChatStore } from '../../services/chat/store.js'
@@ -43,19 +38,20 @@ import {
   setModel,
   setFontScale,
   setChatPageMargin,
-  setLiquidGlass,
-  setLiquidGlassControl,
   setDesktopMode,
-  setDesktopSiderSwipeThreshold,
+  setPhoneEnterAction,
+  setTabletEnterAction,
+  setTabletCtrlEnterAction,
+  setTabletShiftEnterAction,
+  setTabletAltEnterAction,
+  setKeyCustomizationEnabled,
   setTabletPageMargin,
   setTabletUiScale,
   TABLET_PAGE_MARGIN_OPTIONS,
-  DESKTOP_SIDER_SWIPE_MIN,
-  DESKTOP_SIDER_SWIPE_MAX,
-  DESKTOP_SIDER_SWIPE_STEP,
   setLocale,
   setLocation,
   setMaxTokens,
+  MAX_TOKENS_OPTIONS,
   setReasoningEffort,
   setSourceModel,
   setThemePreference,
@@ -75,6 +71,8 @@ import { Hint } from '../base/Hint.js'
 import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
+import { useDeveloper } from '../../services/developer.js'
+import { DeveloperMainPage, DevKeyboardPage, DevLiquidGlassPage, DevPreviewsPage, DevTokensPage } from './DeveloperPages.js'
 import { BalanceCard, RelayBalanceCard } from './BalanceCard.js'
 import { resolveLocalIdentity, useLocalProfile, readAvatar } from '../../services/localProfile.js'
 import { RemoteAvatarImage } from '../client/RemoteAvatar.js'
@@ -91,9 +89,6 @@ import {
   setActiveLocalAccount,
   setLocalAccountDefaultModel,
 } from '../../services/localAccounts.js'
-import { clearNativeWebCache } from '../../services/nativeStorage.js'
-import { saveBlob } from '../../services/fileDownload.js'
-import { exportLocalTokenBundle, importLocalTokenBundle } from '../../services/localTokens.js'
 import { StoragePage } from './StoragePage.js'
 import { InterfaceManagement } from './InterfaceManagement.js'
 import { ChatImageCompressPage, ImageCompressPage } from './CompressPages.js'
@@ -105,6 +100,7 @@ import {
   IconSettingCompress,
   IconSettingDesktop,
   IconSettingElements,
+  IconSettingKeyboard,
   IconSettingFont,
   IconSettingGlobe,
   IconSettingIdentityCard,
@@ -245,13 +241,11 @@ const SettingsContent = () => {
         setNavIndicator(null)
         return
       }
-      const navRect = nav.getBoundingClientRect()
-      const itemRect = item.getBoundingClientRect()
       setNavIndicator({
-        left: itemRect.left - navRect.left,
-        top: itemRect.top - navRect.top,
-        width: itemRect.width,
-        height: itemRect.height,
+        left: item.offsetLeft,
+        top: item.offsetTop,
+        width: item.offsetWidth,
+        height: item.offsetHeight,
       })
     }
     measure()
@@ -280,7 +274,11 @@ const SettingsContent = () => {
         }}
         onClose={closeSettings}
       >
-        <div ref={navRef} role="tablist" className={styles.navigation}>
+        <div
+          ref={navRef}
+          role="tablist"
+          className={styles.navigation}
+        >
           <span
             aria-hidden
             className={clsx(styles.navIndicator, navIndicator && styles.navIndicatorVisible)}
@@ -316,7 +314,7 @@ const SettingsContent = () => {
         <div
           ref={contentRef}
           role="tabpanel"
-          className={styles.content}
+          className={clsx(styles.content, pages.length > 0 && styles.layerHidden)}
           data-tour={section === 'general' ? 'settings-home' : 'data-home'}
         >
           <div key={section} className={styles.contentInner}>
@@ -325,10 +323,12 @@ const SettingsContent = () => {
               <ModelSetting />
               <ModelConfigSetting onOpen={() => pushSettingsPage({ key: 'model-config' })} />
               <InterfaceSetting onOpen={() => pushSettingsPage({ key: 'interface' })} />
+              <KeySettingsSetting onOpen={() => pushSettingsPage({ key: 'key-settings' })} />
               <ProfileSetting onOpen={() => pushSettingsPage({ key: 'profile' })} />
               <GuideSetting onOpen={() => pushSettingsPage({ key: 'guide' })} />
               <RoutesSetting onOpen={() => pushSettingsPage({ key: 'routes' })} />
               <AboutSetting />
+              <DeveloperSetting />
             </>
           ) : (
             <>
@@ -387,7 +387,16 @@ const SettingsContent = () => {
           )}
           </div>
         </div>
-          {[...pages, ...(closingPage ? [closingPage] : [])].map((page, index) => {
+          {(() => {
+            const topPage = pages.length > 0 ? pages[pages.length - 1] : null
+            const visiblePages = closingPage
+              ? topPage && topPage !== closingPage
+                ? [topPage, closingPage]
+                : [closingPage]
+              : topPage
+                ? [topPage]
+                : []
+            return visiblePages.map((page, index) => {
             const closing = closingPage === page
             const zIndex = 10 + index
             if (page.key === 'routes') {
@@ -454,6 +463,19 @@ const SettingsContent = () => {
                 </SubPage>
               )
             }
+            if (page.key === 'key-settings') {
+              return (
+                <SubPage
+                  key="key-settings"
+                  title={t('settingsKeySettings')}
+                  onBack={popSettingsPage}
+                  closing={closing}
+                  zIndex={zIndex}
+                >
+                  <KeySettingsPage />
+                </SubPage>
+              )
+            }
             if (page.key === 'ui-elements') {
               return (
                 <SubPage
@@ -490,6 +512,71 @@ const SettingsContent = () => {
                   zIndex={zIndex}
                 >
                   <ChatImageCompressPage />
+                </SubPage>
+              )
+            }
+            if (page.key === 'dev') {
+              return (
+                <SubPage
+                  key="dev"
+                  title={t('developerOptionsTitle')}
+                  onBack={popSettingsPage}
+                  closing={closing}
+                  zIndex={zIndex}
+                >
+                  <DeveloperMainPage />
+                </SubPage>
+              )
+            }
+            if (page.key === 'dev-liquid') {
+              return (
+                <SubPage
+                  key="dev-liquid"
+                  title={t('devLiquidGlassPageTitle')}
+                  onBack={popSettingsPage}
+                  closing={closing}
+                  zIndex={zIndex}
+                >
+                  <DevLiquidGlassPage />
+                </SubPage>
+              )
+            }
+            if (page.key === 'dev-tokens') {
+              return (
+                <SubPage
+                  key="dev-tokens"
+                  title={t('devTokensPageTitle')}
+                  onBack={popSettingsPage}
+                  closing={closing}
+                  zIndex={zIndex}
+                >
+                  <DevTokensPage />
+                </SubPage>
+              )
+            }
+            if (page.key === 'dev-keyboard') {
+              return (
+                <SubPage
+                  key="dev-keyboard"
+                  title={t('devKeyboardPageTitle')}
+                  onBack={popSettingsPage}
+                  closing={closing}
+                  zIndex={zIndex}
+                >
+                  <DevKeyboardPage />
+                </SubPage>
+              )
+            }
+            if (page.key === 'dev-previews') {
+              return (
+                <SubPage
+                  key="dev-previews"
+                  title={t('devPreviewsPageTitle')}
+                  onBack={popSettingsPage}
+                  closing={closing}
+                  zIndex={zIndex}
+                >
+                  <DevPreviewsPage />
                 </SubPage>
               )
             }
@@ -556,7 +643,8 @@ const SettingsContent = () => {
                 zIndex={zIndex}
               />
             )
-          })}
+            })
+          })()}
         </div>
       </Modal>
       {historyImport.file ? <ImportConfirm historyImport={historyImport} /> : null}
@@ -1178,15 +1266,12 @@ const MaxTokensSetting = () => {
       action={
         <Select
           ariaLabel={t('settingsMaxTokens')}
-          value={maxTokens === null ? 'default' : String(maxTokens)}
-          options={[
-            { value: 'default', label: t('maxTokensDefault') },
-            { value: '4096', label: '4096' },
-            { value: '8192', label: '8192' },
-            { value: '16384', label: '16384' },
-            { value: '32768', label: '32768' },
-          ]}
-          onChange={(value) => setMaxTokens(value === 'default' ? null : Number(value))}
+          value={String(maxTokens)}
+          options={MAX_TOKENS_OPTIONS.map((value) => ({
+            value: String(value),
+            label: `${value / 1024}K`,
+          }))}
+          onChange={(value) => setMaxTokens(Number(value))}
         />
       }
     />
@@ -1224,289 +1309,21 @@ const AboutSetting = () => {
   )
 }
 
-const DebugPanel = ({ onClose }: { onClose: () => void }) => {
+const DeveloperSetting = () => {
   const t = useTranslate()
-  const supported = webviewDebugSupported()
-  const [debugOn, setDebugOn] = useState(() => webviewDebugEnabled())
-  const liquidGlass = useSettings((state) => state.liquidGlass)
-  const liquidGlassControls = useSettings((state) => state.liquidGlassControls)
-  const siderSwipeThreshold = useSettings((state) => state.desktopSiderSwipeThreshold)
-  const [glassControlsOpen, setGlassControlsOpen] = useState(false)
-  const [code, setCode] = useState(
-    "const app = window.AndroidApp\nreturn app && app.logDump ? String(app.logDump()).slice(0, 4000) : Object.keys(window).filter((k) => k.startsWith('Android'))"
-  )
-  const [output, setOutput] = useState('')
-  const [running, setRunning] = useState(false)
-
-  const format = (value: unknown): string => {
-    if (typeof value === 'string') {
-      return value
-    }
-    try {
-      return JSON.stringify(value, null, 2)
-    } catch {
-      return String(value)
-    }
+  const unlocked = useDeveloper((state) => state.unlocked)
+  if (!unlocked) {
+    return null
   }
-
-  const run = async () => {
-    if (running) {
-      return
-    }
-    setRunning(true)
-    setOutput('…')
-    try {
-      // 允许写 return；也支持直接调用原生桥（AndroidAccounts / AndroidFile / AndroidApp…）
-      const fn = new Function(`return (async () => {\n${code}\n})()`)
-      const result = await fn()
-      setOutput(format(result))
-    } catch (error) {
-      setOutput(String((error as Error)?.stack ?? error))
-    } finally {
-      setRunning(false)
-    }
-  }
-
-  const toggleDebug = () => {
-    if (!supported) {
-      return
-    }
-    const next = !debugOn
-    setWebviewDebug(next)
-    setDebugOn(next)
-    showToast({ key: next ? 'webviewDebugOn' : 'webviewDebugOff' })
-  }
-
-  const previewUpdate = () => {
-    onClose()
-    closeSettings()
-    window.setTimeout(() => window.dispatchEvent(new Event('ds-preview-update')), 180)
-  }
-
-  const clearCache = () => {
-    void clearNativeWebCache().then(() => showToast({ key: 'storageClearWebCacheDone' }))
-  }
-
-  const tokenInputRef = useRef<HTMLInputElement>(null)
-  const exportTokens = async () => {
-    const bundle = exportLocalTokenBundle()
-    if (bundle.count === 0) {
-      showToast({ key: 'localTokensEmpty' })
-      return
-    }
-    try {
-      await saveBlob(
-        new Blob([bundle.json], { type: 'application/json' }),
-        bundle.filename,
-        'application/json'
-      )
-      showToast({ key: 'localTokensExported', params: { count: String(bundle.count) } })
-    } catch {
-      showToast({ key: 'localTokensExportFailed', type: 'error' })
-    }
-  }
-  const importTokens = async (file: File) => {
-    try {
-      const result = importLocalTokenBundle(await file.text())
-      if (!result.ok) {
-        showToast({
-          key: 'localTokensImportFailed',
-          params: { message: result.error || '' },
-          type: 'error',
-        })
-        return
-      }
-      if (result.imported === 0) {
-        showToast({ key: 'localTokensImportEmpty' })
-        return
-      }
-      useSources.getState().syncNativeSources()
-      showToast({ key: 'localTokensImported', params: { count: String(result.imported) } })
-    } catch (error) {
-      showToast({
-        key: 'localTokensImportFailed',
-        params: { message: error instanceof Error ? error.message : String(error) },
-        type: 'error',
-      })
-    }
-  }
-
-  const glassControlRows: {
-    key: 'think' | 'search' | 'sendButton' | 'settingsIcons'
-    label: TranslationKey
-    hint: TranslationKey
-  }[] = [
-    { key: 'think', label: 'debugGlassThink', hint: 'debugGlassThinkHint' },
-    { key: 'search', label: 'debugGlassSearch', hint: 'debugGlassSearchHint' },
-    { key: 'sendButton', label: 'debugGlassSendButton', hint: 'debugGlassSendButtonHint' },
-    { key: 'settingsIcons', label: 'debugGlassSettingsIcons', hint: 'debugGlassSettingsIconsHint' },
-  ]
-
-  if (glassControlsOpen) {
-    return (
-      <Modal title={t('debugLiquidControlsTitle')} closable onClose={() => setGlassControlsOpen(false)}>
-        <div className={styles.debugList}>
-          <div className={styles.debugHint}>{t('debugLiquidControlsPageHint')}</div>
-          {glassControlRows.map((row) => {
-            const on = liquidGlassControls[row.key]
-            return (
-              <div key={row.key} className={styles.debugRow}>
-                <div className={styles.debugText}>
-                  <div className={styles.debugLabel}>{t(row.label)}</div>
-                  <div className={styles.debugHint}>{t(row.hint)}</div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={on}
-                  aria-label={t(row.label)}
-                  className={clsx(styles.switch, on && styles.switchOn)}
-                  onClick={() => setLiquidGlassControl(row.key, !on)}
-                >
-                  <span className={styles.switchKnob} />
-                </button>
-              </div>
-            )
-          })}
-          <div className={styles.debugActions}>
-            <Button size="s" variant="outlined" onClick={() => setGlassControlsOpen(false)}>
-              {t('relayBack')}
-            </Button>
-          </div>
-        </div>
-      </Modal>
-    )
-  }
-
   return (
-    <Modal title={t('debugPanelTitle')} closable onClose={onClose}>
-      <div className={styles.debugList}>
-        <div className={styles.debugRow}>
-          <div className={styles.debugText}>
-            <div className={styles.debugLabel}>{t('debugWebviewTitle')}</div>
-            <div className={styles.debugHint}>
-              {supported ? t('debugWebviewHint') : t('debugWebviewUnsupported')}
-            </div>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={debugOn}
-            disabled={!supported}
-            className={clsx(styles.switch, debugOn && styles.switchOn)}
-            onClick={toggleDebug}
-          >
-            <span className={styles.switchKnob} />
-          </button>
-        </div>
-
-        <div className={styles.debugRow}>
-          <div className={styles.debugText}>
-            <div className={styles.debugLabel}>{t('debugLiquidGlassTitle')}</div>
-            <div className={styles.debugHint}>{t('debugLiquidGlassHint')}</div>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={liquidGlass}
-            aria-label={t('debugLiquidGlassTitle')}
-            className={clsx(styles.switch, liquidGlass && styles.switchOn)}
-            onClick={() => {
-              const next = !liquidGlass
-              setLiquidGlass(next)
-              showToast({ key: next ? 'debugLiquidGlassOn' : 'debugLiquidGlassOff' })
-            }}
-          >
-            <span className={styles.switchKnob} />
-          </button>
-        </div>
-
-        <div className={styles.debugRow}>
-          <div className={styles.debugText}>
-            <div className={styles.debugLabel}>{t('debugLiquidControlsEntry')}</div>
-            <div className={styles.debugHint}>{t('debugLiquidControlsEntryHint')}</div>
-          </div>
-          <Button size="s" variant="outlined" onClick={() => setGlassControlsOpen(true)}>
-            {t('debugConfigure')}
-          </Button>
-        </div>
-
-        <div className={styles.debugRow}>
-          <div className={styles.debugText}>
-            <div className={styles.debugLabel}>{t('debugSiderSwipeTitle')}</div>
-            <div className={styles.debugHint}>
-              {t('debugSiderSwipeHint', { px: String(siderSwipeThreshold) })}
-            </div>
-          </div>
-          <span className={styles.debugValue}>{siderSwipeThreshold}px</span>
-        </div>
-        <input
-          className={styles.debugSlider}
-          type="range"
-          aria-label={t('debugSiderSwipeTitle')}
-          min={DESKTOP_SIDER_SWIPE_MIN}
-          max={DESKTOP_SIDER_SWIPE_MAX}
-          step={DESKTOP_SIDER_SWIPE_STEP}
-          value={siderSwipeThreshold}
-          onChange={(event) => setDesktopSiderSwipeThreshold(Number(event.target.value))}
-        />
-
-        <div className={styles.debugActions}>
-          <Button size="s" variant="outlined" onClick={previewUpdate}>
-            {t('debugPreviewUpdateAction')}
-          </Button>
-          <Button size="s" variant="outlined" onClick={clearCache}>
-            {t('storageClearWebCache')}
-          </Button>
-          <Button size="s" variant="outlined" onClick={() => window.location.reload()}>
-            {t('debugReload')}
-          </Button>
-        </div>
-
-        <div className={styles.debugText}>
-          <div className={styles.debugLabel}>{t('localTokensTitle')}</div>
-          <div className={styles.debugHint}>{t('localTokensDesc')}</div>
-        </div>
-        <div className={styles.debugActions}>
-          <Button size="s" variant="outlined" onClick={() => void exportTokens()}>
-            {t('localTokensExport')}
-          </Button>
-          <Button size="s" variant="outlined" onClick={() => tokenInputRef.current?.click()}>
-            {t('localTokensImport')}
-          </Button>
-          <input
-            ref={tokenInputRef}
-            type="file"
-            accept=".json,application/json"
-            hidden
-            onChange={(event) => {
-              const file = event.target.files?.[0]
-              event.target.value = ''
-              if (file) {
-                void importTokens(file)
-              }
-            }}
-          />
-        </div>
-
-        <div className={styles.debugText}>
-          <div className={styles.debugLabel}>{t('debugConsoleTitle')}</div>
-          <div className={styles.debugHint}>{t('debugConsoleHint')}</div>
-        </div>
-        <textarea
-          className={styles.debugConsole}
-          value={code}
-          spellCheck={false}
-          onChange={(event) => setCode(event.target.value)}
-        />
-        <div className={styles.debugActions}>
-          <Button size="s" disabled={running} onClick={() => void run()}>
-            {t('debugRun')}
-          </Button>
-        </div>
-        <pre className={styles.debugOutput}>{output || t('debugOutputEmpty')}</pre>
-      </div>
-    </Modal>
+    <SettingCell
+      icon={<IconSettingBolt />}
+      label={t('developerOptionsTitle')}
+      status={null}
+      description={t('developerEntryDesc')}
+      action={<SubPageLink />}
+      onClick={() => pushSettingsPage({ key: 'dev' })}
+    />
   )
 }
 
@@ -1542,8 +1359,7 @@ const AboutDialog = ({ onClose }: { onClose: () => void }) => {
     }
   }, [])
 
-  // 连点作者头像 5 次进入调试面板（WebView 调试 / 控制台 / 更新预览）
-  const [debugOpen, setDebugOpen] = useState(false)
+  // 连点作者头像 5 次解锁开发者选项（通用设置 → 关于软件下方出现入口）
   const taps = useRef(0)
   const tapTimer = useRef<number | null>(null)
   const onAvatarTap = () => {
@@ -1556,7 +1372,13 @@ const AboutDialog = ({ onClose }: { onClose: () => void }) => {
     }, 1500)
     if (taps.current >= 5) {
       taps.current = 0
-      setDebugOpen(true)
+      if (tapTimer.current) {
+        window.clearTimeout(tapTimer.current)
+        tapTimer.current = null
+      }
+      useDeveloper.getState().unlockDeveloper()
+      showToast({ key: 'developerUnlockedToast' })
+      closeAbout()
     }
   }
 
@@ -1684,7 +1506,6 @@ const AboutDialog = ({ onClose }: { onClose: () => void }) => {
         ) : null}
         </div>
       </Modal>
-      {debugOpen ? <DebugPanel onClose={() => setDebugOpen(false)} /> : null}
     </>
   )
 }
@@ -1775,6 +1596,163 @@ const UiElementsSetting = () => {
           </div>
         )
       })}
+    </div>
+  )
+}
+
+/** 通用设置 → 按键设置 */
+const KeySettingsSetting = ({ onOpen }: { onOpen: () => void }) => {
+  const t = useTranslate()
+  return (
+    <SettingCell
+      icon={<IconSettingKeyboard />}
+      label={t('settingsKeySettings')}
+      status={null}
+      description={t('settingsKeySettingsDesc')}
+      action={<SubPageLink />}
+      onClick={onOpen}
+    />
+  )
+}
+
+/** 按键设置：总开关 + 手机模式 / 平板模式下 Enter 与组合键的行为 */
+const KeySettingsPage = () => {
+  const t = useTranslate()
+  const keyCustomizationEnabled = useSettings((state) => state.keyCustomizationEnabled)
+  const phoneEnter = useSettings((state) => state.phoneEnterAction)
+  const tabletEnter = useSettings((state) => state.tabletEnterAction)
+  const tabletCtrlEnter = useSettings((state) => state.tabletCtrlEnterAction)
+  const tabletShiftEnter = useSettings((state) => state.tabletShiftEnterAction)
+  const tabletAltEnter = useSettings((state) => state.tabletAltEnterAction)
+  const enterOptions = [
+    { value: 'newline', label: t('keyActionNewline') },
+    { value: 'send', label: t('keyActionSend') },
+  ]
+  const tabletOptions = [
+    { value: 'newline', label: t('keyActionNewline') },
+    { value: 'send', label: t('keyActionSend') },
+    { value: 'none', label: t('keyActionNone') },
+  ]
+  const disabled = !keyCustomizationEnabled
+  return (
+    <div className={styles.keySettingsGrid}>
+      <div className={styles.keySettingsMaster}>
+        <SettingCell
+          icon={<IconSettingKeyboard />}
+          label={t('keySettingsMaster')}
+          status={null}
+          description={t('keySettingsMasterDesc')}
+          action={
+            <button
+              type="button"
+              role="switch"
+              aria-checked={keyCustomizationEnabled}
+              aria-label={t('keySettingsMaster')}
+              className={clsx(styles.switch, keyCustomizationEnabled && styles.switchOn)}
+              onClick={() => setKeyCustomizationEnabled(!keyCustomizationEnabled)}
+            >
+              <span className={styles.switchKnob} />
+            </button>
+          }
+        />
+      </div>
+      <div
+        className={clsx(
+          styles.keySettingsColumn,
+          disabled && styles.keySettingsDisabled
+        )}
+      >
+        <GroupTitle label={t('keySettingsPhoneMode')} first />
+        <SettingCell
+          icon={<IconSettingKeyboard />}
+          label={t('keySettingsEnterAction')}
+          status={null}
+          description={
+            keyCustomizationEnabled && phoneEnter === 'send'
+              ? t('keySettingsPhoneEnterHelp')
+              : undefined
+          }
+          action={
+            <Select
+              ariaLabel={t('keySettingsEnterAction')}
+              value={phoneEnter}
+              options={enterOptions}
+              disabled={disabled}
+              onChange={(value) => setPhoneEnterAction(value as 'newline' | 'send')}
+            />
+          }
+        />
+      </div>
+      <div
+        className={clsx(
+          styles.keySettingsColumn,
+          disabled && styles.keySettingsDisabled
+        )}
+      >
+        <GroupTitle label={t('keySettingsTabletMode')} first />
+        <SettingCell
+          icon={<IconSettingKeyboard />}
+          label={t('keySettingsEnterAction')}
+          status={null}
+          action={
+            <Select
+              ariaLabel={`${t('keySettingsTabletMode')} ${t('keySettingsEnterAction')}`}
+              value={tabletEnter}
+              options={enterOptions}
+              disabled={disabled}
+              onChange={(value) => setTabletEnterAction(value as 'newline' | 'send')}
+            />
+          }
+        />
+        <SettingCell
+          icon={<IconSettingKeyboard />}
+          label={t('keySettingsCtrlEnterAction')}
+          status={null}
+          action={
+            <Select
+              ariaLabel={t('keySettingsCtrlEnterAction')}
+              value={tabletCtrlEnter}
+              options={tabletOptions}
+              disabled={disabled}
+              onChange={(value) =>
+                setTabletCtrlEnterAction(value as 'newline' | 'send' | 'none')
+              }
+            />
+          }
+        />
+        <SettingCell
+          icon={<IconSettingKeyboard />}
+          label={t('keySettingsShiftEnterAction')}
+          status={null}
+          action={
+            <Select
+              ariaLabel={t('keySettingsShiftEnterAction')}
+              value={tabletShiftEnter}
+              options={tabletOptions}
+              disabled={disabled}
+              onChange={(value) =>
+                setTabletShiftEnterAction(value as 'newline' | 'send' | 'none')
+              }
+            />
+          }
+        />
+        <SettingCell
+          icon={<IconSettingKeyboard />}
+          label={t('keySettingsAltEnterAction')}
+          status={null}
+          action={
+            <Select
+              ariaLabel={t('keySettingsAltEnterAction')}
+              value={tabletAltEnter}
+              options={tabletOptions}
+              disabled={disabled}
+              onChange={(value) =>
+                setTabletAltEnterAction(value as 'newline' | 'send' | 'none')
+              }
+            />
+          }
+        />
+      </div>
     </div>
   )
 }

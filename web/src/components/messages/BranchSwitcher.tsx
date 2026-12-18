@@ -4,6 +4,7 @@ import type { MessageVersions } from '../../services/chat/branches.js'
 import { IconChevronRightOutline14 } from '../base/icons.js'
 import { IconButton } from '../base/IconButton.js'
 import styles from './BranchSwitcher.module.css'
+import { getLayoutRect } from '../../utils/layoutViewport.js'
 
 export type { MessageVersions } from '../../services/chat/branches.js'
 export type SelectMessageVersion = (messageId: string, anchorTop: number) => void
@@ -22,7 +23,7 @@ export const BranchSwitcher = ({
   const { ids, index } = versions
   const select = (messageId: string) => {
     if (anchorRef.current) {
-      onSelect(messageId, anchorRef.current.getBoundingClientRect().top)
+      onSelect(messageId, getLayoutRect(anchorRef.current).top)
     }
   }
   if (ids.length <= 1) {

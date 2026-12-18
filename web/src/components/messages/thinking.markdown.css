@@ -94,3 +94,27 @@
     }
   }
 }
+
+/* 手机模式正文会放大到 17px；思考过程保持比正文小一号 */
+html:not([data-desktop-mode]) {
+  .ds-think-content .ds-markdown {
+    font: 14px/24px var(--dsw-font-family);
+
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6 {
+      font: 600 14px/24px var(--dsw-font-family);
+    }
+
+    code {
+      font: 12px/20px var(--ds-font-family-code);
+    }
+
+    li::marker {
+      line-height: 24px;
+    }
+  }
+}

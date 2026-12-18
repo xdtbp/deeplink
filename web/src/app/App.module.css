@@ -188,6 +188,7 @@ html:not([data-desktop-mode]) {
   width: 235px;
   height: 100%;
   overflow: hidden;
+  background-color: var(--dsw-alias-bg-base);
   transform: translateX(-100%);
   transition:
     transform 0.22s cubic-bezier(0.22, 0.8, 0.28, 1),
@@ -222,4 +223,19 @@ html:not([data-desktop-mode]) {
 
 .frameSiderOpen .main {
   transform: translateX(117.5px);
+}
+
+/* 手机尺寸设备开启桌面模式：侧边栏/搜索栏改为覆盖式，不推挤主界面，内容宽度保持可用 */
+:global(html[data-compact-desktop]) .frameSiderOpen .main,
+:global(html[data-compact-desktop]) .frameSearchOpen .main {
+  transform: none;
+}
+
+:global(html[data-compact-desktop]) [data-ds-session-header],
+:global(html[data-compact-desktop]) [data-ds-collapsed-sider] {
+  transform: none;
+}
+
+:global(html[data-compact-desktop]) [data-ds-quick-jump] {
+  display: none;
 }

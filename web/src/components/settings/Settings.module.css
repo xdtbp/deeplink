@@ -2,12 +2,13 @@
   --modal-header-gap: 7px;
   width: 620px;
   height: 440px;
-  max-height: calc(100vh - 32px);
+  max-height: calc(var(--ds-layout-height, 100vh) - 32px);
   padding: 16px 20px 18px;
   border-radius: 20px;
 }
 
 .dialogMain {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
@@ -30,6 +31,7 @@
   top: 0;
   left: 0;
   z-index: 0;
+  box-sizing: border-box;
   border-radius: 12px;
   background-color: var(--dsw-alias-interactive-bg-active);
   opacity: 0;
@@ -772,6 +774,7 @@ html:not([data-desktop-mode]) {
   display: flex;
   flex: 1;
   min-height: 0;
+  overflow: hidden;
 }
 
 .subPage {
@@ -780,8 +783,8 @@ html:not([data-desktop-mode]) {
   z-index: 3;
   display: flex;
   flex-direction: column;
-  /* 和设置弹窗同一层灰，深色模式下不会变成一块死黑 */
-  background: var(--dsw-alias-bg-layer-2);
+  /* 和设置弹窗同一层灰，深色模式下不会变成一块死黑；必须完全不透明，不能透出上一级 */
+  background-color: var(--dsw-alias-bg-layer-2);
   animation: subPageIn 0.24s var(--ds-ease-in-out);
 }
 
@@ -1963,11 +1966,27 @@ html:not([data-desktop-mode]) {
 }
 
 /* 开发者调试面板 */
+/* 开发者面板：限制在可视视口内并让内容区滚动，普通屏幕也能完整查看 */
+.debugDialog {
+  width: min(460px, calc(var(--ds-layout-width, 100vw) - 24px));
+  max-height: calc(var(--ds-layout-height, 100vh) - 24px);
+  padding: 18px 20px 16px;
+}
+
+.debugMain {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-color) transparent;
+}
+
 .debugList {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 4px 0 8px;
+  gap: 10px;
+  padding: 2px 0 4px;
 }
 
 .debugRow {
@@ -2004,7 +2023,7 @@ html:not([data-desktop-mode]) {
 
 .debugConsole {
   width: 100%;
-  min-height: 140px;
+  min-height: 96px;
   box-sizing: border-box;
   padding: 10px;
   border: 1px solid var(--dsw-alias-border-l2);
@@ -2016,7 +2035,7 @@ html:not([data-desktop-mode]) {
 }
 
 .debugOutput {
-  max-height: 220px;
+  max-height: 140px;
   margin: 0;
   padding: 10px;
   overflow: auto;
@@ -2115,4 +2134,167 @@ html:not([data-desktop-mode]) {
 .scaleUnit {
   font-size: 12px;
   color: var(--dsw-alias-label-tertiary);
+}
+
+/* 手机尺寸设备开启桌面模式：设置弹窗铺满可用宽度，导航改为顶部标签，避免内容被挤成细列 */
+:global(html[data-compact-desktop]) .dialog.dialog {
+  width: calc(100% - 24px);
+  height: calc(100% - 32px);
+  max-height: calc(var(--ds-layout-height, 100vh) - 24px);
+  padding: 14px 14px 12px;
+}
+
+:global(html[data-compact-desktop]) .dialogMain {
+  flex-direction: column;
+}
+
+:global(html[data-compact-desktop]) .navigation {
+  flex-direction: row;
+  width: auto;
+  margin: 4px 0 8px;
+  padding: 2px 0;
+  overflow-x: auto;
+}
+
+:global(html[data-compact-desktop]) .navItem {
+  flex: 1 0 auto;
+  justify-content: center;
+  width: auto;
+  min-width: 104px;
+  min-height: 38px;
+  margin: 0;
+  padding: 8px 10px;
+}
+
+:global(html[data-compact-desktop]) .content {
+  margin-right: 0;
+  padding: 8px 4px 0 0;
+}
+
+:global(html[data-compact-desktop]) .text {
+  padding-right: 8px;
+}
+
+:global(html[data-compact-desktop]) .cellButton {
+  flex-shrink: 0;
+  min-height: 42px;
+}
+
+/* 按键设置：手机模式 / 平板模式分两栏，窄布局自动并为一栏 */
+.keySettingsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(176px, 1fr));
+  gap: 4px 12px;
+  align-items: start;
+  width: 100%;
+}
+
+.keySettingsColumn {
+  min-width: 0;
+}
+
+.keySettingsColumn .cell {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.keySettingsMaster {
+  grid-column: 1 / -1;
+}
+
+.keySettingsMaster .cell {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.keySettingsDisabled {
+  opacity: 0.55;
+}
+
+/* 组合键测试页 */
+.keyTestCurrent {
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--dsw-specific-sidebar-nav-item-hover);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+  word-break: break-word;
+}
+
+.keyTestPressed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+}
+
+.keyTestChip {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--dsw-alias-button-ghost-active-fill);
+  color: var(--dsw-alias-brand-text);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+}
+
+.keyTestInput {
+  width: 100%;
+  min-height: 64px;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  outline: none;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 19px;
+  resize: vertical;
+
+  &:focus {
+    border-color: var(--dsw-alias-brand-primary);
+  }
+}
+
+.keyTestLog {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 210px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.keyTestRow {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--dsw-specific-sidebar-nav-item-hover);
+  font: 11px/16px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--dsw-alias-label-secondary);
+  word-break: break-word;
+}
+
+.keyTestTypeDown {
+  color: var(--dsw-alias-brand-text);
+  font-weight: 600;
+}
+
+.keyTestTypeUp {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.keyTestMain {
+  color: var(--dsw-alias-label-primary);
+}
+
+.layerHidden {
+  visibility: hidden;
+  pointer-events: none;
 }

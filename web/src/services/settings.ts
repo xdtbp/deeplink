@@ -45,6 +45,9 @@ export type ChatModelId = string
 
 
 
+export type PhoneEnterAction = 'newline' | 'send'
+export type TabletKeyAction = 'newline' | 'send' | 'none'
+
 /** 本机设置，存 localStorage：API Key、语言、主题、位置、朗读音色、深度思考与智能搜索开关、侧边栏收起状态 */
 type Settings = {
   apiKey: string | null
@@ -56,8 +59,8 @@ type Settings = {
   search: boolean
   /** 推理强度（开启深度思考时生效）：low / high / max */
   reasoningEffort: ThinkingEffort
-  /** 输出 token 上限；null 表示交给服务端默认 */
-  maxTokens: number | null
+  /** 输出 token 上限：8K / 32K / 64K / 128K / 256K，默认 32K */
+  maxTokens: number
   /** 界面字号缩放，1 为标准 */
   fontScale: number
   /** 聊天区域左右页边距（px），固定档位 10 / 20 / 30 / 40，默认 20 */
@@ -79,14 +82,26 @@ type Settings = {
   desktopMode: boolean
   /** 平板模式聊天区域左右页边距（px），调节幅度比手机模式更大 */
   tabletPageMargin: number
-  /** 平板模式界面缩放百分比（50–150，默认 100） */
+  /** 平板模式界面缩放百分比（50–150；标准平板默认 100，手机设备默认 80） */
   tabletUiScale: number
-  /** 平板侧栏侧滑完全拉出/收起的阈值（px，仅开发者选项调整） */
-  desktopSiderSwipeThreshold: number
+  /** 手机模式按下 Enter：换行 / 发送（默认换行） */
+  phoneEnterAction: PhoneEnterAction
+  /** 平板模式按下 Enter：换行 / 发送（默认发送） */
+  tabletEnterAction: PhoneEnterAction
+  /** 平板模式 Ctrl+Enter：换行 / 发送 / 无（默认换行） */
+  tabletCtrlEnterAction: TabletKeyAction
+  /** 平板模式 Shift+Enter：换行 / 发送 / 无（默认换行） */
+  tabletShiftEnterAction: TabletKeyAction
+  /** 平板模式 Alt+Enter：换行 / 发送 / 无（默认换行） */
+  tabletAltEnterAction: TabletKeyAction
+  /** 按键自定义总开关：关闭时所有自定义 Enter 行为失效，Enter 仅换行 */
+  keyCustomizationEnabled: boolean
   /** 实验性液态玻璃界面（仅开发者选项，默认不开启） */
   liquidGlass: boolean
   /** 仅对指定控件启用液态玻璃样式（开发者选项） */
   liquidGlassControls: LiquidGlassControls
+  /** 每个液态玻璃控件的完整视觉参数（开发者调试悬浮窗） */
+  liquidGlassParams: LiquidGlassControlParams
 }
 
 export type LiquidGlassControlKey = 'think' | 'search' | 'sendButton' | 'settingsIcons'
@@ -97,6 +112,57 @@ export const LIQUID_GLASS_CONTROL_KEYS: readonly LiquidGlassControlKey[] = [
   'sendButton',
   'settingsIcons',
 ]
+
+export type LiquidGlassParamKey =
+  | 'opacity'
+  | 'brightness'
+  | 'contrast'
+  | 'saturate'
+  | 'hue'
+  | 'blur'
+  | 'radius'
+  | 'glow'
+  | 'borderWidth'
+  | 'borderAlpha'
+export type LiquidGlassParams = Record<LiquidGlassParamKey, number>
+export type LiquidGlassControlParams = Record<LiquidGlassControlKey, LiquidGlassParams>
+export const LIQUID_GLASS_PARAM_KEYS: readonly LiquidGlassParamKey[] = [
+  'opacity',
+  'brightness',
+  'contrast',
+  'saturate',
+  'hue',
+  'blur',
+  'radius',
+  'glow',
+  'borderWidth',
+  'borderAlpha',
+]
+export const LIQUID_GLASS_PARAM_DEFS: Record<
+  LiquidGlassParamKey,
+  { min: number; max: number; step: number; default: number }
+> = {
+  opacity: { min: 0, max: 100, step: 1, default: 100 },
+  brightness: { min: 20, max: 250, step: 1, default: 100 },
+  contrast: { min: 20, max: 250, step: 1, default: 100 },
+  saturate: { min: 0, max: 300, step: 1, default: 100 },
+  hue: { min: 0, max: 360, step: 1, default: 0 },
+  blur: { min: 0, max: 12, step: 0.5, default: 0 },
+  radius: { min: 0, max: 40, step: 1, default: 18 },
+  glow: { min: 0, max: 200, step: 1, default: 100 },
+  borderWidth: { min: 0, max: 4, step: 0.5, default: 1 },
+  borderAlpha: { min: 0, max: 100, step: 1, default: 100 },
+}
+const defaultLiquidGlassParams = (control: LiquidGlassControlKey): LiquidGlassParams => {
+  const params = {} as LiquidGlassParams
+  for (const key of LIQUID_GLASS_PARAM_KEYS) {
+    params[key] = LIQUID_GLASS_PARAM_DEFS[key].default
+  }
+  if (control === 'settingsIcons') {
+    params.radius = 10
+  }
+  return params
+}
 
 const KEYS = {
   apiKey: 'chat-demo:api-key',
@@ -122,9 +188,15 @@ const KEYS = {
   desktopMode: 'chat-demo:desktop-mode',
   tabletPageMargin: 'chat-demo:tablet-page-margin',
   tabletUiScale: 'chat-demo:tablet-ui-scale',
-  desktopSiderSwipeThreshold: 'chat-demo:desktop-sider-swipe-threshold',
+  phoneEnterAction: 'chat-demo:phone-enter-action',
+  tabletEnterAction: 'chat-demo:tablet-enter-action',
+  tabletCtrlEnterAction: 'chat-demo:tablet-ctrl-enter-action',
+  tabletShiftEnterAction: 'chat-demo:tablet-shift-enter-action',
+  tabletAltEnterAction: 'chat-demo:tablet-alt-enter-action',
+  keyCustomizationEnabled: 'chat-demo:key-customization-enabled',
   liquidGlass: 'chat-demo:liquid-glass',
   liquidGlassControls: 'chat-demo:liquid-glass-controls',
+  liquidGlassParams: 'chat-demo:liquid-glass-params',
 } as const
 
 const read = (key: string) => {
@@ -248,6 +320,34 @@ const initialLiquidGlassControls = (): LiquidGlassControls => {
   }
 }
 
+const initialLiquidGlassParams = (): LiquidGlassControlParams => {
+  const result = {} as LiquidGlassControlParams
+  for (const control of LIQUID_GLASS_CONTROL_KEYS) {
+    result[control] = defaultLiquidGlassParams(control)
+  }
+  try {
+    const parsed = JSON.parse(read(KEYS.liquidGlassParams) ?? 'null') as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return result
+    }
+    const source = parsed as Record<string, unknown>
+    for (const control of LIQUID_GLASS_CONTROL_KEYS) {
+      const raw = source[control]
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+      const values = raw as Record<string, unknown>
+      for (const key of LIQUID_GLASS_PARAM_KEYS) {
+        const value = values[key]
+        if (typeof value !== 'number' || !Number.isFinite(value)) continue
+        const def = LIQUID_GLASS_PARAM_DEFS[key]
+        result[control][key] = Math.min(def.max, Math.max(def.min, value))
+      }
+    }
+    return result
+  } catch {
+    return result
+  }
+}
+
 /** 平板设备自动识别：优先问原生 smallestScreenWidthDp，再退回屏幕最短边与宽屏媒体查询 */
 const isTabletDevice = (): boolean => {
   try {
@@ -280,44 +380,21 @@ const initialDesktopMode = (): boolean => {
   return isTabletDevice()
 }
 
-export const DESKTOP_SIDER_SWIPE_MIN = 20
-export const DESKTOP_SIDER_SWIPE_MAX = 220
-export const DESKTOP_SIDER_SWIPE_STEP = 4
-export const DEFAULT_DESKTOP_SIDER_SWIPE_THRESHOLD = 72
-
-const clampSwipeThreshold = (value: number): number => {
-  if (!Number.isFinite(value)) {
-    return DEFAULT_DESKTOP_SIDER_SWIPE_THRESHOLD
-  }
-  const snapped = Math.round(value / DESKTOP_SIDER_SWIPE_STEP) * DESKTOP_SIDER_SWIPE_STEP
-  return Math.max(
-    DESKTOP_SIDER_SWIPE_MIN,
-    Math.min(DESKTOP_SIDER_SWIPE_MAX, snapped)
-  )
-}
-
-const initialDesktopSiderSwipeThreshold = (): number => {
-  const raw = read(KEYS.desktopSiderSwipeThreshold)
-  if (raw === null || raw.trim() === '') {
-    return DEFAULT_DESKTOP_SIDER_SWIPE_THRESHOLD
-  }
-  return clampSwipeThreshold(Number(raw))
-}
-
 /** 推理强度默认 high，与服务端思考模式默认强度一致 */
 const initialReasoningEffort = (): ThinkingEffort => {
   const saved = read(KEYS.reasoningEffort)
   return saved === 'low' || saved === 'high' || saved === 'max' ? saved : 'high'
 }
 
-/** 输出上限默认交给服务端决定 */
-const initialMaxTokens = (): number | null => {
-  const saved = read(KEYS.maxTokens)
-  if (!saved) {
-    return null
-  }
-  const value = Number(saved)
-  return Number.isFinite(value) && value > 0 ? value : null
+/** 最大输出长度档位：8K / 32K / 64K / 128K / 256K，默认 32K */
+export const MAX_TOKENS_OPTIONS = [8192, 32768, 65536, 131072, 262144] as const
+export const DEFAULT_MAX_TOKENS = 32768
+
+const initialMaxTokens = (): number => {
+  const saved = Number(read(KEYS.maxTokens))
+  return (MAX_TOKENS_OPTIONS as readonly number[]).includes(saved)
+    ? saved
+    : DEFAULT_MAX_TOKENS
 }
 
 /** 每个数据源记住自己选过的模型（中继 / DS 账号模型的 id 由服务端下发） */
@@ -351,6 +428,7 @@ export const DEFAULT_TABLET_PAGE_MARGIN = 240
 export const TABLET_UI_SCALE_MIN = 50
 export const TABLET_UI_SCALE_MAX = 150
 export const DEFAULT_TABLET_UI_SCALE = 80
+export const DEFAULT_TABLET_UI_SCALE_TABLET = 100
 
 const initialChatPageMargin = (): number => {
   const raw = read(KEYS.chatPageMargin)
@@ -375,15 +453,32 @@ const initialTabletPageMargin = (): number => {
 }
 
 const initialTabletUiScale = (): number => {
+  const fallback = isTabletDevice()
+    ? DEFAULT_TABLET_UI_SCALE_TABLET
+    : DEFAULT_TABLET_UI_SCALE
   const raw = read(KEYS.tabletUiScale)
   if (raw === null || raw.trim() === '') {
-    return DEFAULT_TABLET_UI_SCALE
+    return fallback
   }
   const value = Math.round(Number(raw))
   if (!Number.isFinite(value)) {
-    return DEFAULT_TABLET_UI_SCALE
+    return fallback
   }
   return Math.max(TABLET_UI_SCALE_MIN, Math.min(TABLET_UI_SCALE_MAX, value))
+}
+
+const initialPhoneEnterAction = (): PhoneEnterAction =>
+  read(KEYS.phoneEnterAction) === 'send' ? 'send' : 'newline'
+
+const initialTabletEnterAction = (): PhoneEnterAction =>
+  read(KEYS.tabletEnterAction) === 'newline' ? 'newline' : 'send'
+
+const initialTabletKeyAction = (key: string, fallback: TabletKeyAction): TabletKeyAction => {
+  const raw = read(key)
+  if (raw === 'newline' || raw === 'send' || raw === 'none') {
+    return raw
+  }
+  return fallback
 }
 
 const initialFontScale = (): number => {
@@ -413,9 +508,15 @@ export const useSettings = create<Settings>(() => ({
   desktopMode: initialDesktopMode(),
   tabletPageMargin: initialTabletPageMargin(),
   tabletUiScale: initialTabletUiScale(),
-  desktopSiderSwipeThreshold: initialDesktopSiderSwipeThreshold(),
+  phoneEnterAction: initialPhoneEnterAction(),
+  tabletEnterAction: initialTabletEnterAction(),
+  tabletCtrlEnterAction: initialTabletKeyAction(KEYS.tabletCtrlEnterAction, 'newline'),
+  tabletShiftEnterAction: initialTabletKeyAction(KEYS.tabletShiftEnterAction, 'newline'),
+  tabletAltEnterAction: initialTabletKeyAction(KEYS.tabletAltEnterAction, 'newline'),
+  keyCustomizationEnabled: read(KEYS.keyCustomizationEnabled) === 'true',
   liquidGlass: read(KEYS.liquidGlass) === 'true',
   liquidGlassControls: initialLiquidGlassControls(),
+  liquidGlassParams: initialLiquidGlassParams(),
 }))
 
 export const setLocale = (locale: Locale) => {
@@ -467,9 +568,12 @@ export const setReasoningEffort = (reasoningEffort: ThinkingEffort) => {
   useSettings.setState({ reasoningEffort })
 }
 
-export const setMaxTokens = (maxTokens: number | null) => {
-  write(KEYS.maxTokens, maxTokens === null ? null : String(maxTokens))
-  useSettings.setState({ maxTokens })
+export const setMaxTokens = (maxTokens: number) => {
+  const next = (MAX_TOKENS_OPTIONS as readonly number[]).includes(maxTokens)
+    ? maxTokens
+    : DEFAULT_MAX_TOKENS
+  write(KEYS.maxTokens, String(next))
+  useSettings.setState({ maxTokens: next })
 }
 
 export const setFontScale = (fontScale: number) => {
@@ -519,6 +623,33 @@ export const setLiquidGlassControl = (key: LiquidGlassControlKey, visible: boole
   const next = { ...useSettings.getState().liquidGlassControls, [key]: visible }
   write(KEYS.liquidGlassControls, JSON.stringify(next))
   useSettings.setState({ liquidGlassControls: next })
+  applyLiquidGlassRootAttributes()
+}
+
+export const setLiquidGlassParam = (
+  control: LiquidGlassControlKey,
+  key: LiquidGlassParamKey,
+  value: number
+) => {
+  if (!Number.isFinite(value)) return
+  const def = LIQUID_GLASS_PARAM_DEFS[key]
+  const clamped = Math.min(def.max, Math.max(def.min, value))
+  const current = useSettings.getState().liquidGlassParams
+  const next: LiquidGlassControlParams = {
+    ...current,
+    [control]: { ...current[control], [key]: clamped },
+  }
+  write(KEYS.liquidGlassParams, JSON.stringify(next))
+  useSettings.setState({ liquidGlassParams: next })
+  applyLiquidGlassRootAttributes()
+}
+
+export const resetLiquidGlassParams = (control: LiquidGlassControlKey) => {
+  const current = useSettings.getState().liquidGlassParams
+  const next: LiquidGlassControlParams = { ...current, [control]: defaultLiquidGlassParams(control) }
+  write(KEYS.liquidGlassParams, JSON.stringify(next))
+  useSettings.setState({ liquidGlassParams: next })
+  applyLiquidGlassRootAttributes()
 }
 
 export const applyLiquidGlassRootAttributes = () => {
@@ -529,18 +660,10 @@ export const applyLiquidGlassRootAttributes = () => {
   } else {
     root.removeAttribute('data-liquid-glass')
   }
-  const controls = state.liquidGlassControls
-  const any =
-    controls.think || controls.search || controls.sendButton || controls.settingsIcons
-  if (any) {
-    root.setAttribute('data-lg-controls', '')
-  } else {
-    root.removeAttribute('data-lg-controls')
+  // 旧版四个 CSS 假控件已移除，清理历史激活时留下的根属性
+  for (const attr of ['data-lg-controls', 'data-lg-think', 'data-lg-search', 'data-lg-send', 'data-lg-icons']) {
+    root.removeAttribute(attr)
   }
-  root.toggleAttribute('data-lg-think', controls.think)
-  root.toggleAttribute('data-lg-search', controls.search)
-  root.toggleAttribute('data-lg-send', controls.sendButton)
-  root.toggleAttribute('data-lg-icons', controls.settingsIcons)
 }
 
 export const setDesktopMode = (desktopMode: boolean) => {
@@ -578,10 +701,42 @@ export const setTabletUiScale = (value: number) => {
   applyLayoutModeAttributes()
 }
 
-export const setDesktopSiderSwipeThreshold = (value: number) => {
-  const next = clampSwipeThreshold(value)
-  write(KEYS.desktopSiderSwipeThreshold, String(next))
-  useSettings.setState({ desktopSiderSwipeThreshold: next })
+export const setPhoneEnterAction = (value: PhoneEnterAction) => {
+  const next: PhoneEnterAction = value === 'send' ? 'send' : 'newline'
+  write(KEYS.phoneEnterAction, next)
+  useSettings.setState({ phoneEnterAction: next })
+}
+
+export const setTabletEnterAction = (value: PhoneEnterAction) => {
+  const next: PhoneEnterAction = value === 'newline' ? 'newline' : 'send'
+  write(KEYS.tabletEnterAction, next)
+  useSettings.setState({ tabletEnterAction: next })
+}
+
+export const setTabletCtrlEnterAction = (value: TabletKeyAction) => {
+  const next: TabletKeyAction =
+    value === 'send' || value === 'none' ? value : 'newline'
+  write(KEYS.tabletCtrlEnterAction, next)
+  useSettings.setState({ tabletCtrlEnterAction: next })
+}
+
+export const setTabletShiftEnterAction = (value: TabletKeyAction) => {
+  const next: TabletKeyAction =
+    value === 'send' || value === 'none' ? value : 'newline'
+  write(KEYS.tabletShiftEnterAction, next)
+  useSettings.setState({ tabletShiftEnterAction: next })
+}
+
+export const setTabletAltEnterAction = (value: TabletKeyAction) => {
+  const next: TabletKeyAction =
+    value === 'send' || value === 'none' ? value : 'newline'
+  write(KEYS.tabletAltEnterAction, next)
+  useSettings.setState({ tabletAltEnterAction: next })
+}
+
+export const setKeyCustomizationEnabled = (enabled: boolean) => {
+  write(KEYS.keyCustomizationEnabled, String(enabled))
+  useSettings.setState({ keyCustomizationEnabled: enabled })
 }
 
 export const setUiElementVisible = (key: UiElementKey, visible: boolean) => {
@@ -595,7 +750,21 @@ export const useUiElementVisible = (key: UiElementKey): boolean =>
 
 /** 竖屏/窄屏下自动收缩平板页边距，同时保证内容宽度和侧边栏推开后的对称留白 */
 export const MIN_TABLET_PAGE_MARGIN = 117.5
-export const MIN_TABLET_CONTENT_WIDTH = 400
+export const MIN_TABLET_CONTENT_WIDTH = 300
+/** 手机尺寸设备开启桌面模式时的紧凑布局阈值（视觉 CSS 宽度） */
+export const COMPACT_DESKTOP_MAX_WIDTH = 520
+
+const PREFERRED_MARGIN_MIN = 120
+const PREFERRED_MARGIN_MAX = 360
+
+/** 把五个档位按比例映射到 [lo, hi]，保证窄屏上每一档仍有可见差异且不挤坏内容 */
+const mapMarginRange = (preferred: number, lo: number, hi: number): number => {
+  const t = Math.max(
+    0,
+    Math.min(1, (preferred - PREFERRED_MARGIN_MIN) / (PREFERRED_MARGIN_MAX - PREFERRED_MARGIN_MIN))
+  )
+  return Math.round((lo + (hi - lo) * t) * 2) / 2
+}
 
 export const adaptiveTabletPageMargin = (
   preferred: number,
@@ -603,10 +772,19 @@ export const adaptiveTabletPageMargin = (
   uiScale: number
 ): number => {
   const layoutWidth = viewportWidth / Math.max(0.5, uiScale)
+  // 手机尺寸设备：映射到一条窄边距范围，保留档位差异同时确保输入区可用
+  if (viewportWidth > 0 && viewportWidth <= COMPACT_DESKTOP_MAX_WIDTH) {
+    const maxCompact = Math.min(60, Math.max(10, (layoutWidth - 340) / 2))
+    const margin = Math.max(4, (preferred / PREFERRED_MARGIN_MAX) * maxCompact)
+    return Math.round(margin * 2) / 2
+  }
   const maxByContent = (layoutWidth - MIN_TABLET_CONTENT_WIDTH) / 2
-  const upper = Math.max(MIN_TABLET_PAGE_MARGIN, maxByContent)
-  const margin = Math.max(12, Math.min(preferred, upper))
-  return Math.round(margin * 2) / 2
+  // 正常平板：宽屏时直接使用档位原值；竖屏/窄屏空间不足时把档位等比映射到安全范围
+  if (maxByContent >= PREFERRED_MARGIN_MAX) {
+    return preferred
+  }
+  const safeMax = Math.max(MIN_TABLET_PAGE_MARGIN + 4, maxByContent)
+  return mapMarginRange(preferred, MIN_TABLET_PAGE_MARGIN, safeMax)
 }
 
 /** 手机模式与平板模式分别使用各自的聊天左右页边距；平板模式自动适配竖屏/窄屏 */

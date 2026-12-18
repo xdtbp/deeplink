@@ -4,8 +4,8 @@
   bottom: calc(20px + env(safe-area-inset-bottom, 0px));
   z-index: 900;
   width: 352px;
-  max-width: calc(100vw - 24px);
-  width: min(352px, calc(100vw - 24px));
+  max-width: calc(var(--ds-layout-width, 100vw) - 24px);
+  width: min(352px, calc(var(--ds-layout-width, 100vw) - 24px));
   box-sizing: border-box;
   padding: 10px 12px 12px;
   border: 1px solid var(--dsw-alias-border-l2);

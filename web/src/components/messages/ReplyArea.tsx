@@ -73,6 +73,9 @@ export const ReplyArea = memo(function ReplyArea({
   const [expanded, setExpanded] = useState(thinkingDisplay === 'full')
   // 高度过渡只在用户点击展开/收起时启用；首屏挂载与流式测量直接定高，避免页面高度二次变化
   const [animateHeight, setAnimateHeight] = useState(false)
+  // 手动收起时保留内容节点直到高度动画播完，否则会瞬间卸载没有过渡
+  const [manualCollapsing, setManualCollapsing] = useState(false)
+  const manualCollapseTimer = useRef(0)
   const stepsRef = useRef<HTMLDivElement>(null)
   const titleRef = useRef<HTMLDivElement>(null)
   const [stepsHeight, setStepsHeight] = useState(0)
@@ -86,6 +89,48 @@ export const ReplyArea = memo(function ReplyArea({
   // 「仅展示最新部分」：只在 AI 输出过程中显示 6 行最新思考，输出完成后折叠不展示；
   // 用户点击标题展开时展示完整思考内容，而不是 6 行预览。
   const preview = latestOnly && streaming && !expanded && title !== null
+  // 生成结束后保留预览节点做折叠高度动画，动画完成再卸载，避免一闪直接消失
+  const wasPreviewRef = useRef(false)
+  const [previewClosing, setPreviewClosing] = useState(false)
+  const previewCloseTimer = useRef(0)
+  const closingPreview =
+    !preview && !expanded && (previewClosing || wasPreviewRef.current)
+  useLayoutEffect(() => {
+    if (preview) {
+      wasPreviewRef.current = true
+      if (previewClosing) {
+        setPreviewClosing(false)
+      }
+      if (previewCloseTimer.current) {
+        window.clearTimeout(previewCloseTimer.current)
+        previewCloseTimer.current = 0
+      }
+      return
+    }
+    if (!wasPreviewRef.current) {
+      return
+    }
+    wasPreviewRef.current = false
+    setPreviewClosing(true)
+    if (previewCloseTimer.current) {
+      window.clearTimeout(previewCloseTimer.current)
+    }
+    previewCloseTimer.current = window.setTimeout(() => {
+      previewCloseTimer.current = 0
+      setPreviewClosing(false)
+    }, 220)
+  }, [preview, previewClosing])
+  useEffect(
+    () => () => {
+      if (previewCloseTimer.current) {
+        window.clearTimeout(previewCloseTimer.current)
+      }
+      if (manualCollapseTimer.current) {
+        window.clearTimeout(manualCollapseTimer.current)
+      }
+    },
+    []
+  )
   // 只有展开或流式预览时才需要测量高度；折叠态 height 固定为 0，不必每帧重排
   const needsHeight = expanded || preview
 
@@ -146,12 +191,29 @@ export const ReplyArea = memo(function ReplyArea({
     return null
   }
   // 折叠/仅最新预览时不挂完整思考正文：历史超长思考的 Markdown 解析是最大开销
-  const renderSteps = !title || expanded || preview
+  const renderSteps = !title || expanded || preview || closingPreview || manualCollapsing
   const toggleExpanded = () => {
     const next = !expanded
     setAnimateHeight(true)
+    if (manualCollapseTimer.current) {
+      window.clearTimeout(manualCollapseTimer.current)
+      manualCollapseTimer.current = 0
+    }
+    if (next) {
+      setManualCollapsing(false)
+      manualCollapseTimer.current = window.setTimeout(() => {
+        manualCollapseTimer.current = 0
+        setAnimateHeight(false)
+      }, 220)
+    } else {
+      setManualCollapsing(true)
+      manualCollapseTimer.current = window.setTimeout(() => {
+        manualCollapseTimer.current = 0
+        setManualCollapsing(false)
+        setAnimateHeight(false)
+      }, 220)
+    }
     setExpanded(next)
-    window.setTimeout(() => setAnimateHeight(false), 220)
     if (!next) {
       // 收起后把标题带回视野，避免用户不知道当前停在哪
       window.setTimeout(() => {
@@ -180,7 +242,10 @@ export const ReplyArea = memo(function ReplyArea({
         </div>
       ) : renderSteps ? (
         <div
-          className={clsx(styles.stepsViewport, animateHeight && styles.stepsViewportAnimated)}
+          className={clsx(
+            styles.stepsViewport,
+            (animateHeight || closingPreview || manualCollapsing) && styles.stepsViewportAnimated
+          )}
           style={{
             height: expanded
               ? stepsHeight
@@ -189,7 +254,10 @@ export const ReplyArea = memo(function ReplyArea({
                 : 0,
           }}
         >
-          <div ref={stepsRef} className={clsx(styles.steps, preview && styles.stepsLatest)}>
+          <div
+            ref={stepsRef}
+            className={clsx(styles.steps, (preview || closingPreview) && styles.stepsLatest)}
+          >
             {stepsContent}
           </div>
         </div>
@@ -237,6 +305,7 @@ const StepItem = ({
             cacheKey={`${message.id}-${step.key}`}
             disableLink
             sources={sources}
+            instant
           />
         </ContentItem>
       )

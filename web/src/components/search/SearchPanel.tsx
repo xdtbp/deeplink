@@ -49,10 +49,10 @@ export const SearchPanel = ({ onOpenChange }: { onOpenChange?: (open: boolean) =
   )
 
   const visible = entry ? { entry, sources } : snapshot
-  const isVisible = visible !== null
+  const isOpen = entry !== null
   useEffect(() => {
-    onOpenChange?.(isVisible)
-  }, [isVisible, onOpenChange])
+    onOpenChange?.(isOpen)
+  }, [isOpen, onOpenChange])
   if (!visible) {
     return null
   }

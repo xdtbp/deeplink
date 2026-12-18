@@ -34,6 +34,7 @@ const getUploadRetryId = (messages: Message[], streaming: boolean) => {
     : null
 }
 import styles from './MessageList.module.css'
+import { getLayoutRect } from '../../utils/layoutViewport.js'
 
 /** 距底部小于该值时视为在底部，流式内容增长时跟随 */
 const STICKY_THRESHOLD = 40
@@ -83,13 +84,21 @@ export const MessageList = ({
   const canRegenerate = !readOnly || canRegenerateSource(session.source || activeSource)
   const [showScrollButton, setShowScrollButton] = useState(false)
   // 版本表只在「消息结构」变化时重建：流式正文更新只是内容变化，
-  // 用 ref 缓存结果，避免每个 token 都多渲染一轮（长回答时尤其明显）。
+  // 用 id 列表缓存结果，避免每个 token 都拼接整段 key 并重建分支表。
   const versionsRef = useRef<ReadonlyMap<string, MessageVersions>>(new Map())
-  const versionKeyRef = useRef('')
-  const versionKey = messages.map((message) => message.id).join('|')
-  if (versionKeyRef.current !== versionKey) {
+  const versionIdsRef = useRef<string[]>([])
+  let structureChanged = versionIdsRef.current.length !== messages.length
+  if (!structureChanged) {
+    for (let i = 0; i < messages.length; i += 1) {
+      if (versionIdsRef.current[i] !== messages[i].id) {
+        structureChanged = true
+        break
+      }
+    }
+  }
+  if (structureChanged) {
+    versionIdsRef.current = messages.map((message) => message.id)
     versionsRef.current = buildMessageVersions(session, versionsRef.current)
-    versionKeyRef.current = versionKey
   }
   const versions = versionsRef.current
   const lastMessageId = messages.at(-1)?.id
@@ -136,8 +145,20 @@ export const MessageList = ({
           return
         }
       }
-      // 贴底阈值内先不收，避免慢速上滑刚起步就被输入框收起打断
-      const activeDistance = Math.max(0, distance - STICKY_THRESHOLD)
+      // 收起进度直接看“最后一条消息底部到输入框顶部的距离”：
+      // 间距充足时完全展开，被输入框覆盖越深收起越多
+      let gap: number | null = null
+      const lastMessage = content?.lastElementChild as HTMLElement | null
+      const composer = footerRef.current?.querySelector<HTMLElement>('[data-tour="composer"]')
+      if (lastMessage && composer) {
+        gap = getLayoutRect(composer).top - getLayoutRect(lastMessage).bottom
+      }
+      let activeDistance: number
+      if (gap !== null) {
+        activeDistance = Math.max(0, -(gap + 24))
+      } else {
+        activeDistance = Math.max(0, distance - STICKY_THRESHOLD)
+      }
       const progress = Math.max(
         0,
         Math.min(1, 1 - activeDistance / COMPOSER_EXPAND_DISTANCE)
@@ -200,7 +221,7 @@ export const MessageList = ({
           }
           return
         }
-        const top = el.scrollTop + target.getBoundingClientRect().top - el.getBoundingClientRect().top - (el.clientHeight - target.offsetHeight) / 2
+        const top = el.scrollTop + getLayoutRect(target).top - getLayoutRect(el).top - (el.clientHeight - target.offsetHeight) / 2
         el.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
         scrollTopRef.current = el.scrollTop
         setShowScrollButton(true)
@@ -231,7 +252,7 @@ export const MessageList = ({
           `[data-message-version="${CSS.escape(anchor.messageId)}"]`
         )
         if (switcher) {
-          const delta = switcher.getBoundingClientRect().top - anchor.top
+          const delta = getLayoutRect(switcher).top - anchor.top
           if (Math.abs(delta) > 0.5) {
             el.scrollTop += delta
             scrollTopRef.current = el.scrollTop
@@ -297,9 +318,11 @@ export const MessageList = ({
       if (scrollButtonRef.current) {
         scrollButtonRef.current.style.bottom = `${height + 16}px`
       }
-      // 只在输入框接近展开状态时更新底部留白，折叠过程中保持稳定避免滚动反馈
-      if (proximityRef.current > 0.95) {
-        if (Math.abs(columnPadRef.current - height) > 0.5 || !isMobile) {
+      // 首次测量必须无条件写入留白：否则滚动贴底时按未留白的内容算出的 proximity 会小于 1，
+      // 反过来把留白更新锁死，最后一条消息就会被输入框盖住。
+      // 折叠过程中保持留白稳定，等回到展开状态再更新，避免高度变化影响滚动进度。
+      if (columnPadRef.current <= 0 || proximityRef.current > 0.95) {
+        if (Math.abs(columnPadRef.current - height) > 0.5 || columnPadRef.current <= 0) {
           columnPadRef.current = height
           applyPadding(height)
           if (changed && stickyRef.current) {
@@ -331,7 +354,7 @@ export const MessageList = ({
         `[data-message-version="${CSS.escape(anchor.messageId)}"]`
       )
       if (switcher) {
-        const delta = switcher.getBoundingClientRect().top - anchor.top
+        const delta = getLayoutRect(switcher).top - anchor.top
         if (Math.abs(delta) > 0.5) {
           scroll.scrollTop += delta
           scrollTopRef.current = scroll.scrollTop
@@ -491,18 +514,43 @@ export const MessageList = ({
   }, [jumpToMessage])
 
   const lastIndex = messages.length - 1
-  const turnTokens = new Map<string, number>()
-  {
+  // 单轮 token 用量仅在消息结构或累计用量变化时重算，流式正文 token 不重复扫全表
+  const turnTokensRef = useRef<{ map: Map<string, number>; lastTotal: number; lastId: string }>({
+    map: new Map(),
+    lastTotal: -1,
+    lastId: '',
+  })
+  let lastAssistant: Message | undefined
+  let lastAssistantTotal = 0
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i].role === 'assistant') {
+      lastAssistant = messages[i]
+      lastAssistantTotal = (lastAssistant as { accumulatedTokenUsage?: number }).accumulatedTokenUsage ?? 0
+      break
+    }
+  }
+  if (
+    structureChanged ||
+    turnTokensRef.current.lastTotal !== lastAssistantTotal ||
+    turnTokensRef.current.lastId !== (lastAssistant?.id ?? '')
+  ) {
+    const map = new Map<string, number>()
     let previous = 0
     for (const message of messages) {
       if (message.role !== 'assistant') continue
       const total = message.accumulatedTokenUsage ?? 0
       if (total > 0) {
-        turnTokens.set(message.id, Math.max(0, total - previous))
+        map.set(message.id, Math.max(0, total - previous))
         previous = total
       }
     }
+    turnTokensRef.current = {
+      map,
+      lastTotal: lastAssistantTotal,
+      lastId: lastAssistant?.id ?? '',
+    }
   }
+  const turnTokens = turnTokensRef.current.map
   const uploadRetryId = getUploadRetryId(messages, streaming)
   return (
     <ScrollToBottomContext.Provider value={scrollToBottom}>

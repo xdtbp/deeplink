@@ -4,7 +4,7 @@ import { useTranslate } from '../../i18n/index.js'
 import type { Message } from '../../services/chat/types.js'
 import { useDismiss } from '../base/anchored.js'
 import { scrollToMessage } from '../messages/scrollControl.js'
-import { getLayoutViewportSize } from '../../utils/layoutViewport.js'
+import { getLayoutRect, getLayoutViewportSize } from '../../utils/layoutViewport.js'
 import styles from './QuickJumpRail.module.css'
 
 const userText = (message: Message): string => {
@@ -67,7 +67,7 @@ export const QuickJumpRail = ({ messages }: { messages: Message[] }) => {
       let scrollTop = window.scrollY
       let scrollHeight = document.documentElement.scrollHeight
       if (scroller) {
-        const rect = scroller.getBoundingClientRect()
+        const rect = getLayoutRect(scroller)
         boxTop = rect.top
         boxHeight = scroller.clientHeight
         scrollTop = scroller.scrollTop
@@ -84,8 +84,14 @@ export const QuickJumpRail = ({ messages }: { messages: Message[] }) => {
           const element = document.querySelector<HTMLElement>(
             `[data-message-id="${CSS.escape(item.id)}"]`
           )
-          if (element && element.getBoundingClientRect().top <= threshold) {
-            next = item.id
+          if (element) {
+            const top = getLayoutRect(element).top
+            if (top <= threshold) {
+              next = item.id
+            } else {
+              // 消息 DOM 顺序与列表一致，越过阈值后的条目无需继续测量
+              break
+            }
           }
         }
         if (!next) {
@@ -94,13 +100,26 @@ export const QuickJumpRail = ({ messages }: { messages: Message[] }) => {
       }
       setActiveId((prev) => (prev === next ? prev : next))
     }
+    let frame = 0
+    const schedule = () => {
+      if (frame) {
+        return
+      }
+      frame = window.requestAnimationFrame(() => {
+        frame = 0
+        update()
+      })
+    }
     update()
     const scroller = document.querySelector<HTMLElement>('[data-ds-message-scroll]')
-    scroller?.addEventListener('scroll', update, { passive: true })
-    window.addEventListener('resize', update)
+    scroller?.addEventListener('scroll', schedule, { passive: true })
+    window.addEventListener('resize', schedule)
     return () => {
-      scroller?.removeEventListener('scroll', update)
-      window.removeEventListener('resize', update)
+      if (frame) {
+        window.cancelAnimationFrame(frame)
+      }
+      scroller?.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', schedule)
     }
   }, [items])
 
@@ -126,8 +145,8 @@ export const QuickJumpRail = ({ messages }: { messages: Message[] }) => {
     if (!box || !active) {
       return
     }
-    const boxRect = box.getBoundingClientRect()
-    const activeRect = active.getBoundingClientRect()
+    const boxRect = getLayoutRect(box)
+    const activeRect = getLayoutRect(active)
     if (activeRect.top < boxRect.top) {
       box.scrollTop -= boxRect.top - activeRect.top + 8
     } else if (activeRect.bottom > boxRect.bottom) {

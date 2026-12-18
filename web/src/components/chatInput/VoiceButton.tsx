@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { useRef } from 'react'
+import { useRef, type MouseEvent, type PointerEvent } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { IconMicFill16, IconMicOutline16 } from '../base/icons.js'
 import { Tooltip } from '../base/Tooltip.js'
@@ -20,6 +20,8 @@ export const VoiceButton = ({
   onStart,
   onFinish,
   onCancel,
+  onCancelArmedChange,
+  variant = 'icon',
 }: {
   status: VoiceInputStatus
   /** 非安全上下文中按钮置灰，tooltip 提示录音需要 HTTPS */
@@ -29,11 +31,20 @@ export const VoiceButton = ({
   onStart: () => void
   onFinish: () => void
   onCancel: () => void
+  onCancelArmedChange?: (armed: boolean) => void
+  variant?: 'icon' | 'panel'
 }) => {
   const t = useTranslate()
   const recording = status === 'recording'
   const startYRef = useRef<number | null>(null)
-  const cancelledRef = useRef(false)
+  const cancelArmedRef = useRef(false)
+  const setCancelArmed = (armed: boolean) => {
+    if (cancelArmedRef.current === armed) {
+      return
+    }
+    cancelArmedRef.current = armed
+    onCancelArmedChange?.(armed)
+  }
 
   const label = disabled
     ? t('voiceInputRequiresHttps')
@@ -42,6 +53,89 @@ export const VoiceButton = ({
       : status === 'transcribing'
         ? t('voiceInputCancel')
         : t('voiceHoldToRecord')
+
+  const pointerHandlers = {
+    onMouseDown: (event: MouseEvent<HTMLButtonElement>) => {
+      event.preventDefault()
+    },
+    onPointerDown: (event: PointerEvent<HTMLButtonElement>) => {
+      if (disabled || event.button !== 0) {
+        return
+      }
+      event.preventDefault()
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId)
+      } catch {
+        // 不支持 pointer capture 时退化为普通事件
+      }
+      startYRef.current = event.clientY
+      setCancelArmed(false)
+      onStart()
+    },
+    onPointerMove: (event: PointerEvent<HTMLButtonElement>) => {
+      const startY = startYRef.current
+      if (startY === null) {
+        return
+      }
+      setCancelArmed(startY - event.clientY > 48)
+    },
+    onPointerUp: (event: PointerEvent<HTMLButtonElement>) => {
+      try {
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+          event.currentTarget.releasePointerCapture(event.pointerId)
+        }
+      } catch {
+        // 忽略释放失败
+      }
+      const wasActive = startYRef.current !== null
+      const wasCancel = cancelArmedRef.current
+      startYRef.current = null
+      setCancelArmed(false)
+      if (wasActive) {
+        if (wasCancel) {
+          onCancel()
+        } else {
+          onFinish()
+        }
+      }
+    },
+    onPointerCancel: (event: PointerEvent<HTMLButtonElement>) => {
+      try {
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+          event.currentTarget.releasePointerCapture(event.pointerId)
+        }
+      } catch {
+        // 忽略释放失败
+      }
+      startYRef.current = null
+      setCancelArmed(false)
+      onCancel()
+    },
+  }
+
+  if (variant === 'panel') {
+    const panelLabel = disabled
+      ? t('voiceInputRequiresHttps')
+      : status === 'recording'
+        ? t('voiceReleaseToFinish')
+        : status === 'transcribing'
+          ? t('voiceInputCancel')
+          : t('voiceModeHold')
+    return (
+      <button
+        type="button"
+        className={clsx(styles.panelButton, recording && styles.panelRecording, disabled && styles.disabled)}
+        aria-label={panelLabel}
+        aria-pressed={recording}
+        aria-disabled={disabled}
+        data-tour="voice"
+        {...pointerHandlers}
+      >
+        {status === 'transcribing' ? <span className={styles.loading} /> : null}
+        <span>{panelLabel}</span>
+      </button>
+    )
+  }
 
   return (
     <>
@@ -63,62 +157,7 @@ export const VoiceButton = ({
           aria-pressed={recording}
           aria-disabled={disabled}
           data-tour="voice"
-          onMouseDown={(event) => {
-            // 保持输入框焦点与键盘展开状态，避免按钮在按下瞬间随布局收起而错位
-            event.preventDefault()
-          }}
-          onPointerDown={(event) => {
-            if (disabled || event.button !== 0) {
-              return
-            }
-            event.preventDefault()
-            try {
-              event.currentTarget.setPointerCapture(event.pointerId)
-            } catch {
-              // 不支持 pointer capture 时退化为普通事件
-            }
-            startYRef.current = event.clientY
-            cancelledRef.current = false
-            onStart()
-          }}
-          onPointerMove={(event) => {
-            const startY = startYRef.current
-            if (startY === null || cancelledRef.current) {
-              return
-            }
-            // 按住时上滑超过 48px 视为取消
-            if (startY - event.clientY > 48) {
-              cancelledRef.current = true
-              onCancel()
-            }
-          }}
-          onPointerUp={(event) => {
-            try {
-              if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-                event.currentTarget.releasePointerCapture(event.pointerId)
-              }
-            } catch {
-              // 忽略释放失败
-            }
-            const wasActive = startYRef.current !== null
-            startYRef.current = null
-            if (wasActive && !cancelledRef.current) {
-              onFinish()
-            }
-          }}
-          onPointerCancel={(event) => {
-            try {
-              if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-                event.currentTarget.releasePointerCapture(event.pointerId)
-              }
-            } catch {
-              // 忽略释放失败
-            }
-            startYRef.current = null
-            if (!cancelledRef.current) {
-              onCancel()
-            }
-          }}
+          {...pointerHandlers}
         >
           {recording ? (
             <span className={styles.active}>

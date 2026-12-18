@@ -476,7 +476,7 @@
 
 .mobile {
   width: 300px;
-  max-width: calc(100vw - 48px);
+  max-width: calc(var(--ds-layout-width, 100vw) - 48px);
 
   .listWrap {
     margin-top: 10px;
@@ -1351,7 +1351,7 @@ html:not([data-desktop-mode]) {
 /* 今日用量弹窗：移动端与桌面端统一采用紧凑尺寸 */
 .usageDialog.usageDialog {
   width: 320px;
-  max-width: calc(100vw - 28px);
+  max-width: calc(var(--ds-layout-width, 100vw) - 28px);
   padding: 16px 18px;
   border-radius: 20px;
 }

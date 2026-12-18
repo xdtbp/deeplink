@@ -193,6 +193,32 @@ class LocalAccounts(
         return JSONObject().put("ok", true).put("account", account).toString()
     }
 
+    /** 令牌导入：只按令牌去重，即使同一 uid 的不同令牌也各自保留为独立账号 */
+    fun addDsImported(name: String, token: String, avatar: String, uid: String): String {
+        val trimmed = token.trim()
+        if (trimmed.isEmpty()) {
+            return JSONObject().put("ok", false).put("error", "DS 网页令牌为空").toString()
+        }
+        val list = load()
+        for (i in 0 until list.length()) {
+            val item = list.optJSONObject(i) ?: continue
+            if (item.optString("type") == TYPE_DS && item.optString("token") == trimmed) {
+                if (uid.isNotBlank() && item.optString("uid").isBlank()) item.put("uid", uid)
+                if (name.isNotBlank() && item.optString("name").isBlank()) item.put("name", name.trim())
+                if (avatar.isNotBlank() && item.optString("avatar").isBlank()) item.put("avatar", avatar)
+                save(list)
+                return JSONObject().put("ok", true).put("account", item).toString()
+            }
+        }
+        val account = baseAccount(TYPE_DS, name.trim().ifBlank { "DS 网页账号" })
+            .put("token", trimmed)
+            .put("avatar", avatar)
+            .put("uid", uid)
+        list.put(account)
+        save(list)
+        return JSONObject().put("ok", true).put("account", account).toString()
+    }
+
     /** 重新登录后更新 DS 网页令牌；昵称/头像只在原值为空时补上，保留用户自定义备注 */
     fun updateDsToken(
         id: String,

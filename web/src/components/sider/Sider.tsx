@@ -46,6 +46,7 @@ import { AccountFooter } from './AccountFooter.js'
 import { SessionItem } from './SessionItem.js'
 import { SourceSwitcher } from './SourceSwitcher.js'
 import styles from './Sider.module.css'
+import { getLayoutRect } from '../../utils/layoutViewport.js'
 
 /** 置顶分组的 key，永远排在所有时间分组之前 */
 const PINNED_GROUP_KEY = '__pinned'
@@ -273,8 +274,8 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
       if (!list || !row) {
         return false
       }
-      const listRect = list.getBoundingClientRect()
-      const rowRect = row.getBoundingClientRect()
+      const listRect = getLayoutRect(list)
+      const rowRect = getLayoutRect(row)
       // 已经在可视区内就不再反复滚动；顶部命中组无法居中，也能立即停下
       if (rowRect.top >= listRect.top && rowRect.bottom <= listRect.bottom) {
         return true

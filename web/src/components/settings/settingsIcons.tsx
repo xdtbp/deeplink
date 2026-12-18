@@ -266,3 +266,11 @@ export const IconSettingDesktop = () => (
     <path d="M5.4 13.4h5.2M8 11v2.4" {...stroke} />
   </svg>
 )
+
+/** 按键设置：键盘 */
+export const IconSettingKeyboard = () => (
+  <svg {...base}>
+    <rect x="1.6" y="3.4" width="12.8" height="9.2" rx="1.6" {...stroke} />
+    <path d="M4.3 6.3h.1M6.8 6.3h.1M9.3 6.3h.1M11.8 6.3h.1M4.3 8.4h.1M6.8 8.4h.1M9.3 8.4h.1M11.8 8.4h.1M5 10.4h6" {...stroke} />
+  </svg>
+)

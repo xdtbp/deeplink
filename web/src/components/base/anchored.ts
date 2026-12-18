@@ -7,7 +7,7 @@ import {
   type MutableRefObject,
   type RefObject,
 } from 'react'
-import { getLayoutViewportSize } from '../../utils/layoutViewport.js'
+import { getLayoutRect, getLayoutViewportSize, type LayoutRect } from '../../utils/layoutViewport.js'
 
 /** 浮层与视口边缘的最小间距 */
 export const VIEWPORT_PADDING = 8
@@ -57,7 +57,7 @@ const clampLeft = (left: number, width: number, viewportWidth: number) =>
   )
 
 const alignLeft = (
-  anchor: DOMRect,
+  anchor: LayoutRect,
   width: number,
   align: Align,
   alignOffset: number,
@@ -142,13 +142,13 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
     if (!anchor || !floating) {
       return
     }
-    const rect = anchor.getBoundingClientRect()
+    const rect = getLayoutRect(anchor)
     const viewport = getLayoutViewportSize()
     const spaceAbove = rect.top - offset - VIEWPORT_PADDING
     const spaceBelow = viewport.height - rect.bottom - offset - VIEWPORT_PADDING
 
     if (maxHeight === undefined) {
-      const { width, height } = floating.getBoundingClientRect()
+      const { width, height } = getLayoutRect(floating)
       const resolved = resolveSide(spaceAbove, spaceBelow, side, height)
       applyPosition({
         top: resolved === 'top' ? rect.top - offset - height : rect.bottom + offset,

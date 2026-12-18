@@ -49,6 +49,16 @@
   pointer-events: auto;
 }
 
+html[data-desktop-mode] .inputContainer {
+  background: linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 22px,
+    var(--dsw-alias-bg-base) 22px,
+    var(--dsw-alias-bg-base) 100%
+  );
+}
+
 .caveat {
   width: 100%;
   padding: 4px 0 2px;
@@ -82,4 +92,8 @@ html:not([data-desktop-mode]) {
       )
     );
   }
+}
+
+:global(html[data-compact-desktop]) .title {
+  max-width: calc(100% - 132px);
 }

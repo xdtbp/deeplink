@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import clsx from 'clsx'
 import { useTranslate } from '../i18n/index.js'
-import { applyLayoutModeAttributes, applyLiquidGlassRootAttributes, setAuthRoute, setSiderCollapsed, useSettings } from '../services/settings.js'
+import { applyLayoutModeAttributes, applyLiquidGlassRootAttributes, COMPACT_DESKTOP_MAX_WIDTH, setAuthRoute, setSiderCollapsed, useSettings } from '../services/settings.js'
 import { useAccount } from '../services/account.js'
 import { setupAccount } from '../services/account.js'
 import {
@@ -77,13 +77,30 @@ import { LOCAL_ACCOUNTS_EVENT, syncAmbientLocalAuth } from '../services/localAcc
 import { SessionMetaDialog } from '../components/client/SessionMetaDialog.js'
 import { ShareSheet } from '../components/client/ShareSheet.js'
 import { TransferDialog } from '../components/client/TransferDialog.js'
+import { KeyFloatWindow, LiquidGlassFloatWindow } from '../components/developer/FloatingWindows.js'
+import { AppGlassPartsSync } from '../components/developer/AppGlassPartsSync.js'
+import { useGlassLab } from '../services/liquidGlassLab.js'
 import { BalanceSheet } from '../components/sider/BalanceSheet.js'
 import styles from './App.module.css'
+
+const GlassLab = lazy(() =>
+  import('../components/developer/GlassLab.js').then((module) => ({ default: module.GlassLab }))
+)
 
 export const App = () => {
   const t = useTranslate()
   const isMobile = useIsMobile()
   const adaptivePageMargin = useAdaptiveChatPageMargin(isMobile)
+  const [compactDesktop, setCompactDesktop] = useState(
+    () => !isMobile && typeof window !== 'undefined' && window.innerWidth <= COMPACT_DESKTOP_MAX_WIDTH
+  )
+  const [layoutWidthPx, setLayoutWidthPx] = useState(() => {
+    if (typeof window === 'undefined') {
+      return 1024
+    }
+    const scale = desktopMode ? Math.max(0.5, tabletUiScale / 100) : 1
+    return window.innerWidth / scale
+  })
   const locale = useSettings((state) => state.locale)
   const fontScale = useSettings((state) => state.fontScale)
   const accountStatus = useAccount((state) => state.status)
@@ -100,11 +117,8 @@ export const App = () => {
   const siderCollapsed = useSettings((state) => state.siderCollapsed) && !isMobile
   const liquidGlass = useSettings((state) => state.liquidGlass)
   const desktopMode = useSettings((state) => state.desktopMode)
-  const siderSwipeThreshold = useSettings((state) => state.desktopSiderSwipeThreshold)
   const tabletUiScale = useSettings((state) => state.tabletUiScale)
-  const liquidGlassControlsKey = useSettings((state) =>
-    JSON.stringify(state.liquidGlassControls)
-  )
+  const glassLabOpen = useGlassLab((state) => state.open)
   const ready = useChatStore((state) => state.ready)
   /** 同步服务器换了、或第一次配置中继后，都要重连 SSE */
   const syncServerId = useRelay((state) => state.syncServerId)
@@ -159,6 +173,12 @@ export const App = () => {
       const root = document.documentElement
       root.style.setProperty('--ds-layout-width', `${size.width}px`)
       root.style.setProperty('--ds-layout-height', `${size.height}px`)
+      const compact =
+        useSettings.getState().desktopMode &&
+        window.innerWidth <= COMPACT_DESKTOP_MAX_WIDTH
+      root.toggleAttribute('data-compact-desktop', compact)
+      setCompactDesktop(compact)
+      setLayoutWidthPx(size.width)
     }
     updateLayoutViewport()
     window.addEventListener('resize', updateLayoutViewport)
@@ -167,7 +187,7 @@ export const App = () => {
       window.removeEventListener('resize', updateLayoutViewport)
       window.removeEventListener('orientationchange', updateLayoutViewport)
     }
-  }, [desktopMode, tabletUiScale, liquidGlass, liquidGlassControlsKey])
+  }, [desktopMode, tabletUiScale, liquidGlass])
 
   useEffect(() => {
     if (!loading) {
@@ -202,6 +222,18 @@ export const App = () => {
     }
     window.addEventListener('ds-preview-update', openPreview)
     return () => window.removeEventListener('ds-preview-update', openPreview)
+  }, [])
+
+  // 调试预览：打开全屏图片预览
+  useEffect(() => {
+    const openPreviewImage = (event: Event) => {
+      const detail = (event as CustomEvent<{ url?: string; name?: string }>).detail
+      if (detail?.url) {
+        setPreviewImage({ url: detail.url, name: detail.name || 'preview' })
+      }
+    }
+    window.addEventListener('ds-preview-image', openPreviewImage)
+    return () => window.removeEventListener('ds-preview-image', openPreviewImage)
   }, [])
 
   // 文本选择限制在单条消息内：
@@ -927,7 +959,9 @@ export const App = () => {
       slot.style.pointerEvents = 'auto'
       if (main) {
         main.style.transition = 'none'
-        main.style.transform = `translateX(${width / 2}px)`
+        main.style.transform = document.documentElement.hasAttribute('data-compact-desktop')
+          ? 'translateX(0px)'
+          : `translateX(${width / 2}px)`
       }
     }
     const settle = (open: boolean) => {
@@ -944,7 +978,9 @@ export const App = () => {
       requestAnimationFrame(() => {
         slot.style.transform = `translateX(${targetX}px)`
         if (main) {
-          main.style.transform = `translateX(${mainX}px)`
+          main.style.transform = document.documentElement.hasAttribute('data-compact-desktop')
+            ? 'translateX(0px)'
+            : `translateX(${mainX}px)`
         }
       })
       setSiderCollapsed(!open)
@@ -1051,7 +1087,8 @@ export const App = () => {
       }
       const touch = [...event.changedTouches].find((item) => item.identifier === touchId)
       if (touch) {
-        const threshold = useSettings.getState().desktopSiderSwipeThreshold
+        // 拉出 30% 即展开，反向收起 30% 即收起，不再依赖可调阈值
+        const threshold = WIDTH * 0.3
         const shouldOpen = baseOpen
           ? WIDTH - currentWidth < threshold
           : currentWidth >= threshold
@@ -1079,7 +1116,7 @@ export const App = () => {
       window.removeEventListener('touchcancel', cancel)
       clearInline()
     }
-  }, [isMobile, siderSwipeThreshold])
+  }, [isMobile])
 
   // 平板模式侧栏与搜索面板互斥，避免主界面平移后与搜索面板重叠
   useEffect(() => {
@@ -1112,8 +1149,14 @@ export const App = () => {
         style={
           {
             '--chat-page-margin': `${adaptivePageMargin}px`,
-            '--search-push': `${Math.min(176.25, adaptivePageMargin)}px`,
-            '--search-panel-width': `${Math.min(352.5, adaptivePageMargin * 2)}px`,
+            '--search-push': `${
+              compactDesktop ? 0 : Math.min(176.25, adaptivePageMargin)
+            }px`,
+            '--search-panel-width': `${
+              compactDesktop
+                ? Math.min(340, Math.max(240, layoutWidthPx - 48))
+                : Math.min(352.5, adaptivePageMargin * 2)
+            }px`,
           } as CSSProperties
         }
       >
@@ -1205,6 +1248,14 @@ export const App = () => {
       <ShareSheet />
       <TransferDialog />
       <BalanceSheet />
+      {glassLabOpen ? (
+        <Suspense fallback={null}>
+          <GlassLab />
+        </Suspense>
+      ) : null}
+      <AppGlassPartsSync />
+      <KeyFloatWindow />
+      <LiquidGlassFloatWindow />
       {updateInfo ? (
         <UpdateDialog
           info={updateInfo}
