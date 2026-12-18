@@ -656,10 +656,10 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
 
   /** 转写结果插入到光标处，并把光标移到插入内容之后 */
   useEffect(() => {
-    if (!showVoiceInput && inputMode === 'voice') {
+    if ((!showVoiceInput || !isMobile) && inputMode === 'voice') {
       setInputMode('text')
     }
-  }, [showVoiceInput, inputMode])
+  }, [showVoiceInput, isMobile, inputMode])
 
   const voice = useVoiceInput((transcript) => {
     const textarea = textareaRef.current
@@ -669,7 +669,6 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     setText(current.slice(0, start) + transcript + current.slice(end))
     setInputMode('text')
     requestAnimationFrame(() => {
-      textarea?.focus({ preventScroll: true })
       textarea?.setSelectionRange(start + transcript.length, start + transcript.length)
     })
   })
@@ -1304,8 +1303,13 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
   return (
     <div
       ref={wrapperRef}
-      className={clsx(styles.wrapper, sessionId === null ? styles.home : styles.session)}
+      className={clsx(
+        styles.wrapper,
+        sessionId === null ? styles.home : styles.session,
+        recording && isMobile && styles.recordingSource
+      )}
       data-tour="composer"
+      data-voice-active={inputMode === 'voice' || voice.status !== 'idle' ? 'true' : undefined}
       data-panel-open={showPanel ? 'true' : undefined}
       data-has-attachments={attachments.length > 0 ? 'true' : undefined}
       onClick={(event) => {
@@ -1317,6 +1321,9 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
             applyExpansionTarget(true)
           }
           event.preventDefault()
+          return
+        }
+        if (inputModeRef.current === 'voice') {
           return
         }
         const target = event.target instanceof Element ? event.target : null
@@ -1332,6 +1339,11 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
           textareaRef.current?.focus({ preventScroll: true })
         }
       }}
+      onContextMenu={(event) => {
+        if (inputModeRef.current === 'voice') {
+          event.preventDefault()
+        }
+      }}
     >
       <DraftAttachments
         items={attachments}
@@ -1342,6 +1354,11 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
       <div
         ref={textareaWrapperRef}
         className={clsx(styles.textareaWrapper, inputMode === 'voice' && styles.voiceModeWrapper)}
+        onContextMenu={(event) => {
+          if (inputMode === 'voice') {
+            event.preventDefault()
+          }
+        }}
       >
         {inputMode === 'voice' ? (
           <VoiceButton
@@ -1351,6 +1368,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
             seconds={voice.seconds}
             onStart={() => {
               if (!useChatStore.getState().importingHistory) {
+                textareaRef.current?.blur()
                 prepareVoiceServiceOnUse()
                 void voice.start()
               }
@@ -1375,6 +1393,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
           placeholder={t('chatInputPlaceholderChat')}
           rows={2}
           enterKeyHint={enterHint}
+          tabIndex={inputMode === 'voice' ? -1 : undefined}
           disabled={importingHistory}
           value={text}
           onChange={(event) => setText(event.target.value)}
@@ -1394,7 +1413,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
           }}
           onFocus={() => {
             closePanel()
-            if (suppressFocusRef.current) {
+            if (suppressFocusRef.current || inputModeRef.current === 'voice') {
               textareaRef.current?.blur()
               return
             }
@@ -1532,6 +1551,28 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
               event.target.value = ''
             }}
           />
+          {!isMobile && showVoiceInput ? (
+            <VoiceButton
+              status={voice.status}
+              disabled={!voice.available}
+              seconds={voice.seconds}
+              onStart={() => {
+                if (!useChatStore.getState().importingHistory) {
+                  textareaRef.current?.blur()
+                  prepareVoiceServiceOnUse()
+                  void voice.start()
+                }
+              }}
+              onFinish={() => {
+                void voice.finish()
+              }}
+              onCancel={() => {
+                voice.cancel()
+                showToast({ key: 'voiceCancelled' })
+              }}
+              onCancelArmedChange={setVoiceCancelArmed}
+            />
+          ) : null}
           {streaming && sessionId ? (
             <button
               type="button"
@@ -1549,9 +1590,10 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
               type="button"
               className={styles.sendButton}
               aria-label={t('voiceModeKeyboard')}
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
+                textareaRef.current?.blur()
                 setInputMode('text')
-                requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }))
               }}
             >
               <IconKeyboardOutline20 />
@@ -1566,12 +1608,13 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
             >
               <IconSendOutline16 />
             </button>
-          ) : showVoiceInput ? (
+          ) : isMobile && showVoiceInput ? (
             <button
               type="button"
               className={clsx(styles.sendButton, !voice.available && styles.disabled)}
               aria-label={t('voiceModeEnter')}
               aria-disabled={!voice.available}
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 if (!voice.available) return
                 prepareVoiceServiceOnUse()

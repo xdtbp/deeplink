@@ -26,6 +26,19 @@
   }
 }
 
+/* 手机端录音时底层输入区隐藏，避免半透明语音动效里透出输入框圆角边界与控件 */
+.recordingSource {
+  border-color: transparent !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.recordingSource > * {
+  opacity: 0 !important;
+}
+
 .session {
   box-shadow:
     0 4px 10px rgba(0, 0, 0, 0.02),
@@ -245,6 +258,16 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.voiceModeWrapper .textarea {
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .voiceModeWrapper .mirror {
@@ -253,6 +276,8 @@
   height: 100%;
   visibility: hidden;
   pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .voiceModeRow {

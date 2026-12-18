@@ -58,6 +58,9 @@ export const VoiceButton = ({
     onMouseDown: (event: MouseEvent<HTMLButtonElement>) => {
       event.preventDefault()
     },
+    onContextMenu: (event: MouseEvent<HTMLButtonElement>) => {
+      event.preventDefault()
+    },
     onPointerDown: (event: PointerEvent<HTMLButtonElement>) => {
       if (disabled || event.button !== 0) {
         return
@@ -129,6 +132,7 @@ export const VoiceButton = ({
         aria-pressed={recording}
         aria-disabled={disabled}
         data-tour="voice"
+        draggable={false}
         {...pointerHandlers}
       >
         {status === 'transcribing' ? <span className={styles.loading} /> : null}
@@ -157,6 +161,7 @@ export const VoiceButton = ({
           aria-pressed={recording}
           aria-disabled={disabled}
           data-tour="voice"
+          draggable={false}
           {...pointerHandlers}
         >
           {recording ? (

@@ -441,6 +441,10 @@ export const App = () => {
       )
     }
 
+    /** 语音输入状态（语音模式、录音中、转写中）禁止侧滑拉出侧边栏 */
+    const isVoiceInputActive = () =>
+      document.querySelector('[data-tour="composer"][data-voice-active="true"]') !== null
+
     let baseOpen = false
     let dragging = false
     let lastBlockLogAt = 0
@@ -480,17 +484,20 @@ export const App = () => {
       const hardBlock =
         target !== null && scroller !== null && target.closest('input, textarea, [contenteditable="true"], canvas, [data-ds-no-swipe]') !== null
       const hasDialog = document.querySelector('[role="dialog"], [data-ds-no-swipe]') !== null
-      blockedReason = hardBlock
-        ? 'editable-or-blocked'
-        : isTyping()
-          ? 'typing'
-          : hasTextSelection()
-            ? 'selection'
-            : hasDialog
-              ? 'dialog'
-              : ''
-      // 有弹层 / 预览 / 设置 / 选中文字 / 输入框时不抢手势；横向滚动容器留到 onMove 按方向判断
-      blocked = hardBlock || isTyping() || hasTextSelection() || hasDialog
+      const voiceActive = isVoiceInputActive()
+      blockedReason = voiceActive
+        ? 'voice-input'
+        : hardBlock
+          ? 'editable-or-blocked'
+          : isTyping()
+            ? 'typing'
+            : hasTextSelection()
+              ? 'selection'
+              : hasDialog
+                ? 'dialog'
+                : ''
+      // 语音输入 / 弹层 / 预览 / 设置 / 选中文字 / 输入框时不抢手势；横向滚动容器留到 onMove 按方向判断
+      blocked = voiceActive || hardBlock || isTyping() || hasTextSelection() || hasDialog
       if (blocked) {
         logGestureBlock(blockedReason, {
           tag: target?.tagName,
@@ -504,9 +511,9 @@ export const App = () => {
       if (blocked || event.touches.length !== 1) {
         return
       }
-      // 弹层（设置等）打开时绝不拖抽屉。有些子元素会 stopPropagation 掉 touchstart，
+      // 弹层（设置等）或语音输入状态时绝不拖抽屉。有些子元素会 stopPropagation 掉 touchstart，
       // 导致上面那次判定被跳过，这里每次移动都兜一次底。
-      if (document.querySelector('[role="dialog"]')) {
+      if (document.querySelector('[role="dialog"]') || isVoiceInputActive()) {
         blocked = true
         return
       }
@@ -998,6 +1005,11 @@ export const App = () => {
         useSearchPanel.getState().entry ||
         document.querySelector('[data-ds-search-slot]')
       ) {
+        phase = 'idle'
+        return
+      }
+      // 语音输入状态禁止侧滑拉出侧边栏
+      if (document.querySelector('[data-tour="composer"][data-voice-active="true"]')) {
         phase = 'idle'
         return
       }

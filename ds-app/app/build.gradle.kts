@@ -11,8 +11,8 @@ android {
         applicationId = "com.dschat.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 76
-        versionName = "1.2.3"
+        versionCode = 77
+        versionName = "1.2.4"
     }
 
     splits {
