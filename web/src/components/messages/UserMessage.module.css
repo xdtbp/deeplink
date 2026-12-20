@@ -6,7 +6,8 @@
 
   &.isFirst {
     padding-top: 34px;
-  }
+    contain: layout style;
+}
 
   &:hover .actions {
     opacity: 1;

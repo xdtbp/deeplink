@@ -61,11 +61,14 @@ export const MessageList = ({
   const footerRef = useRef<HTMLDivElement>(null)
   const scrollButtonRef = useRef<HTMLButtonElement | null>(null)
   const footerHeightRef = useRef(0)
+  const footerComposerHeightRef = useRef(0)
   // 按钮按需挂载时立刻套用当前输入框高度，避免首次出现时沿用 CSS 默认 bottom 造成错位
   const setScrollButtonRef = useCallback((node: HTMLButtonElement | null) => {
     scrollButtonRef.current = node
     if (node) {
       node.style.bottom = `${footerHeightRef.current + 16}px`
+      node.style.setProperty('--ds-footer-height', `${footerHeightRef.current}px`)
+      node.style.setProperty('--ds-composer-height', `${footerComposerHeightRef.current}px`)
     }
   }, [])
   /** 输入框折叠时保持列底部留白稳定，避免高度变化反过来影响滚动进度 */
@@ -121,53 +124,35 @@ export const MessageList = ({
     return Math.max(0, max - el.scrollTop)
   }, [])
 
-  const updateComposerProximity = useCallback(
-    (distance: number) => {
-      const el = scrollRef.current
-      const content = contentRef.current
-      const pad = columnPadRef.current
-      // 折叠前先判断：可滚动距离不足以完成整段折叠时，干脆保持完全展开
-      if (el) {
-        const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
-        if (maxScroll < STICKY_THRESHOLD + COMPOSER_EXPAND_DISTANCE) {
-          proximityRef.current = 1
-          setComposerProximity(1)
-          return
-        }
-      }
-      // 内容本身还没占满输入框上方可视区时不存在“离开底部”，始终展开
-      if (el && content) {
-        const contentHeight = Math.max(0, content.offsetHeight - (pad > 0 ? pad + 16 : 16))
-        const visibleHeight = Math.max(0, el.clientHeight - pad)
-        if (contentHeight <= visibleHeight + 2) {
-          proximityRef.current = 1
-          setComposerProximity(1)
-          return
-        }
-      }
-      // 收起进度直接看“最后一条消息底部到输入框顶部的距离”：
-      // 间距充足时完全展开，被输入框覆盖越深收起越多
-      let gap: number | null = null
-      const lastMessage = content?.lastElementChild as HTMLElement | null
-      const composer = footerRef.current?.querySelector<HTMLElement>('[data-tour="composer"]')
-      if (lastMessage && composer) {
-        gap = getLayoutRect(composer).top - getLayoutRect(lastMessage).bottom
-      }
-      let activeDistance: number
-      if (gap !== null) {
-        activeDistance = Math.max(0, -(gap + 24))
-      } else {
-        activeDistance = Math.max(0, distance - STICKY_THRESHOLD)
-      }
-      const progress = Math.max(
-        0,
-        Math.min(1, 1 - activeDistance / COMPOSER_EXPAND_DISTANCE)
-      )
-      proximityRef.current = progress
-      setComposerProximity(progress)
-    },
-    []
-  )
+  const updateComposerProximity = useCallback((distance: number) => {
+    const el = scrollRef.current
+    if (!el) {
+      return
+    }
+    // 只读必要的滚动尺寸，避免长对话滚动时反复测量最后一条消息与输入框矩形
+    const scrollHeight = el.scrollHeight
+    const clientHeight = el.clientHeight
+    const maxScroll = Math.max(0, scrollHeight - clientHeight)
+    if (maxScroll < STICKY_THRESHOLD + COMPOSER_EXPAND_DISTANCE) {
+      proximityRef.current = 1
+      setComposerProximity(1)
+      return
+    }
+    const pad = columnPadRef.current
+    const contentHeight = Math.max(0, scrollHeight - (pad > 0 ? pad + 16 : 16))
+    const visibleHeight = Math.max(0, clientHeight - pad)
+    if (contentHeight <= visibleHeight + 2) {
+      proximityRef.current = 1
+      setComposerProximity(1)
+      return
+    }
+    // 留白与输入框高度固定时，「最后一条消息底部到输入框顶部的距离」与
+    // 「距滚动底部距离」完全等价；直接用距离计算，避免滚动时触发布局测量。
+    const activeDistance = Math.max(0, distance - STICKY_THRESHOLD)
+    const progress = Math.max(0, Math.min(1, 1 - activeDistance / COMPOSER_EXPAND_DISTANCE))
+    proximityRef.current = progress
+    setComposerProximity(progress)
+  }, [])
 
   const stopFollow = useCallback(() => {
     if (rafRef.current) {
@@ -307,16 +292,14 @@ export const MessageList = ({
       const height = footer.offsetHeight
       const changed = Math.abs(height - footerHeightRef.current) > 0.5
       footerHeightRef.current = height
-      const host = footer.parentElement
-      if (host) {
-        host.style.setProperty('--ds-footer-height', `${height}px`)
-        const composer = footer.querySelector<HTMLElement>('[data-tour="composer"]')
-        if (composer) {
-          host.style.setProperty('--ds-composer-height', `${composer.offsetHeight}px`)
-        }
-      }
+      const composer = footer.querySelector<HTMLElement>('[data-tour="composer"]')
+      const composerHeight = composer ? composer.offsetHeight : 0
+      footerComposerHeightRef.current = composerHeight
       if (scrollButtonRef.current) {
         scrollButtonRef.current.style.bottom = `${height + 16}px`
+        // CSS 变量只挂在回底按钮自身，避免每帧写父容器触发整棵长对话树重算样式
+        scrollButtonRef.current.style.setProperty('--ds-footer-height', `${height}px`)
+        scrollButtonRef.current.style.setProperty('--ds-composer-height', `${composerHeight}px`)
       }
       // 首次测量必须无条件写入留白：否则滚动贴底时按未留白的内容算出的 proximity 会小于 1，
       // 反过来把留白更新锁死，最后一条消息就会被输入框盖住。
@@ -444,8 +427,9 @@ export const MessageList = ({
       el.scrollTop = scrollTopRef.current
     }
     updateComposerProximity(scrollDistanceFromBottom())
-    const onScroll = () => {
-      scrollTopRef.current = el.scrollTop
+    let scrollFrame = 0
+    const processScroll = () => {
+      scrollFrame = 0
       const distance = scrollDistanceFromBottom()
       updateComposerProximity(distance)
       if (entryPinRef.current) {
@@ -460,7 +444,14 @@ export const MessageList = ({
       const nearBottom = distance <= STICKY_THRESHOLD
       // 只以「是否接近页面底部」为准：用户上滑后立刻停止跟随。
       stickyRef.current = nearBottom
-      setShowScrollButton(!nearBottom)
+      setShowScrollButton((previous) => (previous === !nearBottom ? previous : !nearBottom))
+    }
+    const onScroll = () => {
+      scrollTopRef.current = el.scrollTop
+      if (scrollFrame) {
+        return
+      }
+      scrollFrame = requestAnimationFrame(processScroll)
     }
     // 手指按下/滚轮滚动即视为用户接管：流式期间立即停止贴底，
     // 否则每帧新增内容都会把视图拉回底部，用户根本划不上去看清楚。
@@ -498,6 +489,9 @@ export const MessageList = ({
     el.addEventListener('mousedown', onMouseDown, { passive: true })
     el.addEventListener('wheel', onWheel, { passive: true })
     return () => {
+      if (scrollFrame) {
+        cancelAnimationFrame(scrollFrame)
+      }
       el.removeEventListener('scroll', onScroll)
       el.removeEventListener('touchstart', onTouchStart)
       el.removeEventListener('mousedown', onMouseDown)

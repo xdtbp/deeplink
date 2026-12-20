@@ -304,6 +304,19 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.descriptionLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+}
+
+.descriptionHint {
+  font-size: 10px;
+  line-height: 17px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
 .balanceTotal {
   font-size: 20px;
   line-height: 26px;
@@ -2297,4 +2310,171 @@ html:not([data-desktop-mode]) {
 .layerHidden {
   visibility: hidden;
   pointer-events: none;
+}
+
+
+/* 字体大小二级页：预览区随档位实时缩放，底部面板为 7 档滑块 */
+.fontSizePage {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  gap: 20px;
+}
+
+.fontSizePreview {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 24px;
+  padding: 26px 16px 24px 24px;
+}
+
+.fontSizePreviewRow {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.fontSizePreviewBubble {
+  max-width: 100%;
+  padding: 12px 16px;
+  border-radius: 18px 18px 4px 18px;
+  background: var(--dsw-specific-sidebar-nav-item-active-accent);
+  color: var(--dsw-alias-label-primary);
+  transition:
+    font-size 0.18s var(--ds-ease-in-out),
+    line-height 0.18s var(--ds-ease-in-out);
+}
+
+.fontSizePreviewText {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  transition:
+    font-size 0.18s var(--ds-ease-in-out),
+    line-height 0.18s var(--ds-ease-in-out);
+}
+
+.fontSizePanel {
+  position: sticky;
+  bottom: 0;
+  padding: 14px 16px 22px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 20px 20px 0 0;
+  background: var(--dsw-alias-bg-layer-3);
+}
+
+.fontSlider {
+  --font-slider-track: #b9babb;
+  padding: 0 16px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+:global(body[data-ds-dark-theme]) .fontSlider {
+  --font-slider-track: #7d7f85;
+}
+
+.fontSliderLabels {
+  position: relative;
+  height: 42px;
+}
+
+.fontSliderSmallA,
+.fontSliderLargeA {
+  position: absolute;
+  color: var(--dsw-alias-label-primary);
+  line-height: 1;
+  font-weight: 500;
+}
+
+.fontSliderSmallA {
+  left: -14px;
+  bottom: 10px;
+  font-size: 18px;
+}
+
+.fontSliderLargeA {
+  right: -12px;
+  bottom: 2px;
+  font-size: 26px;
+}
+
+.fontSliderStandard {
+  position: absolute;
+  bottom: 8px;
+  transform: translateX(-50%);
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  line-height: 20px;
+  white-space: nowrap;
+  transition: left 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.fontSliderTrack {
+  position: relative;
+  height: 44px;
+  outline: none;
+  cursor: pointer;
+  touch-action: none;
+
+  &::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    right: 6px;
+    left: 6px;
+    height: 3px;
+    margin-top: -1.5px;
+    border-radius: 2px;
+    background: var(--font-slider-track);
+  }
+}
+
+.fontSliderTick {
+  position: absolute;
+  top: 50%;
+  width: 2px;
+  height: 16px;
+  margin-top: -8px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--font-slider-track);
+}
+
+.fontSliderThumb {
+  position: absolute;
+  top: 50%;
+  z-index: 2;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.22),
+    0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  transition:
+    left 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1),
+    box-shadow 0.16s ease;
+  will-change: left, transform;
+}
+
+.fontSliderTrack:active .fontSliderThumb {
+  box-shadow:
+    0 4px 10px rgba(0, 0, 0, 0.24),
+    0 0 0 0.5px rgba(0, 0, 0, 0.06);
+}
+
+.fontSliderTrack:focus-visible .fontSliderThumb {
+  box-shadow:
+    0 0 0 3px var(--dsw-alias-brand-primary),
+    0 1px 3px rgba(0, 0, 0, 0.22);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fontSliderThumb,
+  .fontSliderStandard,
+  .fontSizePreviewBubble,
+  .fontSizePreviewText {
+    transition: none;
+  }
 }

@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import clsx from 'clsx'
 import { useTranslate } from '../i18n/index.js'
+import { haptic } from '../services/haptics.js'
+import { isVoiceInputActive } from '../services/voiceInputState.js'
 import { applyLayoutModeAttributes, applyLiquidGlassRootAttributes, COMPACT_DESKTOP_MAX_WIDTH, setAuthRoute, setSiderCollapsed, useSettings } from '../services/settings.js'
 import { useAccount } from '../services/account.js'
 import { setupAccount } from '../services/account.js'
@@ -49,6 +51,7 @@ import { Toast } from '../components/base/Toast.js'
 import { showToast } from '../components/base/toastState.js'
 import { SessionErrorBoundary } from '../components/base/SessionErrorBoundary.js'
 import { onUploadNotice } from '../services/attachments.js'
+import { installShareInbox } from '../services/shareInbox.js'
 import { downloadFileUrl } from '../services/fileDownload.js'
 import { IconDownloadOutline16 } from '../components/base/icons.js'
 import { log, logError } from '../services/log.js'
@@ -441,12 +444,9 @@ export const App = () => {
       )
     }
 
-    /** 语音输入状态（语音模式、录音中、转写中）禁止侧滑拉出侧边栏 */
-    const isVoiceInputActive = () =>
-      document.querySelector('[data-tour="composer"][data-voice-active="true"]') !== null
-
     let baseOpen = false
     let dragging = false
+    let settleArmed = false
     let lastBlockLogAt = 0
     const logGestureBlock = (reason: string, detail?: Record<string, unknown>) => {
       const now = Date.now()
@@ -469,6 +469,7 @@ export const App = () => {
 
     const onStart = (event: TouchEvent) => {
       dragging = false
+      settleArmed = false
       blockedReason = ''
       if (event.touches.length !== 1) {
         blocked = true
@@ -553,6 +554,15 @@ export const App = () => {
       const offset = baseOpen ? SIDER_WIDTH + dx : dx
       // 直接写 CSS 变量：不触发渲染，长上下文也不会掉帧
       applySiderDrag(offset)
+      if (!baseOpen) {
+        const threshold = SIDER_WIDTH * SETTLE_RATIO
+        if (!settleArmed && offset >= threshold) {
+          settleArmed = true
+          haptic()
+        } else if (settleArmed && offset < threshold - 8) {
+          settleArmed = false
+        }
+      }
     }
 
     // 跟手拖到一半被系统取消（来电、切后台、输入法抢手势）时，按当前位移收口，
@@ -638,6 +648,7 @@ export const App = () => {
   // 文件数、存储空间达到上限时，附件上只显示「上传失败」，原因用 toast 说明
   useEffect(() => onUploadNotice(showToast), [])
   useEffect(bindChatPersistence, [])
+  useEffect(() => installShareInbox(), [])
 
   // 搜索结果面板只属于当前会话
   useEffect(closeSearchPanel, [activeId])
@@ -944,6 +955,7 @@ export const App = () => {
     let touchId = -1
     let baseOpen = false
     let currentWidth = 0
+    let settleArmed = false
     let cleanupTimer = 0
     const main = mainRef.current
     const clearInline = () => {
@@ -1009,7 +1021,7 @@ export const App = () => {
         return
       }
       // 语音输入状态禁止侧滑拉出侧边栏
-      if (document.querySelector('[data-tour="composer"][data-voice-active="true"]')) {
+      if (isVoiceInputActive()) {
         phase = 'idle'
         return
       }
@@ -1042,6 +1054,7 @@ export const App = () => {
         }
       }
       baseOpen = !useSettings.getState().siderCollapsed
+      settleArmed = false
       startX = touch.clientX
       startY = touch.clientY
       touchId = touch.identifier
@@ -1086,6 +1099,15 @@ export const App = () => {
           ? Math.min(WIDTH, Math.max(0, WIDTH + dx))
           : Math.min(WIDTH, Math.max(0, dx))
         paint(width)
+        if (!baseOpen) {
+          const threshold = WIDTH * 0.3
+          if (!settleArmed && width >= threshold) {
+            settleArmed = true
+            haptic()
+          } else if (settleArmed && width < threshold - 8) {
+            settleArmed = false
+          }
+        }
       }
     }
     const finish = (event: TouchEvent) => {

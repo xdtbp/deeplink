@@ -73,6 +73,8 @@ import { useVoiceInput } from './useVoiceInput.js'
 import { getComposerProximity, useComposerProximity } from '../../services/composerExpansion.js'
 import { setComposerMotionFrom, takeComposerMotionFrom } from '../../services/composerMotion.js'
 import { prepareVoiceServiceOnUse } from '../../services/voiceService.js'
+import { haptic } from '../../services/haptics.js'
+import { setVoiceInputActive } from '../../services/voiceInputState.js'
 import { VoiceButton } from './VoiceButton.js'
 import { Spectrum } from './Spectrum.js'
 import { VoiceRecordingOverlay } from './VoiceRecordingOverlay.js'
@@ -121,8 +123,11 @@ let focusComposerOnNextMount = false
 
 /** 输入框：自适应高度的文本框 + 文件 + 深度思考与智能搜索开关 + 语音输入 + 发送 / 停止 */
 export const ChatInput = memo(function ChatInput({ sessionId }: { sessionId: string | null }) {
+  const isMobile = useIsMobile()
   // 切换目标时释放录音、转写和 DOM 状态；文字与附件由草稿服务保留。
-  const autoFocusComposer = sessionId === null || focusComposerOnNextMount
+  // 手机模式新建对话不默认聚焦输入框，避免一进入就弹出键盘。
+  const autoFocusComposer =
+    (sessionId === null || focusComposerOnNextMount) && !(isMobile && sessionId === null)
   return (
     <Input
       key={sessionId === null ? 'new' : `session:${sessionId}`}
@@ -525,24 +530,15 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
       return
     }
     const schedule = () => reportImeCursorAnchor()
-    const events = ['input', 'click', 'select', 'focus', 'scroll', 'compositionupdate', 'compositionend']
-    const vv = window.visualViewport
+    const events = ['input', 'click', 'select', 'focus', 'compositionupdate', 'compositionend']
     events.forEach((name) => ta.addEventListener(name, schedule))
     document.addEventListener('selectionchange', schedule)
     document.addEventListener('visibilitychange', schedule)
-    window.addEventListener('resize', schedule)
-    window.addEventListener('scroll', schedule, true)
-    vv?.addEventListener('resize', schedule)
-    vv?.addEventListener('scroll', schedule)
     const timer = window.setTimeout(schedule, 160)
     return () => {
       events.forEach((name) => ta.removeEventListener(name, schedule))
       document.removeEventListener('selectionchange', schedule)
       document.removeEventListener('visibilitychange', schedule)
-      window.removeEventListener('resize', schedule)
-      window.removeEventListener('scroll', schedule, true)
-      vv?.removeEventListener('resize', schedule)
-      vv?.removeEventListener('scroll', schedule)
       window.clearTimeout(timer)
       if (imeAnchorRafRef.current) {
         window.cancelAnimationFrame(imeAnchorRafRef.current)
@@ -550,6 +546,24 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
       }
     }
   }, [sessionId, reportImeCursorAnchor])
+  // 全局滚动/缩放监听只在输入框聚焦时挂载，避免长对话滚动时无谓触发光标重测
+  useEffect(() => {
+    if (!inputFocused) {
+      return
+    }
+    const schedule = () => reportImeCursorAnchor()
+    const vv = window.visualViewport
+    window.addEventListener('resize', schedule)
+    window.addEventListener('scroll', schedule, true)
+    vv?.addEventListener('resize', schedule)
+    vv?.addEventListener('scroll', schedule)
+    return () => {
+      window.removeEventListener('resize', schedule)
+      window.removeEventListener('scroll', schedule, true)
+      vv?.removeEventListener('resize', schedule)
+      vv?.removeEventListener('scroll', schedule)
+    }
+  }, [inputFocused, reportImeCursorAnchor])
   useEffect(() => {
     if (inputFocused) {
       reportImeCursorAnchor()
@@ -576,6 +590,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
   const expansionTargetRef = useRef(1)
   const expansionRafRef = useRef(0)
   const expansionLastRef = useRef(0)
+  const lastAppliedExpansionRef = useRef(-1)
   const inputModeRef = useRef<'text' | 'voice'>('text')
   inputModeRef.current = inputMode
 
@@ -661,17 +676,26 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     }
   }, [showVoiceInput, isMobile, inputMode])
 
+
   const voice = useVoiceInput((transcript) => {
     const textarea = textareaRef.current
     const current = getDraft(sessionId).text
     const start = textarea?.selectionStart ?? current.length
     const end = textarea?.selectionEnd ?? current.length
     setText(current.slice(0, start) + transcript + current.slice(end))
+    if (inputModeRef.current === 'voice') {
+      haptic()
+    }
     setInputMode('text')
     requestAnimationFrame(() => {
       textarea?.setSelectionRange(start + transcript.length, start + transcript.length)
     })
   })
+
+  useEffect(() => {
+    setVoiceInputActive(inputMode === 'voice' || voice.status !== 'idle')
+    return () => setVoiceInputActive(false)
+  }, [inputMode, voice.status])
 
   // 欢迎页导入后会话 ID 不变，不能依赖卸载取消语音；订阅开始事件也覆盖快速完成的导入。
   const cancelVoice = voice.cancel
@@ -711,6 +735,11 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
       return
     }
     const p = Math.max(0, Math.min(1, progress))
+    const rounded = Math.round(p * 1000) / 1000
+    if (rounded === lastAppliedExpansionRef.current) {
+      return
+    }
+    lastAppliedExpansionRef.current = rounded
     const nextCollapsed = p <= 0.5
     if (nextCollapsed !== collapsedRef.current) {
       collapsedRef.current = nextCollapsed
@@ -827,6 +856,8 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     }
     previous.compactH = compactH
     previous.expandedH = expandedH
+    // 尺寸基准变化后即使展开进度仍是 1 也要重新写入高度（如文字/语音模式切换）
+    lastAppliedExpansionRef.current = -1
   }, [isMobile])
 
   const applyExpansionTarget = useCallback(
@@ -1309,7 +1340,6 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
         recording && isMobile && styles.recordingSource
       )}
       data-tour="composer"
-      data-voice-active={inputMode === 'voice' || voice.status !== 'idle' ? 'true' : undefined}
       data-panel-open={showPanel ? 'true' : undefined}
       data-has-attachments={attachments.length > 0 ? 'true' : undefined}
       onClick={(event) => {
@@ -1592,6 +1622,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
               aria-label={t('voiceModeKeyboard')}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
+                haptic()
                 textareaRef.current?.blur()
                 setInputMode('text')
               }}
@@ -1617,6 +1648,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 if (!voice.available) return
+                haptic()
                 prepareVoiceServiceOnUse()
                 closePanel()
                 textareaRef.current?.blur()

@@ -399,6 +399,7 @@ html:not([data-desktop-mode]) {
   gap: 8px;
   margin-top: 4px;
   padding: 12px;
+  contain: layout style;
 }
 
 .toggles {

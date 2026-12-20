@@ -417,7 +417,22 @@ const initialSourceModels = (): Record<string, string> => {
 }
 
 /** 字号缩放档位：小 / 标准 / 大 / 特大（整体比旧版更小一档） */
-export const FONT_SCALES = [0.85, 0.95, 1.05, 1.15] as const
+/** 字体大小 7 档（对齐参考项目：标准为第 3 档，即索引 2） */
+export const FONT_SCALE_STEPS = [0.91, 0.95, 1.0, 1.1, 1.19, 1.365, 1.52] as const
+export const FONT_SCALES = FONT_SCALE_STEPS
+export const DEFAULT_FONT_STEP = 2
+export const fontStepForScale = (scale: number): number => {
+  let best = DEFAULT_FONT_STEP
+  let bestDiff = Number.POSITIVE_INFINITY
+  for (let i = 0; i < FONT_SCALE_STEPS.length; i += 1) {
+    const diff = Math.abs(FONT_SCALE_STEPS[i] - scale)
+    if (diff < bestDiff) {
+      bestDiff = diff
+      best = i
+    }
+  }
+  return best
+}
 
 /** 页边距固定档位：10 小 / 20 默认 / 30 大 / 40 极大 */
 export const PAGE_MARGIN_OPTIONS = [10, 20, 30, 40] as const
@@ -482,8 +497,15 @@ const initialTabletKeyAction = (key: string, fallback: TabletKeyAction): TabletK
 }
 
 const initialFontScale = (): number => {
-  const value = Number(read(KEYS.fontScale))
-  return (FONT_SCALES as readonly number[]).includes(value) ? value : 0.95
+  const raw = read(KEYS.fontScale)
+  if (raw === null || raw === '') {
+    return FONT_SCALE_STEPS[DEFAULT_FONT_STEP]
+  }
+  const value = Number(raw)
+  if (!Number.isFinite(value)) {
+    return FONT_SCALE_STEPS[DEFAULT_FONT_STEP]
+  }
+  return FONT_SCALE_STEPS[fontStepForScale(value)]
 }
 
 export const useSettings = create<Settings>(() => ({
@@ -577,8 +599,9 @@ export const setMaxTokens = (maxTokens: number) => {
 }
 
 export const setFontScale = (fontScale: number) => {
-  write(KEYS.fontScale, String(fontScale))
-  useSettings.setState({ fontScale })
+  const value = FONT_SCALE_STEPS[fontStepForScale(fontScale)]
+  write(KEYS.fontScale, String(value))
+  useSettings.setState({ fontScale: value })
 }
 
 export const setAuthRoute = (authRoute: AuthRoute) => {

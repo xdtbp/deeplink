@@ -10,10 +10,19 @@
   line-height: 20px;
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
+  transition:
+    background-color 0.18s var(--ds-ease-in-out),
+    color 0.18s var(--ds-ease-in-out),
+    transform 0.16s cubic-bezier(0.22, 1.2, 0.36, 1);
+
+  &:active {
+    transform: scale(0.975);
+  }
 
   &.active {
     background-color: var(--dsw-specific-sidebar-nav-item-active-accent);
     color: var(--dsw-alias-brand-primary-invert);
+    animation: sessionItemActive 0.24s cubic-bezier(0.22, 1.2, 0.36, 1);
   }
 
   @media (hover: hover) {
@@ -21,12 +30,6 @@
       background-color: var(--dsw-specific-sidebar-nav-item-hover);
     }
 
-    &:hover,
-    &.active {
-      .action {
-        display: flex;
-      }
-    }
   }
 }
 
@@ -95,7 +98,6 @@
 }
 
 .action {
-  display: none;
   flex-shrink: 0;
   margin-left: 4px;
 }
@@ -114,10 +116,19 @@
   outline: none;
 }
 
-@media (hover: none) {
-  .action {
-    display: flex;
+@keyframes sessionItemActive {
+  from {
+    transform: scale(0.97);
   }
+
+  to {
+    transform: scale(1);
+  }
+}
+
+/* 触摸设备没有 hover，更多按钮始终可点，避免第一次点击只触发 hover 显示按钮 */
+.action {
+  display: flex;
 }
 
 html:not([data-desktop-mode]) {

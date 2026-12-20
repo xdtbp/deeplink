@@ -12,6 +12,7 @@ export type SettingsPage =
   | { key: 'profile' }
   | { key: 'model-config' }
   | { key: 'interface' }
+  | { key: 'font-size' }
   | { key: 'key-settings' }
   | { key: 'ui-elements' }
   | { key: 'image-compress' }

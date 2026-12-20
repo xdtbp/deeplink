@@ -46,9 +46,7 @@
   position: absolute;
   inset: 0;
   overflow: hidden;
-  filter: blur(20px);
-  opacity: 0.9;
-  mix-blend-mode: soft-light;
+  opacity: 0.75;
 }
 
 .blobA,

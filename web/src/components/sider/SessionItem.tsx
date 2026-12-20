@@ -22,6 +22,7 @@ import { isNativeDsSource } from '../../services/client/dsWeb.js'
 import { IconButton } from '../base/IconButton.js'
 import { Menu, type MenuOption } from '../base/Menu.js'
 import { closeMobileSider } from './mobileSiderState.js'
+import { useTouchClick } from '../../utils/useTouchClick.js'
 import styles from './SessionItem.module.css'
 
 export const SessionItem = memo(function SessionItem({
@@ -45,6 +46,8 @@ export const SessionItem = memo(function SessionItem({
 }) {
   const t = useTranslate()
   const [editing, setEditing] = useState(false)
+  const actionToggleRef = useRef<() => void>(() => {})
+  const actionTap = useTouchClick<HTMLButtonElement>(() => actionToggleRef.current())
   const pinned = session.pinned === true
   const displayTitle = session.title || t('untitledChat')
   const source = session.source ?? 'local'
@@ -209,9 +212,16 @@ export const SessionItem = memo(function SessionItem({
       {selectionMode ? null : (
         <div className={styles.action} onClick={(event) => event.stopPropagation()}>
           <Menu options={options}>
-            {({ toggle }) => (
-              <IconButton icon={<IconEllipsisOutline16 />} aria-label={t('more')} onClick={toggle} />
-            )}
+            {({ toggle }) => {
+              actionToggleRef.current = toggle
+              return (
+                <IconButton
+                  icon={<IconEllipsisOutline16 />}
+                  aria-label={t('more')}
+                  {...actionTap}
+                />
+              )
+            }}
           </Menu>
         </div>
       )}

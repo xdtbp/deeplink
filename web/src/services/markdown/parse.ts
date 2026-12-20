@@ -7,6 +7,7 @@ import { gfm } from 'micromark-extension-gfm'
 import { math } from 'micromark-extension-llm-math'
 import type { Source } from '../chat/view.js'
 import { indentListBlockMath } from './indentListMath.js'
+import { normalizeDisplayMath } from './normalizeMath.js'
 
 /** 正文里的 [citation:N]，已换成对应来源 */
 export interface CitationNode extends MdAstNode {
@@ -37,7 +38,7 @@ export function toMdAst(
   { sources, disableLink }: { sources: Source[] | undefined; disableLink: boolean }
 ): Root {
   // 列表项里的块级公式先补齐缩进，节点位置基于处理后文本，raw() 也用同一份
-  const markdown = indentListBlockMath(input)
+  const markdown = indentListBlockMath(normalizeDisplayMath(input))
   const ast = fromMarkdown(markdown, {
     extensions: [
       // codeIndented 语法导致有前导空格的列表无法正常渲染

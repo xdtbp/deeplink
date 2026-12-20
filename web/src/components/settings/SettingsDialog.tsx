@@ -29,7 +29,7 @@ import { canDownloadApk, formatBytes, useApkDownload } from '../update/useApkDow
 import { HistoryProgress } from '../history/HistoryProgress.js'
 import { useHistoryImport } from '../history/useHistoryImport.js'
 import { useChatStore } from '../../services/chat/store.js'
-import { isNativeDsSource, parseDsSource } from '../../services/client/dsWeb.js'
+import { isDsSource, isNativeDsSource, parseDsSource } from '../../services/client/dsWeb.js'
 import { copyOutcomeToast, emptyCopyOutcome } from '../../services/client/deviceCopy.js'
 import { regionCodes, getRegionName, provinces } from '../../services/location.js'
 import {
@@ -37,6 +37,8 @@ import {
   setChatRelay,
   setModel,
   setFontScale,
+  FONT_SCALE_STEPS,
+  fontStepForScale,
   setChatPageMargin,
   setDesktopMode,
   setPhoneEnterAction,
@@ -90,6 +92,7 @@ import {
   setLocalAccountDefaultModel,
 } from '../../services/localAccounts.js'
 import { StoragePage } from './StoragePage.js'
+import { FontSizeSlider } from './FontSizeSlider.js'
 import { InterfaceManagement } from './InterfaceManagement.js'
 import { ChatImageCompressPage, ImageCompressPage } from './CompressPages.js'
 import { useImageCompress } from '../../services/imageCompress.js'
@@ -176,6 +179,7 @@ const SettingsContent = () => {
   // 数据管理里有几项只对本地源有意义（API Key / 余额 / 充值）
   const activeSource = useSources((state) => state.activeSource)
   const localSource = activeSource === 'local' || isNativeDsSource(activeSource)
+  const isDsAccount = isDsSource(activeSource)
 
   // 左右滑动切换「通用设置 / 数据管理」：只在内容区横向滑动时生效，
   // 输入框和横向可滚区域内的手势仍交给它们自己处理。
@@ -320,13 +324,19 @@ const SettingsContent = () => {
           <div key={section} className={styles.contentInner}>
           {section === 'general' ? (
             <>
-              <ModelSetting />
-              <ModelConfigSetting onOpen={() => pushSettingsPage({ key: 'model-config' })} />
+              {isDsAccount ? null : (
+                <>
+                  <ModelSetting />
+                  <ModelConfigSetting onOpen={() => pushSettingsPage({ key: 'model-config' })} />
+                </>
+              )}
               <InterfaceSetting onOpen={() => pushSettingsPage({ key: 'interface' })} />
               <KeySettingsSetting onOpen={() => pushSettingsPage({ key: 'key-settings' })} />
-              <ProfileSetting onOpen={() => pushSettingsPage({ key: 'profile' })} />
-              <GuideSetting onOpen={() => pushSettingsPage({ key: 'guide' })} />
+              {isDsAccount ? null : (
+                <ProfileSetting onOpen={() => pushSettingsPage({ key: 'profile' })} />
+              )}
               <RoutesSetting onOpen={() => pushSettingsPage({ key: 'routes' })} />
+              <GuideSetting onOpen={() => pushSettingsPage({ key: 'guide' })} />
               <AboutSetting />
               <DeveloperSetting />
             </>
@@ -444,22 +454,20 @@ const SettingsContent = () => {
                   closing={closing}
                   zIndex={zIndex}
                 >
-                  <FontSizeSetting />
-                  <PageMarginSetting />
-                  <DesktopModeSetting />
-                  <TabletUiScaleSetting />
-                  <ThemeSetting />
-                  <LocaleSetting />
-                  <ThinkingDisplaySetting />
-                  <TtsVoiceSetting />
-                  <SettingCell
-                    icon={<IconSettingElements />}
-                    label={t('settingsUiElements')}
-                    status={null}
-                    description={t('settingsUiElementsDesc')}
-                    action={<SubPageLink />}
-                    onClick={() => pushSettingsPage({ key: 'ui-elements' })}
-                  />
+                  <InterfaceSettingsPage />
+                </SubPage>
+              )
+            }
+            if (page.key === 'font-size') {
+              return (
+                <SubPage
+                  key="font-size"
+                  title={t('settingsFontSize')}
+                  onBack={popSettingsPage}
+                  closing={closing}
+                  zIndex={zIndex}
+                >
+                  <FontSizePage />
                 </SubPage>
               )
             }
@@ -907,9 +915,10 @@ const DesktopModeSetting = () => {
   )
 }
 
-/** 页边距：手机模式与平板模式分别设置，不展示具体 px 数值 */
+/** 页边距：按当前布局只展示手机模式或平板模式中的一项，不展示具体 px 数值 */
 const PageMarginSetting = () => {
   const t = useTranslate()
+  const desktopMode = useSettings((state) => state.desktopMode)
   const margin = useSettings((state) => state.chatPageMargin)
   const tabletMargin = useSettings((state) => state.tabletPageMargin)
   const phoneLabels: Record<number, TranslationKey> = {
@@ -925,24 +934,8 @@ const PageMarginSetting = () => {
     300: 'pageMarginWider',
     360: 'pageMarginExtraWide',
   }
-  return (
-    <>
-      <SettingCell
-        icon={<IconSettingMargin />}
-        label={t('settingsPhonePageMargin')}
-        status={null}
-        action={
-          <Select
-            ariaLabel={t('settingsPhonePageMargin')}
-            value={String(margin)}
-            options={PAGE_MARGIN_OPTIONS.map((value) => ({
-              value: String(value),
-              label: t(phoneLabels[value] ?? 'pageMarginStandard'),
-            }))}
-            onChange={(value) => setChatPageMargin(Number(value))}
-          />
-        }
-      />
+  if (desktopMode) {
+    return (
       <SettingCell
         icon={<IconSettingMargin />}
         label={t('settingsTabletPageMargin')}
@@ -959,7 +952,25 @@ const PageMarginSetting = () => {
           />
         }
       />
-    </>
+    )
+  }
+  return (
+    <SettingCell
+      icon={<IconSettingMargin />}
+      label={t('settingsPhonePageMargin')}
+      status={null}
+      action={
+        <Select
+          ariaLabel={t('settingsPhonePageMargin')}
+          value={String(margin)}
+          options={PAGE_MARGIN_OPTIONS.map((value) => ({
+            value: String(value),
+            label: t(phoneLabels[value] ?? 'pageMarginStandard'),
+          }))}
+          onChange={(value) => setChatPageMargin(Number(value))}
+        />
+      }
+    />
   )
 }
 
@@ -1013,29 +1024,72 @@ const TabletUiScaleSetting = () => {
   )
 }
 
-const FontSizeSetting = () => {
+const FontSizeSetting = ({ onOpen }: { onOpen: () => void }) => {
   const t = useTranslate()
-  const fontScale = useSettings((state) => state.fontScale)
   return (
     <SettingCell
       icon={<IconSettingFont />}
       label={t('settingsFontSize')}
       dataTour="interface-settings"
       status={null}
-      action={
-        <Select
-          ariaLabel={t('settingsFontSize')}
-          value={String(fontScale)}
-          options={[
-            { value: '0.85', label: t('fontSizeSmall') },
-            { value: '0.95', label: t('fontSizeStandard') },
-            { value: '1.05', label: t('fontSizeLarge') },
-            { value: '1.15', label: t('fontSizeXLarge') },
-          ]}
-          onChange={(value) => setFontScale(Number(value))}
-        />
-      }
+      action={<SubPageLink />}
+      onClick={onOpen}
     />
+  )
+}
+
+/** 字体大小二级页：实时预览 + 7 档滑块，拖动即时生效 */
+const FontSizePage = () => {
+  const t = useTranslate()
+  const fontScale = useSettings((state) => state.fontScale)
+  const step = fontStepForScale(fontScale)
+  const scale = FONT_SCALE_STEPS[step]
+  // 原生壳已经通过 WebView textZoom 放大全部文字；网页环境没有桥接时由预览区自行缩放
+  const nativeZoom =
+    typeof window !== 'undefined' &&
+    typeof (window as unknown as { AndroidTheme?: { setTextZoom?: unknown } }).AndroidTheme
+      ?.setTextZoom === 'function'
+  const previewScale = nativeZoom ? 1 : scale
+  return (
+    <div className={styles.fontSizePage}>
+      <div className={styles.fontSizePreview}>
+        <div className={styles.fontSizePreviewRow}>
+          <div
+            className={styles.fontSizePreviewBubble}
+            style={{
+              fontSize: `${17 * previewScale}px`,
+              lineHeight: `${24 * previewScale}px`,
+            }}
+          >
+            {t('fontSizePreviewText')}
+          </div>
+        </div>
+        <p
+          className={styles.fontSizePreviewText}
+          style={{
+            fontSize: `${17 * previewScale}px`,
+            lineHeight: `${26 * previewScale}px`,
+          }}
+        >
+          {t('fontSizeAdjustHint')}
+        </p>
+        <p
+          className={styles.fontSizePreviewText}
+          style={{
+            fontSize: `${17 * previewScale}px`,
+            lineHeight: `${26 * previewScale}px`,
+          }}
+        >
+          {t('fontSizeFeedbackHint')}
+        </p>
+      </div>
+      <div className={styles.fontSizePanel}>
+        <FontSizeSlider
+          step={step}
+          onChange={(next) => setFontScale(FONT_SCALE_STEPS[next])}
+        />
+      </div>
+    </div>
   )
 }
 
@@ -1179,7 +1233,9 @@ const ModelSetting = () => {
         label={t('settingsModel')}
         dataTour="model"
         status={{ key: 'modelNoLocalAccount', error: true }}
-        action={<span />}
+        hint={t('modelOpenAccountManagement')}
+        action={<SubPageLink />}
+        onClick={() => pushSettingsPage({ key: 'interfaces' })}
       />
     )
   }
@@ -1754,6 +1810,34 @@ const KeySettingsPage = () => {
         />
       </div>
     </div>
+  )
+}
+
+/** 界面设置：按「通用 / 语音」分组，减少一级页面长度 */
+const InterfaceSettingsPage = () => {
+  const t = useTranslate()
+  const desktopMode = useSettings((state) => state.desktopMode)
+  return (
+    <>
+      <GroupTitle label={t('settingsGroupGeneral')} first />
+      <FontSizeSetting onOpen={() => pushSettingsPage({ key: 'font-size' })} />
+      <ThemeSetting />
+      <LocaleSetting />
+      <ThinkingDisplaySetting />
+      <PageMarginSetting />
+      {desktopMode ? <TabletUiScaleSetting /> : null}
+      <DesktopModeSetting />
+      <SettingCell
+        icon={<IconSettingElements />}
+        label={t('settingsUiElements')}
+        status={null}
+        description={t('settingsUiElementsDesc')}
+        action={<SubPageLink />}
+        onClick={() => pushSettingsPage({ key: 'ui-elements' })}
+      />
+      <GroupTitle label={t('settingsGroupVoice')} />
+      <TtsVoiceSetting />
+    </>
   )
 }
 
@@ -2380,6 +2464,7 @@ const SettingCell = ({
   label,
   description,
   status,
+  hint,
   action,
   className,
   disabled = false,
@@ -2390,6 +2475,7 @@ const SettingCell = ({
   label: ReactNode
   description?: string
   status: Status
+  hint?: string
   action: ReactNode
   className?: string
   /** 置灰不可用：不响应点击，也不显示可点样式 */
@@ -2400,16 +2486,24 @@ const SettingCell = ({
   dataTour?: string
 }) => {
   const t = useTranslate()
+  const statusText = status
+    ? t(status.key, status.reason ? { message: t(status.reason) } : status.params)
+    : description
   const content = (
     <>
       {icon ? <span className={styles.cellIcon}>{icon}</span> : null}
       <div className={styles.text}>
         <div className={styles.label}>{label}</div>
-        {status || description ? (
-          <div className={clsx(styles.description, status?.error && styles.error)}>
-            {status
-              ? t(status.key, status.reason ? { message: t(status.reason) } : status.params)
-              : description}
+        {statusText ? (
+          <div
+            className={clsx(
+              styles.description,
+              hint && styles.descriptionLine,
+              status?.error && styles.error
+            )}
+          >
+            <span>{statusText}</span>
+            {hint ? <span className={styles.descriptionHint}>{hint}</span> : null}
           </div>
         ) : null}
       </div>

@@ -32,6 +32,7 @@ import { IconButton } from '../base/IconButton.js'
 import { Modal } from '../base/Modal.js'
 import { showToast } from '../base/toastState.js'
 import { openSettings } from '../settings/settingsDialogState.js'
+import { useTouchClick } from '../../utils/useTouchClick.js'
 import { bindSiderElements, closeMobileSider, useMobileSider } from './mobileSiderState.js'
 import { setKeyboardResize } from '../../services/keyboard.js'
 import {
@@ -65,6 +66,7 @@ const PULL_THRESHOLD = 64
 
 export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?: boolean }) => {
   const t = useTranslate()
+  const settingsTap = useTouchClick<HTMLButtonElement>(() => openSettings('general'))
   const localSessions = useChatStore((state) => state.sessions)
   const activeId = useChatStore((state) => state.activeId)
   // v3 多源：本地源仍然读本地会话库；中继 API / DS 账号读 sources store 按源缓存的列表
@@ -1131,7 +1133,7 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
           type="button"
           className={styles.settings}
           data-tour="open-settings"
-          onClick={() => openSettings('general')}
+          {...settingsTap}
         >
           <span className={styles.settingsIcon}>
             <IconSettingsOutline16 />

@@ -8,6 +8,9 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import org.json.JSONArray
 import org.json.JSONObject
 import android.os.Build
 import android.os.Bundle
@@ -48,6 +51,8 @@ class MainActivity : Activity() {
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     /** 等待系统麦克风权限结果的网页授权请求 */
     private var pendingMicRequest: PermissionRequest? = null
+    /** 从系统分享面板收到的文件，复制完成后等待前端通过 FileBridge 取走 */
+    private val pendingShareFiles = mutableListOf<JSONObject>()
 
     /** 手机模式 Enter=发送时，长按文本选择菜单显示“换行”项 */
     @Volatile
@@ -380,6 +385,11 @@ class MainActivity : Activity() {
                     "window.__dshAuth && window.__dshAuth(${auth.cached()})",
                     null
                 )
+                // 页面就绪后通知前端取走冷启动时收到的分享文件
+                view.evaluateJavascript(
+                    "window.__dsSharedFiles && window.__dsSharedFiles()",
+                    null
+                )
             }
         }
 
@@ -460,14 +470,6 @@ class MainActivity : Activity() {
             }
         }
 
-        // 预测式返回：API 33+ 必须走 OnBackInvokedCallback，否则 onBackPressed 不会被调用
-        if (Build.VERSION.SDK_INT >= 33) {
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(
-                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                android.window.OnBackInvokedCallback { dispatchBack() },
-            )
-        }
-
         // 用版本号打破 index.html 的缓存，升级后不会继续跑旧 JS；静态资源本身带内容哈希
         val assetVersion = try {
             val info = packageManager.getPackageInfo(packageName, 0)
@@ -476,6 +478,9 @@ class MainActivity : Activity() {
             System.currentTimeMillis().toString()
         }
         webView.loadUrl("https://appassets.androidplatform.net/www/index.html?v=$assetVersion")
+        if (savedInstanceState == null) {
+            handleShareIntent(intent)
+        }
 
         // 「导出历史」是 blob: 下载，WebView 自己不会处理，需要转成 base64 交给原生保存。
         // 必须分块传输：整包读成数组在百兆级历史上会直接把渲染进程 OOM 掉。
@@ -1057,14 +1062,9 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
-    /** 返回键：先让网页处理（关弹窗/侧边栏/图片预览），网页未处理时才退出 */
-    @Deprecated("Deprecated in Java")
-    /**
-     * 统一的返回分发：先交给前端逐级关闭浮层（预览 / 编辑器 / 面板 / 设置 / 侧边栏 / 搜索），
+    /** 统一的返回分发：先交给前端逐级关闭浮层（预览 / 编辑器 / 面板 / 设置 / 侧边栏 / 搜索），
      * 前端返回 false 才真正退出。
-     *
-     * Android 13+ 的预测式返回不会走 onBackPressed（targetSdk 较新时尤其明显），
-     * 因此额外注册 OnBackInvokedCallback，否则会出现「浮层里一返回就杀进程」。
+     * Manifest 已关闭预测式返回回调，手势返回与三大金刚键都会走 onBackPressed。
      */
     private fun dispatchBack() {
         record("ui", "系统返回键")
@@ -1083,9 +1083,256 @@ class MainActivity : Activity() {
         }
     }
 
-    @Deprecated("Android 13 起由 OnBackInvokedCallback 接管")
+    @Suppress("DEPRECATION")
     override fun onBackPressed() {
         dispatchBack()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    private fun extractShareUris(intent: Intent?): List<Uri> {
+        if (intent == null) return emptyList()
+        val action = intent.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) {
+            return emptyList()
+        }
+        val uris = mutableListOf<Uri>()
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (action == Intent.ACTION_SEND_MULTIPLE) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                    ?.let { uris.addAll(it) }
+            } else {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                    ?.let { uris.add(it) }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            if (action == Intent.ACTION_SEND_MULTIPLE) {
+                (intent.getSerializableExtra(Intent.EXTRA_STREAM) as? ArrayList<*>)
+                    ?.forEach { if (it is Uri) uris.add(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.add(it) }
+            }
+        }
+        if (uris.isEmpty()) {
+            try {
+                val clip = intent.clipData
+                if (clip != null) {
+                    for (i in 0 until clip.itemCount) {
+                        clip.getItemAt(i).uri?.let { uris.add(it) }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return uris.distinct()
+    }
+
+    private fun queryShareDisplayName(uri: Uri): String? {
+        try {
+            contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) {
+                        val value = cursor.getString(index)
+                        if (!value.isNullOrBlank()) return value
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+    }
+
+    private fun extensionForMime(mime: String): String {
+        val normalized = mime.substringBefore(';').trim().lowercase()
+        return when (normalized) {
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/png" -> "png"
+            "image/gif" -> "gif"
+            "image/webp" -> "webp"
+            "image/heic" -> "heic"
+            "image/heif" -> "heif"
+            "image/bmp" -> "bmp"
+            "image/svg+xml" -> "svg"
+            "video/mp4" -> "mp4"
+            "video/quicktime" -> "mov"
+            "video/webm" -> "webm"
+            "video/3gpp" -> "3gp"
+            "audio/mpeg" -> "mp3"
+            "audio/mp4", "audio/x-m4a" -> "m4a"
+            "audio/wav", "audio/x-wav" -> "wav"
+            "audio/ogg" -> "ogg"
+            "audio/flac" -> "flac"
+            "audio/aac" -> "aac"
+            "audio/webm" -> "webm"
+            "application/pdf" -> "pdf"
+            "application/zip" -> "zip"
+            "application/json" -> "json"
+            "text/plain" -> "txt"
+            "text/markdown", "text/x-markdown" -> "md"
+            "text/csv" -> "csv"
+            "text/html" -> "html"
+            "application/msword" -> "doc"
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
+            "application/vnd.ms-excel" -> "xls"
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> "xlsx"
+            "application/vnd.ms-powerpoint" -> "ppt"
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "pptx"
+            else -> MimeTypeMap.getSingleton().getExtensionFromMimeType(normalized) ?: ""
+        }
+    }
+
+    private fun mimeForExtension(ext: String): String {
+        return when (ext.lowercase()) {
+            "wav" -> "audio/wav"
+            "zip" -> "application/zip"
+            "md", "markdown" -> "text/markdown"
+            "webp" -> "image/webp"
+            "heic" -> "image/heic"
+            "m4a" -> "audio/mp4"
+            "mp3" -> "audio/mpeg"
+            "ogg" -> "audio/ogg"
+            "csv" -> "text/csv"
+            "json" -> "application/json"
+            "txt" -> "text/plain"
+            else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.lowercase())
+                ?: "application/octet-stream"
+        }
+    }
+
+    private fun sanitizeShareName(raw: String?, mime: String, index: Int): String {
+        var name = (raw ?: "")
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1F]"), "_")
+            .trim()
+            .take(120)
+        if (name.isEmpty() || name == "." || name == "..") {
+            name = "shared_${index + 1}"
+        }
+        if (!name.contains('.')) {
+            val ext = extensionForMime(mime)
+            if (ext.isNotEmpty()) name = "$name.$ext"
+        }
+        return name
+    }
+
+    private fun notifySharedFiles() {
+        runOnUiThread {
+            try {
+                if (::webView.isInitialized) {
+                    webView.evaluateJavascript(
+                        "window.__dsSharedFiles && window.__dsSharedFiles()",
+                        null,
+                    )
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** 接收系统分享：把 content:// 复制到 /local/share/<batch>/，再通知前端取走 */
+    private fun handleShareIntent(intent: Intent?) {
+        val uris = extractShareUris(intent)
+        if (uris.isEmpty()) return
+        record("share", "收到分享 ${uris.size} 个文件")
+        val hintedMime = intent?.type?.takeIf { it.isNotBlank() && it != "*/*" }
+        val batchId = "${System.currentTimeMillis()}-${java.util.UUID.randomUUID().toString().take(8)}"
+        Thread {
+            val copied = mutableListOf<JSONObject>()
+            val batchDir = File(filesDir, "shared/share/$batchId")
+            var failed = 0
+            try {
+                batchDir.mkdirs()
+            } catch (_: Exception) {
+            }
+            uris.forEachIndexed { index, uri ->
+                var target: File? = null
+                try {
+                    val resolverMime = contentResolver.getType(uri)
+                        ?.substringBefore(';')
+                        ?.trim()
+                        ?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+                    val initialMime = resolverMime ?: hintedMime ?: ""
+                    val name = sanitizeShareName(queryShareDisplayName(uri), initialMime, index)
+                    val ext = name.substringAfterLast('.', "")
+                        .lowercase()
+                        .filter { it in 'a'..'z' || it in '0'..'9' }
+                        .take(10)
+                    val storedName = if (ext.isNotEmpty()) "$index.$ext" else "$index"
+                    val outFile = File(batchDir, storedName)
+                    target = outFile
+                    contentResolver.openInputStream(uri).use { input ->
+                        if (input == null) throw IllegalStateException("无法读取分享的文件")
+                        outFile.outputStream().use { output ->
+                            input.copyTo(output, 128 * 1024)
+                        }
+                    }
+                    val mime = resolverMime
+                        ?: mimeForExtension(ext).takeIf { it != "application/octet-stream" }
+                        ?: initialMime
+                        ?: "application/octet-stream"
+                    copied.add(
+                        JSONObject()
+                            .put(
+                                "url",
+                                "https://appassets.androidplatform.net/local/share/$batchId/$storedName",
+                            )
+                            .put("name", name)
+                            .put("mime", mime)
+                            .put("size", outFile.length())
+                            .put("batch", batchId)
+                    )
+                } catch (_: Exception) {
+                    failed += 1
+                    try {
+                        target?.delete()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            if (copied.isNotEmpty()) {
+                synchronized(pendingShareFiles) {
+                    pendingShareFiles.addAll(copied)
+                }
+                record("share", "分享文件已缓存 ${copied.size} 个")
+                notifySharedFiles()
+                if (failed > 0) {
+                    runOnUiThread {
+                        android.widget.Toast.makeText(
+                            this@MainActivity,
+                            "部分分享文件无法读取，已跳过",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+            } else {
+                try {
+                    batchDir.deleteRecursively()
+                } catch (_: Exception) {
+                }
+                record("share", "分享文件读取失败")
+                runOnUiThread {
+                    android.widget.Toast.makeText(
+                        this@MainActivity,
+                        "无法读取分享的文件",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        }.start()
     }
 
     override fun onResume() {
@@ -1127,6 +1374,13 @@ class MainActivity : Activity() {
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         updateHardwareModifiers(event)
+        if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK) {
+            // 不让 WebView 先消费返回键，否则部分焦点状态下第一次返回会被吞掉
+            if (event.action == android.view.KeyEvent.ACTION_UP && !event.isCanceled) {
+                dispatchBack()
+            }
+            return true
+        }
         return super.dispatchKeyEvent(event)
     }
 
@@ -1600,7 +1854,7 @@ class MainActivity : Activity() {
                 if (!vibrator.hasVibrator()) {
                     return false
                 }
-                vibrator.vibrate(android.os.VibrationEffect.createOneShot(12, 140))
+                vibrator.vibrate(android.os.VibrationEffect.createOneShot(10, 100))
                 true
             } catch (_: Exception) {
                 false
@@ -2281,6 +2535,37 @@ class MainActivity : Activity() {
             }.start()
         }
 
+        /** 前端取走系统分享进来的文件（JSON 数组字符串），取走即清空队列 */
+        @android.webkit.JavascriptInterface
+        fun takeSharedFiles(): String = synchronized(pendingShareFiles) {
+            val array = JSONArray()
+            for (item in pendingShareFiles) {
+                array.put(item)
+            }
+            pendingShareFiles.clear()
+            array.toString()
+        }
+
+        /** 前端读取完分享文件后释放对应的批次目录 */
+        @android.webkit.JavascriptInterface
+        fun releaseSharedFiles(batches: String) {
+            Thread {
+                try {
+                    val root = File(filesDir, "shared/share").canonicalFile
+                    val array = JSONArray(batches)
+                    for (i in 0 until array.length()) {
+                        val id = array.optString(i)
+                        if (!id.matches(Regex("[A-Za-z0-9_-]+"))) continue
+                        val dir = File(root, id)
+                        if (dir.canonicalPath.startsWith(root.path + File.separator)) {
+                            dir.deleteRecursively()
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }.start()
+        }
+
         @android.webkit.JavascriptInterface
         fun begin(name: String): Boolean {
             record("file", "开始保存文件 ext=${name.substringAfterLast('.', "")}")
@@ -2622,13 +2907,23 @@ class MainActivity : Activity() {
         saveName = null
     }
 
-    /** 清理 files/shared 下的导入包与语音临时文件（不占用户数据空间） */
+    /** 清理 files/shared 下的导入包、语音临时文件与过期的分享缓存 */
     private fun cleanupSharedTemps() {
         Thread {
             try {
                 val dir = File(filesDir, "shared")
                 File(dir, "import.zip").delete()
                 File(dir, "voice.wav").delete()
+                val shareRoot = File(dir, "share")
+                val expireBefore = System.currentTimeMillis() - 24L * 60 * 60 * 1000
+                shareRoot.listFiles()?.forEach { child ->
+                    try {
+                        if (child.isDirectory && child.lastModified() < expireBefore) {
+                            child.deleteRecursively()
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
             } catch (_: Exception) {
             }
         }.start()
@@ -2928,13 +3223,7 @@ class MainActivity : Activity() {
                     "text/plain", "utf-8", 404, "Not Found", emptyMap(), null
                 )
             }
-            val mime = when (file.extension.lowercase()) {
-                "wav" -> "audio/wav"
-                "zip" -> "application/zip"
-                "png" -> "image/png"
-                "jpg", "jpeg" -> "image/jpeg"
-                else -> "application/octet-stream"
-            }
+            val mime = mimeForExtension(file.extension)
             // 必须显式 no-store：否则 WebView 会按 URL 缓存上一次（可能是别的文件）的响应
             return WebResourceResponse(
                 mime,
