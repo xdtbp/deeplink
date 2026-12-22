@@ -6,9 +6,14 @@ import {
   isImage,
   resolveMimeType,
   uploadAttachment,
+  uploadImageForProOcr,
   validateFiles,
   type UploadTask,
 } from '../attachments.js'
+import { useSettings } from '../settings.js'
+import { useSources } from '../client/sources.js'
+import { getActiveLocalAccount } from '../localAccounts.js'
+import { isFlashLikeModel, useRelayModels } from '../relayModels.js'
 import type { FileAttachment } from './types.js'
 
 export type DraftAttachment = {
@@ -46,8 +51,33 @@ const updateDraft = (sessionId: string | null, update: (draft: Draft) => Draft) 
 export const setDraftText = (sessionId: string | null, text: string) =>
   updateDraft(sessionId, (draft) => ({ ...draft, text }))
 
+const isProModelActive = (): boolean => {
+  const settings = useSettings.getState()
+  let model = settings.model || ''
+  if (useSources.getState().activeSource === 'local') {
+    const account = getActiveLocalAccount()
+    if (account) {
+      model = account.defaultModel
+    }
+  } else if (settings.chatRelayId) {
+    const models = useRelayModels.getState().byRelay[settings.chatRelayId]?.models ?? []
+    model = models.includes(model) ? model : models[0] || model
+  }
+  return !isFlashLikeModel(model)
+}
+
 const upload = (attachment: DraftAttachment, apiKey: string) => {
   // 上传任务负责记录错误，输入框的附件卡片展示失败及重试入口。
+  // Pro 模型不接收图片输入：图片直接走 OCR API 识别文字，不传 Files API。
+  if (attachment.isImage && isProModelActive()) {
+    void uploadImageForProOcr(
+      apiKey,
+      attachment.id,
+      attachment.file,
+      attachment.file.name
+    ).catch(() => {})
+    return
+  }
   void uploadAttachment(
     apiKey,
     attachment.id,
@@ -101,19 +131,20 @@ export const prepareDraftMessage = (draft: Draft, tasks: Record<string, UploadTa
   if (!text && draft.attachments.length === 0) {
     return null
   }
-  const files: (FileAttachment & { serverId: string; blob: Blob })[] = []
+  const files: (FileAttachment & { blob: Blob })[] = []
   for (const attachment of draft.attachments) {
     const task = tasks[attachment.id]
-    if (task?.status !== 'done' || !task.serverId) {
+    if (task?.status !== 'done' || (!task.serverId && task.ocrText === undefined)) {
       return null
     }
     files.push({
       id: attachment.id,
-      serverId: task.serverId,
+      serverId: task.serverId || null,
       name: attachment.file.name,
       size: attachment.file.size,
       isImage: attachment.isImage,
       mimeType: resolveMimeType(attachment.file),
+      ...(task.ocrText !== undefined ? { ocrText: task.ocrText } : {}),
       blob: attachment.file,
     })
   }

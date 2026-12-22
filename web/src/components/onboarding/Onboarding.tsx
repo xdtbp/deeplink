@@ -17,6 +17,7 @@ import {
 } from '../../services/localAccounts.js'
 import { useSources } from '../../services/client/sources.js'
 import { useGuide } from '../../services/guide.js'
+import { useSettings } from '../../services/settings.js'
 import {
   normalizeUrl,
   SYNC_DISABLED,
@@ -124,8 +125,13 @@ export const Onboarding = ({ onDone }: { onDone: () => void }) => {
   }, [importing, historyImport.busy, historyImport.status])
 
   const [askTour, setAskTour] = useState(false)
+  const desktopMode = useSettings((state) => state.desktopMode)
 
   const finish = () => {
+    if (desktopMode) {
+      complete(false)
+      return
+    }
     setAskTour(true)
   }
 

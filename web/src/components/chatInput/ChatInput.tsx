@@ -67,7 +67,8 @@ import {
   usePhotoCache,
 } from '../../services/photoCache.js'
 import { prepareUploadFile } from '../../services/imageCompress.js'
-import { ACCEPT, useUploads } from '../../services/attachments.js'
+import { ACCEPT, ACCEPTED_EXTS, useUploads } from '../../services/attachments.js'
+import { capturePhotoNative, hasNativeCamera, hasNativeFilePicker, pickFilesNative } from '../../services/nativePicker.js'
 import { DraftAttachments } from './DraftAttachments.js'
 import { useVoiceInput } from './useVoiceInput.js'
 import { getComposerProximity, useComposerProximity } from '../../services/composerExpansion.js'
@@ -171,6 +172,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
   const fileInputRef = useRef<HTMLInputElement>(null)
   const cameraInputRef = useRef<HTMLInputElement>(null)
   const galleryInputRef = useRef<HTMLInputElement>(null)
+  const pickerBusyRef = useRef(false)
   const [showPanel, setShowPanel] = useState(false)
   const [inputMode, setInputMode] = useState<'text' | 'voice'>('text')
   // 关闭时先播收起动画再卸载
@@ -298,6 +300,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
   type NativeBridge = {
     getRecentPhotos?: (limit: number) => string
     getPhotoData?: (id: string) => string
+    getPhotoDataAsync?: (id: string) => Promise<string>
   }
 
   // 相册缓存：常驻比对，新照片静默进缓存；面板里直接用缓存渲染
@@ -335,9 +338,18 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
   const photoName = (id: string) => `photo_${id}.jpg`
 
   /** 取相册原图并转成 File */
-  const readRecentPhoto = (id: string): File | null => {
+  const readRecentPhoto = async (id: string): Promise<File | null> => {
     const bridge = (window as unknown as { AndroidMedia?: NativeBridge }).AndroidMedia
-    const dataUri = bridge?.getPhotoData?.(id) ?? ''
+    let dataUri = ''
+    try {
+      if (bridge?.getPhotoDataAsync) {
+        dataUri = (await bridge.getPhotoDataAsync(id)) || ''
+      } else {
+        dataUri = bridge?.getPhotoData?.(id) ?? ''
+      }
+    } catch {
+      dataUri = ''
+    }
     if (!dataUri) {
       return null
     }
@@ -355,7 +367,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
    * 快捷相册支持多选：点一下即加入草稿并开始上传，再点一下取消并移除。
    * 选中态直接由草稿附件推导，删除缩略图后这里也会同步取消。
    */
-  const toggleRecentPhoto = (id: string) => {
+  const toggleRecentPhoto = async (id: string) => {
     if (useChatStore.getState().importingHistory || !clientReady()) {
       return
     }
@@ -365,10 +377,13 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
       removeDraftAttachment(sessionId, picked.id)
       return
     }
-    const file = readRecentPhoto(id)
+    const file = await readRecentPhoto(id)
     if (!file) {
       // 相册里存在已被删除的残留条目，缩略图还在但原图读不到
       showToast({ key: 'photoReadFailed' })
+      return
+    }
+    if (useChatStore.getState().importingHistory) {
       return
     }
     const error = addDraftFiles(sessionId, [file], useSettings.getState().apiKey ?? '')
@@ -403,6 +418,32 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     }
     addFiles(files)
   }
+
+  const openNativePicker = async (mode: 'camera' | 'files') => {
+    if (pickerBusyRef.current) {
+      return true
+    }
+    if (mode === 'camera' ? !hasNativeCamera() : !hasNativeFilePicker()) {
+      return false
+    }
+    pickerBusyRef.current = true
+    try {
+      const files =
+        mode === 'camera' ? await capturePhotoNative() : await pickFilesNative(ACCEPTED_EXTS)
+      if (files && files.length > 0) {
+        acceptFiles(files)
+      }
+    } catch (error) {
+      console.error('原生选择器失败', error)
+      showToast({
+        key: mode === 'camera' ? 'attachCameraFailed' : 'attachFileFailed',
+        type: 'error',
+      })
+    } finally {
+      pickerBusyRef.current = false
+    }
+    return true
+  }
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const wrapperRef = useRef<HTMLDivElement>(null)
   const textareaWrapperRef = useRef<HTMLDivElement>(null)
@@ -411,6 +452,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
   const togglesRef = useRef<HTMLDivElement>(null)
   const [inputFocused, setInputFocused] = useState(false)
   const [voiceCancelArmed, setVoiceCancelArmed] = useState(false)
+  const [togglesFade, setTogglesFade] = useState({ left: false, right: false })
   const readNativeModifiers = () => {
     try {
       const mask = Number(
@@ -434,6 +476,9 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     }
   }
   const imeAnchorRafRef = useRef(0)
+  const imeMirrorRef = useRef<HTMLDivElement | null>(null)
+  const imeMarkerRef = useRef<HTMLSpanElement | null>(null)
+  const imeMirrorStyleRef = useRef('')
   const reportImeCursorAnchor = useCallback(() => {
     if (imeAnchorRafRef.current) {
       return
@@ -460,32 +505,58 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
       }
       try {
         const style = getComputedStyle(ta)
-        const mirror = document.createElement('div')
-        mirror.setAttribute('aria-hidden', 'true')
-        mirror.style.cssText =
-          'position:fixed;left:0;top:0;visibility:hidden;pointer-events:none;white-space:pre-wrap;overflow-wrap:break-word;'
-        mirror.style.font = style.font
-        mirror.style.fontFamily = style.fontFamily
-        mirror.style.fontSize = style.fontSize
-        mirror.style.fontWeight = style.fontWeight
-        mirror.style.letterSpacing = style.letterSpacing
-        mirror.style.lineHeight = style.lineHeight
-        mirror.style.padding = style.padding
-        mirror.style.border = style.border
-        mirror.style.boxSizing = style.boxSizing
-        mirror.style.width = style.width
-        mirror.style.textAlign = style.textAlign
-        mirror.style.tabSize = style.tabSize
+        let mirror = imeMirrorRef.current
+        if (!mirror) {
+          mirror = document.createElement('div')
+          mirror.setAttribute('aria-hidden', 'true')
+          mirror.style.cssText =
+            'position:fixed;left:0;top:0;visibility:hidden;pointer-events:none;white-space:pre-wrap;overflow-wrap:break-word;'
+          imeMirrorRef.current = mirror
+        }
+        if (!document.body.contains(mirror)) {
+          document.body.appendChild(mirror)
+        }
+        const styleKey = [
+          style.font,
+          style.fontFamily,
+          style.fontSize,
+          style.fontWeight,
+          style.letterSpacing,
+          style.lineHeight,
+          style.padding,
+          style.border,
+          style.boxSizing,
+          style.width,
+          style.textAlign,
+          style.tabSize,
+        ].join('|')
+        if (imeMirrorStyleRef.current !== styleKey) {
+          imeMirrorStyleRef.current = styleKey
+          mirror.style.font = style.font
+          mirror.style.fontFamily = style.fontFamily
+          mirror.style.fontSize = style.fontSize
+          mirror.style.fontWeight = style.fontWeight
+          mirror.style.letterSpacing = style.letterSpacing
+          mirror.style.lineHeight = style.lineHeight
+          mirror.style.padding = style.padding
+          mirror.style.border = style.border
+          mirror.style.boxSizing = style.boxSizing
+          mirror.style.width = style.width
+          mirror.style.textAlign = style.textAlign
+          mirror.style.tabSize = style.tabSize
+        }
         const caret = ta.selectionEnd ?? ta.value.length
         mirror.textContent = ta.value.slice(0, caret)
-        const marker = document.createElement('span')
+        let marker = imeMarkerRef.current
+        if (!marker) {
+          marker = document.createElement('span')
+          imeMarkerRef.current = marker
+        }
         const nextChar = ta.value.charAt(caret)
         marker.textContent = nextChar && nextChar !== '\n' ? nextChar : '\u200b'
         mirror.appendChild(marker)
-        document.body.appendChild(mirror)
         const mirrorRect = mirror.getBoundingClientRect()
         const markerRect = marker.getBoundingClientRect()
-        document.body.removeChild(mirror)
         const taRect = ta.getBoundingClientRect()
         const zoom = getRootZoom()
         const standard = hasStandardZoom()
@@ -544,6 +615,13 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
         window.cancelAnimationFrame(imeAnchorRafRef.current)
         imeAnchorRafRef.current = 0
       }
+      const mirror = imeMirrorRef.current
+      if (mirror) {
+        mirror.remove()
+      }
+      imeMirrorRef.current = null
+      imeMarkerRef.current = null
+      imeMirrorStyleRef.current = ''
     }
   }, [sessionId, reportImeCursorAnchor])
   // 全局滚动/缩放监听只在输入框聚焦时挂载，避免长对话滚动时无谓触发光标重测
@@ -576,6 +654,8 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     rowPadTop: number
     rowPadBottom: number
     rowMarginTop: number
+    compactPadTop: number
+    expandedPadTop: number
   } | null>(null)
   const proximityRef = useRef(getComposerProximity())
   const canCollapseRef = useRef(false)
@@ -591,6 +671,8 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
   const expansionRafRef = useRef(0)
   const expansionLastRef = useRef(0)
   const lastAppliedExpansionRef = useRef(-1)
+  const expansionStaticRef = useRef({ textarea: false, row: false })
+  const expansionPointerRef = useRef(false)
   const inputModeRef = useRef<'text' | 'voice'>('text')
   inputModeRef.current = inputMode
 
@@ -734,6 +816,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     if (!metrics || !textareaWrapper || !row) {
       return
     }
+    const textarea = textareaRef.current
     const p = Math.max(0, Math.min(1, progress))
     const rounded = Math.round(p * 1000) / 1000
     if (rounded === lastAppliedExpansionRef.current) {
@@ -747,21 +830,36 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
       const host = wrapper?.closest('[class*="footer-"]')?.parentElement
       host?.toggleAttribute('data-composer-collapsed', nextCollapsed)
     }
-    textareaWrapper.style.transition = 'none'
-    textareaWrapper.style.overflow = 'hidden'
+    if (!expansionStaticRef.current.textarea) {
+      expansionStaticRef.current.textarea = true
+      textareaWrapper.style.transition = 'none'
+      textareaWrapper.style.overflow = 'hidden'
+    }
     textareaWrapper.style.height = `${(
       metrics.compactH +
       (metrics.expandedH - metrics.compactH) * p
     ).toFixed(2)}px`
-    row.style.transition = 'none'
-    row.style.overflow = 'hidden'
-    row.style.boxSizing = 'border-box'
+    if (textarea) {
+      const paddingTop =
+        metrics.compactPadTop + (metrics.expandedPadTop - metrics.compactPadTop) * p
+      textarea.style.paddingTop = `${Math.max(0, paddingTop).toFixed(2)}px`
+    }
+    if (!expansionStaticRef.current.row) {
+      expansionStaticRef.current.row = true
+      row.style.transition = 'none'
+      row.style.overflow = 'hidden'
+      row.style.boxSizing = 'border-box'
+    }
     row.style.height = `${(metrics.rowH * p).toFixed(2)}px`
     row.style.paddingTop = `${(metrics.rowPadTop * p).toFixed(2)}px`
     row.style.paddingBottom = `${(metrics.rowPadBottom * p).toFixed(2)}px`
     row.style.marginTop = `${(metrics.rowMarginTop * p).toFixed(2)}px`
     row.style.opacity = `${Math.min(1, p * 1.45).toFixed(3)}`
-    row.style.pointerEvents = p < 0.9 ? 'none' : ''
+    const pointerDisabled = p < 0.9
+    if (pointerDisabled !== expansionPointerRef.current) {
+      expansionPointerRef.current = pointerDisabled
+      row.style.pointerEvents = pointerDisabled ? 'none' : ''
+    }
   }, [])
 
   // 用阻尼弹簧逐帧驱动展开/收起，避免滚动过程中频繁重启 CSS 过渡造成卡顿
@@ -834,9 +932,12 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     const mirrorStyle = getComputedStyle(mirror)
     const lineHeight = parseFloat(mirrorStyle.lineHeight) || (isMobile ? 25 : 23)
     const paddingTop = parseFloat(mirrorStyle.paddingTop) || 12
-    const voiceMode = inputModeRef.current === 'voice'
-    const compactH = voiceMode ? 56 : Math.round(lineHeight + paddingTop + 12)
-    const expandedH = voiceMode ? 56 : Math.max(compactH, mirror.offsetHeight)
+    // 文字与语音模式共用同一套高度，切换时输入框高度保持不变
+    const minMirror = parseFloat(mirrorStyle.minHeight) || Math.round(lineHeight * 2 + paddingTop)
+    const compactH = Math.max(56, Math.round(lineHeight + paddingTop + 12), minMirror)
+    const expandedH = Math.max(compactH, mirror.offsetHeight)
+    const expandedPadTop = Math.max(0, paddingTop)
+    const compactPadTop = Math.max(0, (compactH - lineHeight) / 2)
     const previous = expansionMetricsRef.current
     const captureRow = !previous || previous.rowH <= 0
     if (captureRow) {
@@ -851,11 +952,15 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
         rowPadTop: parseFloat(rowStyle.paddingTop) || 0,
         rowPadBottom: parseFloat(rowStyle.paddingBottom) || 0,
         rowMarginTop: parseFloat(rowStyle.marginTop) || 0,
+        compactPadTop,
+        expandedPadTop,
       }
       return
     }
     previous.compactH = compactH
     previous.expandedH = expandedH
+    previous.compactPadTop = compactPadTop
+    previous.expandedPadTop = expandedPadTop
     // 尺寸基准变化后即使展开进度仍是 1 也要重新写入高度（如文字/语音模式切换）
     lastAppliedExpansionRef.current = -1
   }, [isMobile])
@@ -1331,6 +1436,31 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
+  useEffect(() => {
+    const el = togglesRef.current
+    if (!el) {
+      return
+    }
+    const update = () => {
+      const left = el.scrollLeft > 2
+      const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2
+      setTogglesFade((prev) => (prev.left === left && prev.right === right ? prev : { left, right }))
+    }
+    update()
+    el.addEventListener('scroll', update, { passive: true })
+    let observer: ResizeObserver | undefined
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(update)
+      observer.observe(el)
+    }
+    window.addEventListener('resize', update)
+    return () => {
+      el.removeEventListener('scroll', update)
+      observer?.disconnect()
+      window.removeEventListener('resize', update)
+    }
+  }, [thinking, search, t])
+
   return (
     <div
       ref={wrapperRef}
@@ -1465,7 +1595,13 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
       </div>
       <div ref={functionRowRef} className={clsx(styles.functionRow, inputMode === 'voice' && styles.voiceModeRow)}>
         {/* 深度思考 / 智能搜索开关，tooltip 在按钮上方 */}
-        <div ref={togglesRef} className={styles.toggles}>
+        <div
+          ref={togglesRef}
+          className={styles.toggles}
+          data-ds-no-swipe=""
+          data-fade-left={togglesFade.left ? 'true' : undefined}
+          data-fade-right={togglesFade.right ? 'true' : undefined}
+        >
           <Tooltip content={t('deactivatedThinkTooltip')}>
             <button
               type="button"
@@ -1697,7 +1833,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
                     )}
                     onClick={() => {
                       if (!tourActive) {
-                        toggleRecentPhoto(photo.id)
+                        void toggleRecentPhoto(photo.id)
                       }
                     }}
                   >
@@ -1716,6 +1852,10 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
               className={styles.attachAction}
               onClick={() => {
                 closePanel()
+                if (hasNativeCamera()) {
+                  void openNativePicker('camera')
+                  return
+                }
                 cameraInputRef.current?.click()
               }}
             >
@@ -1742,6 +1882,10 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
               className={styles.attachAction}
               onClick={() => {
                 closePanel()
+                if (hasNativeFilePicker()) {
+                  void openNativePicker('files')
+                  return
+                }
                 fileInputRef.current?.click()
               }}
             >

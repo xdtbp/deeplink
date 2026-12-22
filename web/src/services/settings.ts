@@ -419,7 +419,6 @@ const initialSourceModels = (): Record<string, string> => {
 /** 字号缩放档位：小 / 标准 / 大 / 特大（整体比旧版更小一档） */
 /** 字体大小 7 档（对齐参考项目：标准为第 3 档，即索引 2） */
 export const FONT_SCALE_STEPS = [0.91, 0.95, 1.0, 1.1, 1.19, 1.365, 1.52] as const
-export const FONT_SCALES = FONT_SCALE_STEPS
 export const DEFAULT_FONT_STEP = 2
 export const fontStepForScale = (scale: number): number => {
   let best = DEFAULT_FONT_STEP
@@ -640,39 +639,6 @@ export const setThinkingDisplay = (thinkingDisplay: ThinkingDisplay) => {
 export const setLiquidGlass = (liquidGlass: boolean) => {
   write(KEYS.liquidGlass, String(liquidGlass))
   useSettings.setState({ liquidGlass })
-}
-
-export const setLiquidGlassControl = (key: LiquidGlassControlKey, visible: boolean) => {
-  const next = { ...useSettings.getState().liquidGlassControls, [key]: visible }
-  write(KEYS.liquidGlassControls, JSON.stringify(next))
-  useSettings.setState({ liquidGlassControls: next })
-  applyLiquidGlassRootAttributes()
-}
-
-export const setLiquidGlassParam = (
-  control: LiquidGlassControlKey,
-  key: LiquidGlassParamKey,
-  value: number
-) => {
-  if (!Number.isFinite(value)) return
-  const def = LIQUID_GLASS_PARAM_DEFS[key]
-  const clamped = Math.min(def.max, Math.max(def.min, value))
-  const current = useSettings.getState().liquidGlassParams
-  const next: LiquidGlassControlParams = {
-    ...current,
-    [control]: { ...current[control], [key]: clamped },
-  }
-  write(KEYS.liquidGlassParams, JSON.stringify(next))
-  useSettings.setState({ liquidGlassParams: next })
-  applyLiquidGlassRootAttributes()
-}
-
-export const resetLiquidGlassParams = (control: LiquidGlassControlKey) => {
-  const current = useSettings.getState().liquidGlassParams
-  const next: LiquidGlassControlParams = { ...current, [control]: defaultLiquidGlassParams(control) }
-  write(KEYS.liquidGlassParams, JSON.stringify(next))
-  useSettings.setState({ liquidGlassParams: next })
-  applyLiquidGlassRootAttributes()
 }
 
 export const applyLiquidGlassRootAttributes = () => {

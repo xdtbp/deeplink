@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { LinkedMessage, TranslationMessage } from '../i18n/index.js'
 import { uploadFile } from './api/client.js'
+import { ocrImage } from './api/ocr.js'
 import { classifyApiError, getUploadErrorInfo, isRetryableApiError } from './api/errors.js'
 import type { FilePurpose } from './api/types.js'
 import { ACCEPT_FILE_EXTS } from './uploadExts.js'
@@ -148,7 +149,7 @@ const enqueueUpload = (
  */
 export type UploadTask =
   | { status: 'uploading' }
-  | { status: 'done'; serverId: string; storageId?: string | null }
+  | { status: 'done'; serverId: string; storageId?: string | null; ocrText?: string }
   | { status: 'error'; error: TranslationMessage; retryable: boolean }
 
 type UploadState = { tasks: Record<string, UploadTask> }
@@ -194,6 +195,48 @@ export const uploadAttachment = (
       setTask(id, { status: 'done', serverId, storageId })
       return serverId
     })
+    .catch((error: unknown) => {
+      if (controller.signal.aborted) {
+        setTask(id, null)
+      } else {
+        setTask(id, {
+          status: 'error',
+          error: describeUploadError(error),
+          retryable: isRetryableApiError(error),
+        })
+        const notice = describeUploadQuota(error)
+        if (notice) {
+          for (const listener of noticeListeners) {
+            listener(notice)
+          }
+        }
+      }
+      throw error
+    })
+    .finally(() => pending.delete(id))
+  pending.set(id, { promise, controller })
+  return promise
+}
+
+/** Pro 模型图片：不传 Files API，直接走 OCR API 识别文字并记为完成 */
+export const uploadImageForProOcr = (
+  apiKey: string,
+  id: string,
+  blob: Blob,
+  name: string
+): Promise<string> => {
+  const current = pending.get(id)
+  if (current) {
+    return current.promise
+  }
+  const controller = new AbortController()
+  setTask(id, { status: 'uploading' })
+  const promise = (async () => {
+    const imageFile = blob instanceof File ? blob : new File([blob], name, { type: blob.type || 'image/png' })
+    const text = await ocrImage(apiKey, imageFile, controller.signal)
+    setTask(id, { status: 'done', serverId: '', ocrText: text })
+    return ''
+  })()
     .catch((error: unknown) => {
       if (controller.signal.aborted) {
         setTask(id, null)

@@ -2,6 +2,8 @@
   position: relative;
   display: flex;
   align-items: center;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 40px;
   box-sizing: border-box;
   height: 40px;
   padding: 9px 6px 9px 10px;
@@ -48,12 +50,13 @@
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  width: 18px;
-  height: 18px;
-  margin-right: 8px;
-  border: 1.5px solid var(--dsw-alias-border-l2);
-  border-radius: 6px;
+  width: 20px;
+  height: 20px;
+  margin-right: 10px;
+  border: 1.5px solid var(--dsw-alias-label-tertiary);
+  border-radius: 50%;
   color: #fff;
+  opacity: 0.75;
   transition:
     background-color var(--ds-transition-duration) var(--ds-ease-in-out),
     border-color var(--ds-transition-duration) var(--ds-ease-in-out),
@@ -65,6 +68,7 @@
   border-color: var(--dsw-alias-button-primary-fill);
   background-color: var(--dsw-alias-button-primary-fill);
   box-shadow: 0 2px 6px rgba(60, 110, 255, 0.28);
+  opacity: 1;
 }
 
 .title {

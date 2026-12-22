@@ -1,0 +1,2218 @@
+package dev.mygo
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.Application
+import android.content.ClipData
+import android.content.ComponentCallbacks
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Rect
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.provider.Settings
+import android.util.Base64
+import android.view.ActionMode
+import android.view.KeyEvent
+import android.view.Menu
+import android.view.MenuItem
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.view.Window
+import android.view.inputmethod.CursorAnchorInfo
+import android.view.inputmethod.InputMethodManager
+import android.webkit.JavascriptInterface
+import android.webkit.MimeTypeMap
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.OnBackPressedDispatcherOwner
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.BufferedWriter
+import java.io.FileOutputStream
+import java.io.OutputStreamWriter
+import android.widget.Toast
+import java.util.concurrent.Executors
+import kotlin.math.abs
+
+class DsNativePlugin : MyGoPlugin {
+    private val io = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private var hookedActivity: Activity? = null
+
+    /* ---------- key / IME state ---------- */
+    private var composerNewlineActionEnabled = false
+    private var composerTextFocused = false
+    private var composerInputActive = false
+    private var hardwareModifiersMask = 0
+    private var keyTestActive = false
+    private var keyFloatActive = false
+    private var lastForwardedKeyStamp = Long.MIN_VALUE
+
+    @Volatile
+    private var cachedImePackage = ""
+
+    @Volatile
+    private var cachedImePackageAt = 0L
+
+    private var imeAnchorValid = false
+    private var imeAnchorX = 0f
+    private var imeAnchorY = 0f
+    private var imeAnchorTop = 0f
+    private var imeAnchorBottom = 0f
+    private var imeAnchorSelStart = 0
+    private var imeAnchorSelEnd = 0
+
+    /* ---------- hardware Enter / WeChat Shift state ---------- */
+    private var swallowedEnterDownTime = Long.MIN_VALUE
+    private var swallowedEnterUpTime = Long.MIN_VALUE
+    private var wechatShiftKeyCode = 0
+    private var wechatShiftSolo = false
+    private var startingActionMode = false
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var lastSystemDark: Boolean? = null
+    private var imeDecor: View? = null
+    private var imeListener: ViewTreeObserver.OnGlobalLayoutListener? = null
+    private var lastImeCss = -1
+
+    /* ---------- native picker / camera ---------- */
+    private val pickerLock = Any()
+    private var pickerStateJson = "{\"state\":\"idle\"}"
+
+    /* ---------- offscreen share image render ---------- */
+    private var shareRenderWebView: WebView? = null
+    private var shareRenderPayload = ""
+    private var shareRenderToken = 0
+    private var shareRenderTimeout: Runnable? = null
+    private val shareMaxHeightPx = 24000
+    private var pendingAlbumBytes: ByteArray? = null
+    private var pendingAlbumName = ""
+
+    /* ---------- legacy WebView storage migration ---------- */
+    @Volatile
+    private var legacyStarted = false
+
+    @Volatile
+    private var legacyState = "idle"
+
+    @Volatile
+    private var legacyError = ""
+
+    private var legacyWebView: WebView? = null
+    private var legacyFileStream: FileOutputStream? = null
+    private val legacyWriters = HashMap<String, BufferedWriter>()
+    @Volatile
+    private var legacyProgress = 0
+    private var legacyFileIndex = 0
+    private var legacyFileMeta: JSONObject? = null
+    private var legacyLocalCount = 0
+    private val legacyStoreCounts = LinkedHashMap<String, Int>()
+    private val legacyLock = Any()
+
+    private val imeAnchorHeartbeat = object : Runnable {
+        override fun run() {
+            if (!composerInputActive || !imeAnchorValid) {
+                return
+            }
+            applyImeCursorAnchor()
+            main.postDelayed(this, 24)
+        }
+    }
+
+    init {
+        try {
+            val app = PluginHost.context.applicationContext as? Application
+            app?.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+                override fun onActivityStarted(activity: Activity) {}
+                override fun onActivityResumed(activity: Activity) {
+                    installForActivity(activity)
+                    startLegacyWebMigration(activity)
+                }
+
+                override fun onActivityPaused(activity: Activity) {
+                    if (activity === hookedActivity) {
+                        main.removeCallbacks(imeAnchorHeartbeat)
+                        if (hardwareModifiersMask != 0) {
+                            hardwareModifiersMask = 0
+                            emitModifiers()
+                        }
+                    }
+                }
+
+                override fun onActivityStopped(activity: Activity) {}
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+                override fun onActivityDestroyed(activity: Activity) {
+                    if (activity === hookedActivity) {
+                        main.removeCallbacks(imeAnchorHeartbeat)
+                        cleanupShareRender()
+                        hookedActivity = null
+                        removeImeListener()
+                    }
+                    val web = legacyWebView
+                    if (web != null && legacyState == "running") {
+                        try {
+                            (web.parent as? ViewGroup)?.removeView(web)
+                            web.destroy()
+                        } catch (_: Exception) {
+                        }
+                        legacyWebView = null
+                        legacyStarted = false
+                        legacyState = "idle"
+                    }
+                }
+            })
+        } catch (_: Exception) {
+        }
+        try {
+            val app = PluginHost.context.applicationContext
+            lastSystemDark = (app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+            app.registerComponentCallbacks(object : ComponentCallbacks {
+                override fun onConfigurationChanged(newConfig: Configuration) {
+                    val dark = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                        Configuration.UI_MODE_NIGHT_YES
+                    if (lastSystemDark != dark) {
+                        lastSystemDark = dark
+                        try {
+                            PluginHost.emit("dsnative", "systemDark", dark)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+
+                override fun onLowMemory() {}
+            })
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun call(method: String, args: JSONObject, reply: PluginReply) {
+        when (method) {
+            "listPhotos" -> io.execute { listPhotos(args, reply) }
+            "photoPreview" -> io.execute { photoPreview(args, reply) }
+            "photoData" -> io.execute { photoData(args, reply) }
+            "openFile" -> openFile(args, reply)
+            "installApk" -> installApk(args, reply)
+            "canInstallApk" -> canInstallApk(reply)
+            "openInstallSettings" -> openInstallSettings(reply)
+            "installBack" -> installBack(reply)
+            "legacyWebState" -> legacyWebState(reply)
+            "legacyWebCleanup" -> legacyWebCleanup(reply)
+            "capturePhoto" -> capturePhoto(args, reply)
+            "pickFiles" -> pickFiles(args, reply)
+            "pickerState" -> pickerState(reply)
+            "pickerReset" -> {
+                pickerReset()
+                reply.success(true)
+            }
+            "moveToBack" -> {
+                val activity = PluginHost.activity
+                if (activity == null) {
+                    reply.failure(PluginFailure("NoActivity", "activity not ready"))
+                } else {
+                    main.post { activity.moveTaskToBack(true) }
+                    reply.success(true)
+                }
+            }
+            "saveImageToAlbum" -> io.execute { saveImageToAlbum(args, reply) }
+            "renderShareImage" -> renderShareImage(args, reply)
+            "saveDownload" -> io.execute { saveDownload(args, reply) }
+            "shareText" -> shareText(args, reply)
+            "wakeBegin" -> wakeBegin(reply)
+            "wakeEnd" -> wakeEnd(reply)
+            "setWebViewDebug" -> setWebViewDebug(args, reply)
+            "isSystemDark" -> isSystemDark(reply)
+            "setComposerState" -> setComposerState(args, reply)
+            "setKeyMonitor" -> setKeyMonitor(args, reply)
+            "updateImeCursorAnchor" -> updateImeCursorAnchor(args, reply)
+            "getKeyState" -> reply.success(JSONObject().put("mask", hardwareModifiersMask))
+            else -> reply.failure(PluginFailure("NoMethod", method))
+        }
+    }
+
+    /* ---------- setup / lifecycle ---------- */
+
+    private fun removeImeListener() {
+        try {
+            imeDecor?.let { decor ->
+                imeListener?.let { decor.viewTreeObserver.removeOnGlobalLayoutListener(it) }
+            }
+        } catch (_: Exception) {
+        }
+        imeDecor = null
+        imeListener = null
+        lastImeCss = -1
+    }
+
+    private fun attachImeListener(activity: Activity) {
+        val decor = activity.window?.decorView ?: return
+        if (decor === imeDecor) {
+            return
+        }
+        removeImeListener()
+        val density = activity.resources.displayMetrics.density.coerceAtLeast(0.1f)
+        val listener = ViewTreeObserver.OnGlobalLayoutListener {
+            try {
+                val insets = ViewCompat.getRootWindowInsets(decor)
+                val imePx = insets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+                val css = Math.round(imePx / density)
+                if (css != lastImeCss) {
+                    lastImeCss = css
+                    PluginHost.emit("dsnative", "imeHeight", css)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        decor.viewTreeObserver.addOnGlobalLayoutListener(listener)
+        imeDecor = decor
+        imeListener = listener
+    }
+
+    private fun installForActivity(activity: Activity) {
+        attachImeListener(activity)
+        try {
+            val window: Window = activity.window ?: return
+            if (window.callback !is KeyWindowCallback) {
+                window.callback = KeyWindowCallback(window.callback)
+            }
+        } catch (_: Exception) {
+        }
+        if (activity !== hookedActivity) {
+            hookedActivity = activity
+            val owner = activity as? OnBackPressedDispatcherOwner
+            if (owner != null) {
+                owner.onBackPressedDispatcher.addCallback(
+                    activity,
+                    object : OnBackPressedCallback(true) {
+                        override fun handleOnBackPressed() {
+                            PluginHost.emit("dsnative", "back", null)
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    private fun installBack(reply: PluginReply) {
+        val activity = PluginHost.activity
+        if (activity == null) {
+            reply.failure(PluginFailure("NoActivity", "activity not ready"))
+            return
+        }
+        installForActivity(activity)
+        reply.success(null)
+    }
+
+    /* ---------- composer / key / IME plugin methods ---------- */
+
+    private fun setComposerState(args: JSONObject, reply: PluginReply) {
+        composerNewlineActionEnabled = args.optBoolean("newlineEnabled", false)
+        composerTextFocused = args.optBoolean("textFocused", false)
+        composerInputActive = args.optBoolean("inputActive", false)
+        main.removeCallbacks(imeAnchorHeartbeat)
+        if (composerInputActive && imeAnchorValid) {
+            main.post(imeAnchorHeartbeat)
+        }
+        reply.success(null)
+    }
+
+    private fun setKeyMonitor(args: JSONObject, reply: PluginReply) {
+        keyTestActive = args.optBoolean("keyTest", false)
+        keyFloatActive = args.optBoolean("keyFloat", false)
+        if (keyTestActive || keyFloatActive) {
+            lastForwardedKeyStamp = Long.MIN_VALUE
+        }
+        reply.success(null)
+    }
+
+    private fun updateImeCursorAnchor(args: JSONObject, reply: PluginReply) {
+        val x = args.optDouble("x", Double.NaN)
+        val y = args.optDouble("y", Double.NaN)
+        val top = args.optDouble("top", Double.NaN)
+        val bottom = args.optDouble("bottom", Double.NaN)
+        if (!x.isFinite() || !y.isFinite() || !top.isFinite() || !bottom.isFinite()) {
+            reply.success(null)
+            return
+        }
+        imeAnchorX = x.toFloat()
+        imeAnchorY = y.toFloat()
+        imeAnchorTop = top.toFloat()
+        imeAnchorBottom = bottom.toFloat()
+        imeAnchorSelStart = args.optInt("selectionStart", 0)
+        imeAnchorSelEnd = args.optInt("selectionEnd", 0)
+        imeAnchorValid = true
+        if (!composerInputActive) {
+            reply.success(null)
+            return
+        }
+        applyImeCursorAnchor()
+        main.removeCallbacks(imeAnchorHeartbeat)
+        main.postDelayed(imeAnchorHeartbeat, 24)
+        reply.success(null)
+    }
+
+    private fun applyImeCursorAnchor() {
+        if (!imeAnchorValid || !composerInputActive) {
+            return
+        }
+        val activity = hookedActivity ?: PluginHost.activity ?: return
+        val web = findWebView(activity) ?: return
+        try {
+            val loc = IntArray(2)
+            web.getLocationOnScreen(loc)
+            val builder = CursorAnchorInfo.Builder()
+            builder.setMatrix(Matrix())
+            if (imeAnchorSelStart >= 0 && imeAnchorSelEnd >= imeAnchorSelStart) {
+                builder.setSelectionRange(imeAnchorSelStart, imeAnchorSelEnd)
+            }
+            builder.setInsertionMarkerLocation(
+                loc[0] + imeAnchorX,
+                loc[1] + imeAnchorY,
+                loc[1] + imeAnchorTop,
+                loc[1] + imeAnchorBottom,
+                1,
+            )
+            val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.updateCursorAnchorInfo(web, builder.build())
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun findWebView(activity: Activity): WebView? {
+        val root = activity.window?.decorView ?: return null
+        val found = ArrayList<WebView>()
+        fun walk(view: View) {
+            if (view is WebView) {
+                found.add(view)
+                return
+            }
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) {
+                    walk(view.getChildAt(i))
+                }
+            }
+        }
+        try {
+            walk(root)
+        } catch (_: Exception) {
+        }
+        return found.firstOrNull { it.isShown && it.width > 0 && it.height > 0 && it.windowToken != null }
+            ?: found.firstOrNull { it.windowToken != null }
+    }
+
+    /* ---------- key routing (parity with legacy MainActivity / DsWebView) ---------- */
+
+    private inner class KeyWindowCallback(val base: Window.Callback) : Window.Callback by base {
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            currentBaseCallback = base
+            return dispatchHardwareKey(event)
+        }
+
+        override fun onWindowStartingActionMode(callback: ActionMode.Callback?): ActionMode? {
+            if (callback == null) {
+                return base.onWindowStartingActionMode(null)
+            }
+            return startWrappedActionMode(callback, 0)
+        }
+
+        override fun onWindowStartingActionMode(callback: ActionMode.Callback?, type: Int): ActionMode? {
+            if (callback == null) {
+                return base.onWindowStartingActionMode(null, type)
+            }
+            return startWrappedActionMode(callback, type)
+        }
+    }
+
+    private fun startWrappedActionMode(callback: ActionMode.Callback, type: Int): ActionMode? {
+        if (startingActionMode) {
+            return null
+        }
+        val wrapped = wrapActionMode(callback) ?: return null
+        val activity = hookedActivity ?: PluginHost.activity ?: return null
+        startingActionMode = true
+        try {
+            val direct = try {
+                if (type == 0) baseStartActionMode(activity, wrapped, 0) else baseStartActionMode(activity, wrapped, type)
+            } catch (_: Exception) {
+                null
+            }
+            return direct
+        } finally {
+            startingActionMode = false
+        }
+    }
+
+    private fun baseStartActionMode(activity: Activity, callback: ActionMode.Callback, type: Int): ActionMode? {
+        return activity.startActionMode(callback, type)
+    }
+
+    private fun wrapActionMode(callback: ActionMode.Callback?): ActionMode.Callback? {
+        if (callback == null) {
+            return null
+        }
+        return object : ActionMode.Callback2() {
+            override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+                val source = callback
+                if (source is ActionMode.Callback2) {
+                    source.onGetContentRect(mode, view, outRect)
+                } else {
+                    super.onGetContentRect(mode, view, outRect)
+                }
+            }
+
+            private fun syncNewlineItem(menu: Menu): Boolean {
+                val show = composerNewlineActionEnabled && composerTextFocused
+                val existing = menu.findItem(NEWLINE_MENU_ID)
+                if (show) {
+                    if (existing == null) {
+                        menu.add(Menu.NONE, NEWLINE_MENU_ID, Menu.NONE, "换行")
+                        return true
+                    }
+                    if (!existing.isVisible) {
+                        existing.isVisible = true
+                        return true
+                    }
+                } else if (existing != null && existing.isVisible) {
+                    existing.isVisible = false
+                    return true
+                }
+                return false
+            }
+
+            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                val created = callback.onCreateActionMode(mode, menu)
+                if (created) {
+                    syncNewlineItem(menu)
+                }
+                return created
+            }
+
+            override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+                val changed = callback.onPrepareActionMode(mode, menu)
+                val itemChanged = syncNewlineItem(menu)
+                return changed || itemChanged
+            }
+
+            override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                if (item.itemId == NEWLINE_MENU_ID) {
+                    PluginHost.emit("dsnative", "insertNewline", null)
+                    mode.finish()
+                    return true
+                }
+                return callback.onActionItemClicked(mode, item)
+            }
+
+            override fun onDestroyActionMode(mode: ActionMode) {
+                callback.onDestroyActionMode(mode)
+            }
+        }
+    }
+
+    private fun dispatchHardwareKey(event: KeyEvent): Boolean {
+        updateHardwareModifiers(event)
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+                try {
+                    PluginHost.emit("dsnative", "back", null)
+                } catch (_: Exception) {
+                }
+            }
+            return true
+        }
+        forwardKeyTestEvent(event)
+        if (handleWeChatShiftKey(event)) {
+            return true
+        }
+        markWeChatShiftCombo(event)
+        val shiftHeld = event.isShiftPressed || (hardwareModifiersMask and 2) != 0
+        val passShiftEnter = shiftHeld && !isWeChatInputMethod()
+        if (isHardwareEnter(event) && !passShiftEnter) {
+            updateHardwareModifiers(event)
+            if (handleHardwareEnterShortcut(event)) {
+                return true
+            }
+        }
+        val action = event.action
+        val shouldNormalize = (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP) &&
+            (event.deviceId > 0 || event.source != 0 || event.flags != 0) &&
+            !isNativeHardwareKeyIme() &&
+            (composerInputActive || (!event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed))
+        val superEvent = if (shouldNormalize) {
+            KeyEvent(
+                event.downTime,
+                event.eventTime,
+                action,
+                event.keyCode,
+                event.repeatCount,
+                event.metaState,
+                -1,
+                0,
+                0,
+                0,
+            )
+        } else {
+            event
+        }
+        return baseDispatchKeyEvent(superEvent)
+    }
+
+    private var currentBaseCallback: Window.Callback? = null
+
+    private fun baseDispatchKeyEvent(event: KeyEvent): Boolean {
+        val activity = hookedActivity ?: PluginHost.activity ?: return false
+        val cb = currentBaseCallback ?: activity
+        return cb.dispatchKeyEvent(event)
+    }
+
+    private fun updateHardwareModifiers(event: KeyEvent) {
+        val action = event.action
+        if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) {
+            return
+        }
+        val before = hardwareModifiersMask
+        val modifierBit = when (event.keyCode) {
+            KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT -> 1
+            KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT -> 2
+            KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_ALT_RIGHT -> 4
+            KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_META_RIGHT -> 8
+            else -> 0
+        }
+        if (modifierBit != 0) {
+            hardwareModifiersMask = if (action == KeyEvent.ACTION_DOWN) {
+                hardwareModifiersMask or modifierBit
+            } else {
+                hardwareModifiersMask and modifierBit.inv()
+            }
+        } else {
+            val meta = event.metaState
+            var bits = 0
+            if (meta and KeyEvent.META_CTRL_ON != 0) bits = bits or 1
+            if (meta and KeyEvent.META_SHIFT_ON != 0) bits = bits or 2
+            if (meta and KeyEvent.META_ALT_ON != 0) bits = bits or 4
+            if (meta and KeyEvent.META_META_ON != 0) bits = bits or 8
+            hardwareModifiersMask = hardwareModifiersMask or bits
+        }
+        if (hardwareModifiersMask != before) {
+            emitModifiers()
+        }
+    }
+
+    private fun emitModifiers() {
+        try {
+            PluginHost.emit("dsnative", "modifiers", hardwareModifiersMask)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun forwardKeyTestEvent(event: KeyEvent) {
+        if (!(keyTestActive || keyFloatActive)) {
+            return
+        }
+        val action = event.action
+        if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) {
+            return
+        }
+        val stamp = event.eventTime * 4 + action
+        if (stamp == lastForwardedKeyStamp) {
+            return
+        }
+        lastForwardedKeyStamp = stamp
+        try {
+            val unicode = try {
+                event.getUnicodeChar(event.metaState)
+            } catch (_: Exception) {
+                0
+            }
+            val payload = JSONObject()
+                .put("action", action)
+                .put("keyCode", event.keyCode)
+                .put("keyCodeName", KeyEvent.keyCodeToString(event.keyCode))
+                .put("scanCode", event.scanCode)
+                .put("metaState", event.metaState)
+                .put("ctrl", event.isCtrlPressed || (hardwareModifiersMask and 1) != 0)
+                .put("shift", event.isShiftPressed || (hardwareModifiersMask and 2) != 0)
+                .put("alt", event.isAltPressed || (hardwareModifiersMask and 4) != 0)
+                .put("meta", event.isMetaPressed || (hardwareModifiersMask and 8) != 0)
+                .put("repeatCount", event.repeatCount)
+                .put("eventTime", event.eventTime)
+                .put("deviceId", event.deviceId)
+                .put("unicodeChar", unicode)
+            PluginHost.emit("dsnative", "nativeKey", payload)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun isHardwareShift(event: KeyEvent): Boolean =
+        event.keyCode == KeyEvent.KEYCODE_SHIFT_LEFT || event.keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT
+
+    private fun isHardwareEnter(event: KeyEvent): Boolean =
+        event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+
+    private fun currentInputMethodPackage(): String {
+        val now = SystemClock.uptimeMillis()
+        val cached = cachedImePackage
+        if (cached.isNotEmpty() && now - cachedImePackageAt < 1000L) {
+            return cached
+        }
+        var pkg = ""
+        try {
+            val id = Settings.Secure.getString(
+                PluginHost.context.contentResolver,
+                Settings.Secure.DEFAULT_INPUT_METHOD,
+            )
+            pkg = id?.substringBefore('/') ?: ""
+        } catch (_: Exception) {
+        }
+        if (pkg.isEmpty()) {
+            try {
+                val imm = PluginHost.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                val info = if (Build.VERSION.SDK_INT >= 34) imm?.currentInputMethodInfo else null
+                pkg = (info?.id ?: "").substringBefore('/')
+            } catch (_: Exception) {
+            }
+        }
+        cachedImePackage = pkg
+        cachedImePackageAt = now
+        return pkg
+    }
+
+    private fun isWeChatInputMethod(): Boolean {
+        val pkg = currentInputMethodPackage()
+        return pkg.contains("wetype", ignoreCase = true) ||
+            pkg.contains("wechat", ignoreCase = true) ||
+            pkg.contains("wxinput", ignoreCase = true) ||
+            pkg.contains("weixin", ignoreCase = true)
+    }
+
+    private fun isNativeHardwareKeyIme(): Boolean {
+        if (isWeChatInputMethod()) {
+            return true
+        }
+        val pkg = currentInputMethodPackage()
+        return pkg.contains("iflytek", ignoreCase = true) ||
+            pkg.contains("flyime", ignoreCase = true)
+    }
+
+    private fun handleWeChatShiftKey(event: KeyEvent): Boolean {
+        if (!isHardwareShift(event) || !isWeChatInputMethod()) {
+            return false
+        }
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (event.repeatCount == 0) {
+                    wechatShiftKeyCode = event.keyCode
+                    wechatShiftSolo = true
+                }
+                return false
+            }
+            KeyEvent.ACTION_UP -> {
+                if (wechatShiftKeyCode == event.keyCode) {
+                    val solo = wechatShiftSolo
+                    wechatShiftKeyCode = 0
+                    wechatShiftSolo = false
+                    return !solo
+                }
+                return true
+            }
+        }
+        return true
+    }
+
+    private fun markWeChatShiftCombo(event: KeyEvent) {
+        if (wechatShiftKeyCode != 0 &&
+            event.action == KeyEvent.ACTION_DOWN &&
+            !isHardwareShift(event)
+        ) {
+            wechatShiftSolo = false
+        }
+    }
+
+    private fun handleHardwareEnterShortcut(event: KeyEvent): Boolean {
+        if (!isHardwareEnter(event)) {
+            return false
+        }
+        val action = event.action
+        if (action == KeyEvent.ACTION_UP) {
+            if (swallowedEnterUpTime == event.eventTime) {
+                return true
+            }
+            if (swallowedEnterDownTime != Long.MIN_VALUE &&
+                abs(event.eventTime - swallowedEnterDownTime) <= 2000
+            ) {
+                swallowedEnterUpTime = event.eventTime
+                swallowedEnterDownTime = Long.MIN_VALUE
+                return true
+            }
+            return false
+        }
+        if (action != KeyEvent.ACTION_DOWN) {
+            return false
+        }
+        if (swallowedEnterDownTime == event.eventTime) {
+            return true
+        }
+        if (!composerInputActive) {
+            return false
+        }
+        val ctrl = event.isCtrlPressed || (hardwareModifiersMask and 1) != 0
+        val shift = event.isShiftPressed || (hardwareModifiersMask and 2) != 0
+        val alt = event.isAltPressed || (hardwareModifiersMask and 4) != 0
+        val meta = event.isMetaPressed || (hardwareModifiersMask and 8) != 0
+        if ((!ctrl && !shift && !alt) || meta) {
+            swallowedEnterDownTime = Long.MIN_VALUE
+            return false
+        }
+        swallowedEnterDownTime = event.eventTime
+        val payload = JSONObject().put("ctrl", ctrl).put("shift", shift).put("alt", alt)
+        try {
+            PluginHost.emit("dsnative", "hardwareEnter", payload)
+        } catch (_: Exception) {
+        }
+        return true
+    }
+
+    /* ---------- legacy WebView storage migration ---------- */
+
+    private fun legacyBundleDir(): File = File(PluginHost.context.filesDir, "legacy_migration")
+
+    private fun legacyWebState(reply: PluginReply) {
+        var state = legacyState
+        var cleaned = false
+        try {
+            val prefs = PluginHost.context.getSharedPreferences("ds_native_migration", Context.MODE_PRIVATE)
+            cleaned = prefs.getBoolean("web_v1_cleaned", false)
+            if (!legacyStarted && prefs.getBoolean("web_v1_done", false)) {
+                state = "done"
+            }
+        } catch (_: Exception) {
+        }
+        reply.success(
+            JSONObject()
+                .put("state", state)
+                .put("error", legacyError)
+                .put("dir", legacyBundleDir().absolutePath)
+                .put("cleaned", cleaned)
+                .put("progress", legacyProgress),
+        )
+    }
+
+    private fun legacyWebCleanup(reply: PluginReply) {
+        closeLegacyWriters()
+        try {
+            PluginHost.context.getSharedPreferences("ds_native_migration", Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("web_v1_done", true)
+                .putBoolean("web_v1_cleaned", true)
+                .apply()
+        } catch (_: Exception) {
+        }
+        try {
+            legacyBundleDir().deleteRecursively()
+        } catch (_: Exception) {
+        }
+        reply.success(null)
+    }
+
+    private fun legacyAppendLine(name: String, line: String) {
+        try {
+            val writer = legacyWriters[name] ?: run {
+                val f = File(legacyBundleDir(), name)
+                f.parentFile?.mkdirs()
+                BufferedWriter(OutputStreamWriter(FileOutputStream(f, false), Charsets.UTF_8)).also {
+                    legacyWriters[name] = it
+                }
+            }
+            writer.write(line)
+            writer.newLine()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun closeLegacyWriters() {
+        synchronized(legacyLock) {
+            for (writer in legacyWriters.values) {
+                try {
+                    writer.flush()
+                    writer.close()
+                } catch (_: Exception) {
+                }
+            }
+            legacyWriters.clear()
+        }
+    }
+
+    private fun flushLegacyWriters() {
+        synchronized(legacyLock) {
+            for (writer in legacyWriters.values) {
+                try {
+                    writer.flush()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private inner class LegacyReader {
+        @JavascriptInterface
+        fun onLocal(key: String, value: String) {
+            synchronized(legacyLock) {
+                legacyLocalCount += 1
+                legacyAppendLine("local.jsonl", JSONObject().put("k", key).put("v", value).toString())
+            }
+        }
+
+        @JavascriptInterface
+        fun onProgress(value: Int) {
+            legacyProgress = value.coerceIn(0, 100)
+        }
+
+        @JavascriptInterface
+        fun onRecordsStart(store: String) {
+            synchronized(legacyLock) {
+                legacyStoreCounts[store] = 0
+            }
+        }
+
+        @JavascriptInterface
+        fun onRecord(store: String, json: String) {
+            if (store != "sessions" && store != "sessionSummaries") {
+                return
+            }
+            synchronized(legacyLock) {
+                legacyStoreCounts[store] = (legacyStoreCounts[store] ?: 0) + 1
+                legacyAppendLine("$store.jsonl", json)
+            }
+        }
+
+        @JavascriptInterface
+        fun onRecordsEnd(store: String) {
+            flushLegacyWriters()
+        }
+
+        @JavascriptInterface
+        fun onFileStart(id: String, compressedAt: String, mime: String) {
+            synchronized(legacyLock) {
+                try {
+                    legacyFileStream?.close()
+                } catch (_: Exception) {
+                }
+                val index = legacyFileIndex
+                legacyFileIndex += 1
+                val filesDir = File(legacyBundleDir(), "files").apply { mkdirs() }
+                val target = File(filesDir, "$index.bin")
+                legacyFileStream = try {
+                    FileOutputStream(target)
+                } catch (_: Exception) {
+                    null
+                }
+                val meta = JSONObject().put("id", id).put("file", "$index.bin").put("mime", mime)
+                if (compressedAt.isNotEmpty()) {
+                    meta.put("compressedAt", compressedAt.toLongOrNull() ?: 0L)
+                }
+                legacyFileMeta = meta
+            }
+        }
+
+        @JavascriptInterface
+        fun onFileChunk(id: String, chunk: String) {
+            synchronized(legacyLock) {
+                try {
+                    val bytes = Base64.decode(chunk, Base64.DEFAULT)
+                    legacyFileStream?.write(bytes)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onFileEnd(id: String) {
+            synchronized(legacyLock) {
+                val stream = legacyFileStream
+                legacyFileStream = null
+                var size = 0L
+                try {
+                    stream?.flush()
+                    stream?.close()
+                    val meta = legacyFileMeta
+                    val fileName = meta?.optString("file") ?: ""
+                    if (fileName.isNotEmpty()) {
+                        val f = File(File(legacyBundleDir(), "files"), fileName)
+                        size = if (f.isFile) f.length() else 0L
+                        if (f.isFile && size > 0) {
+                            meta?.put("size", size)
+                            legacyAppendLine("filesMeta.jsonl", meta.toString())
+                        } else {
+                            f.delete()
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+                legacyFileMeta = null
+            }
+        }
+
+        @JavascriptInterface
+        fun onDone(error: String) {
+            synchronized(legacyLock) {
+                try {
+                    legacyFileStream?.close()
+                } catch (_: Exception) {
+                }
+                legacyFileStream = null
+                closeLegacyWriters()
+                legacyError = error
+                legacyState = if (error.isEmpty()) "done" else "error"
+                val stores = JSONObject()
+                for ((k, v) in legacyStoreCounts) {
+                    stores.put(k, v)
+                }
+                legacyProgress = 100
+                val manifest = JSONObject()
+                    .put("error", error)
+                    .put("localCount", legacyLocalCount)
+                    .put("stores", stores)
+                    .put("files", legacyAppendFileCount())
+                    .put("hasData", legacyLocalCount > 0 || legacyStoreCounts.values.any { it > 0 } || legacyAppendFileCount() > 0)
+                try {
+                    File(legacyBundleDir(), "manifest.json").writeText(manifest.toString(), Charsets.UTF_8)
+                } catch (_: Exception) {
+                }
+                // 无论成功还是部分失败都标记原生导出已尝试，避免每次启动重复跑隐藏 WebView
+                try {
+                    PluginHost.context.getSharedPreferences("ds_native_migration", Context.MODE_PRIVATE)
+                        .edit().putBoolean("web_v1_done", true).apply()
+                } catch (_: Exception) {
+                }
+            }
+            main.post {
+                val web = legacyWebView
+                legacyWebView = null
+                if (web != null) {
+                    try {
+                        (web.parent as? ViewGroup)?.removeView(web)
+                        web.destroy()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+    }
+
+    private fun legacyAppendFileCount(): Int {
+        // filesMeta.jsonl 的行数即有效文件数
+        val f = File(legacyBundleDir(), "filesMeta.jsonl")
+        if (!f.isFile) return 0
+        return try {
+            f.readLines().count { it.isNotBlank() }
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    private fun startLegacyWebMigration(activity: Activity) {
+        if (legacyStarted) return
+        val done = try {
+            PluginHost.context.getSharedPreferences("ds_native_migration", Context.MODE_PRIVATE)
+                .getBoolean("web_v1_done", false)
+        } catch (_: Exception) {
+            false
+        }
+        if (done) {
+            legacyState = "done"
+            return
+        }
+        legacyStarted = true
+        legacyState = "running"
+        legacyError = ""
+        legacyProgress = 0
+        legacyLocalCount = 0
+        legacyFileIndex = 0
+        legacyStoreCounts.clear()
+        closeLegacyWriters()
+        val dir = legacyBundleDir()
+        try {
+            dir.deleteRecursively()
+            dir.mkdirs()
+            File(dir, "files").mkdirs()
+        } catch (_: Exception) {
+        }
+        main.post {
+            try {
+                val root = activity.findViewById<ViewGroup>(android.R.id.content)
+                if (root == null) {
+                    legacyState = "error"
+                    legacyError = "no content view"
+                    legacyStarted = false
+                    return@post
+                }
+                val web = WebView(activity)
+                web.settings.javaScriptEnabled = true
+                web.settings.domStorageEnabled = true
+                web.settings.databaseEnabled = true
+                web.setBackgroundColor(0)
+                web.alpha = 0f
+                web.translationX = -20000f
+                web.isFocusable = false
+                web.isClickable = false
+                web.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                web.addJavascriptInterface(LegacyReader(), "DsLegacyReader")
+                val html = legacyMigrationHtml()
+                web.webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView,
+                        request: android.webkit.WebResourceRequest,
+                    ): WebResourceResponse? {
+                        val url = request.url?.toString() ?: ""
+                        if (url.startsWith("https://appassets.androidplatform.net/__ds_migrate__.html")) {
+                            return WebResourceResponse(
+                                "text/html",
+                                "utf-8",
+                                200,
+                                "OK",
+                                mapOf("Cache-Control" to "no-store"),
+                                html.toByteArray(Charsets.UTF_8).inputStream(),
+                            )
+                        }
+                        if (url.startsWith("https://appassets.androidplatform.net/")) {
+                            return WebResourceResponse(
+                                "text/plain",
+                                "utf-8",
+                                404,
+                                "Not Found",
+                                emptyMap(),
+                                ByteArrayInputStream(ByteArray(0)),
+                            )
+                        }
+                        return null
+                    }
+                }
+                root.addView(
+                    web,
+                    android.widget.FrameLayout.LayoutParams(1, 1),
+                )
+                legacyWebView = web
+                web.loadUrl("https://appassets.androidplatform.net/__ds_migrate__.html")
+            } catch (e: Exception) {
+                legacyState = "error"
+                legacyError = e.message ?: "start failed"
+                legacyStarted = false
+            }
+        }
+    }
+
+    private fun legacyMigrationHtml(): String = """<!doctype html><html><head><meta charset="utf-8"></head><body><script>
+(function(){
+  var api = window.DsLegacyReader;
+  var finished = false;
+  var totalUnits = 1;
+  var doneUnits = 0;
+  var lastPct = -1;
+  var localCount = 0;
+  function done(err){
+    if (finished) return;
+    finished = true;
+    try { api.onDone(err || ''); } catch (e) {}
+  }
+  function reportProgress(){
+    var ratio = Math.max(0, Math.min(1, doneUnits / Math.max(1, totalUnits)));
+    var pct = 2 + Math.floor(ratio * 94);
+    if (pct > 97) pct = 97;
+    if (pct !== lastPct) {
+      lastPct = pct;
+      try { if (api.onProgress) api.onProgress(pct); } catch (e) {}
+    }
+  }
+  setTimeout(function(){ done('读取旧版本数据超时'); }, 120000);
+  function openOldDb(cb){
+    var settled = false;
+    function finish(db){
+      if (settled) return;
+      settled = true;
+      cb(db);
+    }
+    var req;
+    try { req = indexedDB.open('chat-demo'); } catch (e) { finish(null); return; }
+    var aborted = false;
+    req.onupgradeneeded = function(ev){
+      if (ev.oldVersion === 0) {
+        aborted = true;
+        try { req.transaction.abort(); } catch (e) {}
+        setTimeout(function(){ finish(null); }, 0);
+      }
+    };
+    req.onblocked = function(){ finish(null); };
+    req.onerror = function(){ finish(null); };
+    req.onsuccess = function(){
+      if (aborted) { try { req.result.close(); } catch (e) {} finish(null); return; }
+      finish(req.result);
+    };
+  }
+  function countStore(db, store){
+    return new Promise(function(resolve){
+      try {
+        var tx = db.transaction(store, 'readonly');
+        var req = tx.objectStore(store).count();
+        req.onsuccess = function(){ resolve(Number(req.result) || 0); };
+        req.onerror = function(){ resolve(0); };
+      } catch (e) { resolve(0); }
+    });
+  }
+  function readStore(db, store, weight){
+    return new Promise(function(resolve){
+      var tx;
+      try { tx = db.transaction(store, 'readonly'); } catch (e) { resolve(); return; }
+      var os = tx.objectStore(store);
+      var req = os.openCursor();
+      try { api.onRecordsStart(store); } catch (e) {}
+      req.onsuccess = function(ev){
+        var cur = ev.target.result;
+        if (!cur) {
+          try { api.onRecordsEnd(store); } catch (e) {}
+          resolve();
+          return;
+        }
+        var rec = cur.value;
+        if (store === 'sessions' || store === 'sessionSummaries') {
+          try { api.onRecord(store, JSON.stringify(rec)); } catch (e) {}
+        }
+        doneUnits += weight;
+        reportProgress();
+        try { cur.continue(); } catch (e) {}
+      };
+      tx.onerror = function(){
+        try { api.onRecordsEnd(store); } catch (e) {}
+        resolve();
+      };
+    });
+  }
+  function readFilesStore(db, weight){
+    return new Promise(function(resolve){
+      try { api.onRecordsStart('files'); } catch (e) {}
+      var finished = false;
+      function finish(){
+        if (finished) return;
+        finished = true;
+        try { api.onRecordsEnd('files'); } catch (e) {}
+        resolve();
+      }
+      function collectKeys(cb){
+        var keys = [];
+        try {
+          var tx = db.transaction('files', 'readonly');
+          var os = tx.objectStore('files');
+          if (os.getAllKeys) {
+            var req = os.getAllKeys();
+            req.onsuccess = function(){ cb(req.result || []); };
+            req.onerror = function(){ cb(keys); };
+            return;
+          }
+          var curReq = os.openKeyCursor();
+          curReq.onsuccess = function(ev){
+            var cur = ev.target.result;
+            if (!cur) { cb(keys); return; }
+            keys.push(cur.key);
+            try { cur.continue(); } catch (e) { cb(keys); }
+          };
+          curReq.onerror = function(){ cb(keys); };
+        } catch (e) { cb(keys); }
+      }
+      collectKeys(function(keys){
+        if (!keys || keys.length === 0) { finish(); return; }
+        var index = 0;
+        function processNext(){
+          if (index >= keys.length) { finish(); return; }
+          var key = keys[index];
+          index += 1;
+          var tx;
+          try { tx = db.transaction('files', 'readonly'); } catch (e) {
+            doneUnits += weight;
+            reportProgress();
+            setTimeout(processNext, 0);
+            return;
+          }
+          var req = tx.objectStore('files').get(key);
+          req.onsuccess = function(ev){
+            var rec = ev.target.result;
+            if (!rec || !rec.blob || !(rec.blob instanceof Blob)) {
+              doneUnits += weight;
+              reportProgress();
+              setTimeout(processNext, 0);
+              return;
+            }
+            var id = String(rec.id);
+            var mime = rec.blob.type || '';
+            var comp = rec.compressedAt != null ? String(rec.compressedAt) : '';
+            try { api.onFileStart(id, comp, mime); } catch (e) {}
+            var reader = new FileReader();
+            reader.onload = function(){
+              try {
+                var dataUrl = String(reader.result || '');
+                var comma = dataUrl.indexOf(',');
+                var b64 = comma >= 0 ? dataUrl.slice(comma + 1) : '';
+                var CH = 512 * 1024;
+                var steps = Math.max(1, Math.ceil(b64.length / CH));
+                for (var off = 0; off < b64.length; off += CH) {
+                  try { api.onFileChunk(id, b64.slice(off, off + CH)); } catch (e) {}
+                  doneUnits += weight / steps;
+                  reportProgress();
+                }
+                if (b64.length === 0) {
+                  doneUnits += weight;
+                  reportProgress();
+                }
+                try { api.onFileEnd(id); } catch (e) {}
+              } catch (e) {
+                doneUnits += weight;
+                reportProgress();
+                try { api.onFileEnd(id); } catch (e2) {}
+              }
+              setTimeout(processNext, 0);
+            };
+            reader.onerror = function(){
+              doneUnits += weight;
+              reportProgress();
+              try { api.onFileEnd(id); } catch (e) {}
+              setTimeout(processNext, 0);
+            };
+            reader.readAsDataURL(rec.blob);
+          };
+          req.onerror = function(){
+            doneUnits += weight;
+            reportProgress();
+            setTimeout(processNext, 0);
+          };
+        }
+        processNext();
+      });
+    });
+  }
+  reportProgress();
+  try {
+    for (var i = 0; i < localStorage.length; i++) {
+      var k = localStorage.key(i);
+      if (k && k.indexOf('chat-demo:') === 0) {
+        try {
+          api.onLocal(k, localStorage.getItem(k) || '');
+          localCount += 1;
+        } catch (e) {}
+      }
+    }
+  } catch (e) {}
+  openOldDb(function(db){
+    if (!db) { done(''); return; }
+    try {
+      var names = Array.prototype.slice.call(db.objectStoreNames || []);
+      var wanted = ['sessions', 'sessionSummaries', 'files'].filter(function(s){ return names.indexOf(s) >= 0; });
+      var counts = {};
+      var cp = Promise.resolve();
+      wanted.forEach(function(store){
+        cp = cp.then(function(){ return countStore(db, store).then(function(n){ counts[store] = n; }); });
+      });
+      cp.then(function(){
+        var total = localCount;
+        wanted.forEach(function(store){
+          total += (counts[store] || 0) * (store === 'files' ? 4 : 1);
+        });
+        totalUnits = Math.max(1, total);
+        doneUnits = localCount;
+        reportProgress();
+        var p = Promise.resolve();
+        wanted.forEach(function(store){
+          var weight = store === 'files' ? 4 : 1;
+          p = p.then(function(){
+            return store === 'files' ? readFilesStore(db, weight) : readStore(db, store, weight);
+          });
+        });
+        return p;
+      }).then(function(){
+        try { db.close(); } catch (e) {}
+        done('');
+      }, function(e){
+        try { db.close(); } catch (e) {}
+        done(String(e && e.message || e));
+      });
+    } catch (e) {
+      try { db.close(); } catch (e2) {}
+      done(String(e && e.message || e));
+    }
+  });
+})();
+</script></body></html>"""
+
+    /* ---------- media / files ---------- */
+
+    private fun isSystemDark(reply: PluginReply) {
+        val mode = PluginHost.context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        reply.success(JSONObject().put("dark", mode == Configuration.UI_MODE_NIGHT_YES))
+    }
+
+    private fun saveDownload(args: JSONObject, reply: PluginReply) {
+        val file = File(args.optString("path"))
+        if (!file.isFile) {
+            reply.failure(PluginFailure("Failed", "file missing"))
+            return
+        }
+        val name = args.optString("name").ifBlank { "download.txt" }
+        val mime = args.optString("mime").ifBlank { "application/octet-stream" }
+        try {
+            val ctx = PluginHost.context
+            if (Build.VERSION.SDK_INT >= 29) {
+                val resolver = ctx.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, name)
+                    put(MediaStore.Downloads.MIME_TYPE, mime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("insert failed")
+                resolver.openOutputStream(uri)?.use { out ->
+                    file.inputStream().use { input -> input.copyTo(out) }
+                } ?: throw IllegalStateException("open output failed")
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                dir.mkdirs()
+                file.copyTo(File(dir, name), overwrite = true)
+                MediaScannerConnection.scanFile(ctx, arrayOf(File(dir, name).absolutePath), arrayOf(mime), null)
+            }
+            reply.success(null)
+        } catch (e: Exception) {
+            reply.failure(PluginFailure("Failed", e.message ?: "保存失败"))
+        }
+    }
+
+    private fun shareText(args: JSONObject, reply: PluginReply) {
+        try {
+            val ctx = PluginHost.context
+            val text = args.optString("text")
+            val title = args.optString("title")
+            val target = args.optString("target")
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (target == "wechat") {
+                try {
+                    ctx.startActivity(Intent(send).setPackage("com.tencent.mm"))
+                } catch (_: Exception) {
+                    ctx.startActivity(Intent.createChooser(send, title.ifBlank { "分享" }).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            } else {
+                ctx.startActivity(Intent.createChooser(send, title.ifBlank { "分享" }).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            reply.success(null)
+        } catch (e: Exception) {
+            reply.failure(PluginFailure("Failed", e.message ?: "分享失败"))
+        }
+    }
+
+    private fun wakeBegin(reply: PluginReply) {
+        try {
+            if (wakeLock == null) {
+                val power = PluginHost.context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wakeLock = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dschat:stream")?.apply {
+                    setReferenceCounted(false)
+                    acquire(10 * 60 * 1000L)
+                }
+            }
+            reply.success(null)
+        } catch (e: Exception) {
+            reply.failure(PluginFailure("Failed", e.message ?: "wake lock failed"))
+        }
+    }
+
+    private fun wakeEnd(reply: PluginReply) {
+        try {
+            wakeLock?.takeIf { it.isHeld }?.release()
+            wakeLock = null
+            reply.success(null)
+        } catch (e: Exception) {
+            reply.failure(PluginFailure("Failed", e.message ?: "wake lock failed"))
+        }
+    }
+
+    /* ---------- offscreen share image render (ported from legacy MainActivity) ---------- */
+
+    private fun toastShare(text: String, long: Boolean = false) {
+        main.post {
+            try {
+                Toast.makeText(PluginHost.context, text, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun emitShareImageDone(ok: Boolean) {
+        main.post {
+            try {
+                val windows = HostImpl.windows.values.filterIsInstance<WebWindow>()
+                val web = windows.firstOrNull { it.view.isShown }?.web ?: windows.firstOrNull()?.web
+                web?.evaluateJavascript("window.__dsShareImageDone && window.__dsShareImageDone($ok)", null)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun cleanupShareRender() {
+        val view = shareRenderWebView
+        shareRenderWebView = null
+        shareRenderTimeout?.let { runnable ->
+            try {
+                view?.removeCallbacks(runnable)
+            } catch (_: Exception) {
+            }
+        }
+        shareRenderTimeout = null
+        if (view != null) {
+            try {
+                (view.parent as? ViewGroup)?.removeView(view)
+            } catch (_: Exception) {
+            }
+            try {
+                view.destroy()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun renderShareImage(args: JSONObject, reply: PluginReply) {
+        val payload = if (args.has("payloadPath")) {
+            try {
+                File(args.optString("payloadPath")).readText(Charsets.UTF_8)
+            } catch (e: Exception) {
+                reply.failure(PluginFailure("Failed", e.message ?: "read payload failed"))
+                return
+            }
+        } else {
+            args.optString("payload")
+        }
+        val requestId = args.optString("requestId")
+        try {
+            startShareRender(payload, requestId)
+            reply.success(true)
+        } catch (e: Exception) {
+            reply.failure(PluginFailure("Failed", e.message ?: "start share render failed"))
+        }
+    }
+
+    private fun startShareRender(payload: String, requestId: String) {
+        val activity = hookedActivity ?: PluginHost.activity ?: throw IllegalStateException("no activity")
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { try { startShareRender(payload, requestId) } catch (_: Exception) { emitShareImageDone(false) } }
+            return
+        }
+        cleanupShareRender()
+        shareRenderPayload = payload
+        val token = ++shareRenderToken
+        val hostWindow = HostImpl.windows.entries.firstOrNull { it.value is WebWindow }
+            ?: throw IllegalStateException("no app window")
+        val hostWindowId = hostWindow.key
+        val wv = WebView(activity)
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = true
+            mediaPlaybackRequiresUserGesture = false
+            useWideViewPort = true
+            loadWithOverviewMode = false
+            textZoom = 100
+            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        }
+        wv.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest,
+            ): WebResourceResponse? {
+                val uri = request.url ?: return null
+                val host = uri.host ?: return null
+                if (uri.scheme == "https" && host.endsWith(".localhost")) {
+                    return try {
+                        Schemes.request(hostWindowId, request)
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                return null
+            }
+        }
+        wv.addJavascriptInterface(object {
+            @JavascriptInterface
+            fun getPayload(): String = shareRenderPayload
+
+            @JavascriptInterface
+            fun ready(height: Int) {
+                main.post {
+                    if (shareRenderToken == token && shareRenderWebView === wv) {
+                        shareRenderTimeout?.let { runnable ->
+                            try {
+                                wv.removeCallbacks(runnable)
+                            } catch (_: Exception) {
+                            }
+                        }
+                        shareRenderTimeout = null
+                        captureShareRender(wv, height, token)
+                    }
+                }
+            }
+        }, "AndroidShare")
+        val dm = activity.resources.displayMetrics
+        val widthPx = Math.round(360f * dm.density)
+        val content = activity.findViewById<ViewGroup>(android.R.id.content)
+        val params = android.widget.FrameLayout.LayoutParams(widthPx, 100)
+        content.addView(wv, params)
+        wv.translationX = 20000f
+        shareRenderWebView = wv
+        wv.loadUrl("https://mygo.localhost/?shareRender=1")
+        val timeout = Runnable {
+            if (shareRenderToken == token && shareRenderWebView === wv) {
+                cleanupShareRender()
+                emitShareImageDone(false)
+                toastShare("生成图片失败：超时", true)
+            }
+        }
+        shareRenderTimeout = timeout
+        wv.postDelayed(timeout, 25000)
+    }
+
+    private fun captureShareRender(wv: WebView, heightCss: Int, token: Int, force: Boolean = false) {
+        if (shareRenderToken != token || shareRenderWebView !== wv) {
+            return
+        }
+        val activity = hookedActivity ?: PluginHost.activity
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+            cleanupShareRender()
+            emitShareImageDone(false)
+            return
+        }
+        val dm = activity.resources.displayMetrics
+        val widthPx = Math.round(360f * dm.density)
+        val requestedHeightPx = Math.max(
+            200,
+            Math.ceil((Math.max(1, heightCss) * dm.density).toDouble()).toInt()
+        )
+        if (requestedHeightPx > shareMaxHeightPx && !force) {
+            try {
+                AlertDialog.Builder(activity)
+                    .setTitle("对话过长")
+                    .setMessage("当前对话过长，导出将截断对话内容，是否继续？")
+                    .setPositiveButton("继续导出") { _, _ ->
+                        captureShareRender(wv, heightCss, token, true)
+                    }
+                    .setNegativeButton("取消") { _, _ ->
+                        if (shareRenderToken == token) {
+                            cleanupShareRender()
+                            emitShareImageDone(false)
+                        }
+                    }
+                    .setOnCancelListener {
+                        if (shareRenderToken == token) {
+                            cleanupShareRender()
+                            emitShareImageDone(false)
+                        }
+                    }
+                    .show()
+            } catch (_: Exception) {
+                cleanupShareRender()
+                emitShareImageDone(false)
+            }
+            return
+        }
+        val heightPx = Math.min(shareMaxHeightPx, requestedHeightPx)
+        wv.layoutParams = wv.layoutParams.apply {
+            width = widthPx
+            height = heightPx
+        }
+        wv.measure(
+            View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY)
+        )
+        wv.layout(0, 0, widthPx, heightPx)
+        wv.postDelayed({
+            if (shareRenderToken != token) {
+                return@postDelayed
+            }
+            try {
+                val bitmap = Bitmap.createBitmap(
+                    widthPx,
+                    heightPx,
+                    Bitmap.Config.ARGB_8888
+                )
+                val canvas = Canvas(bitmap)
+                canvas.drawColor(Color.WHITE)
+                wv.draw(canvas)
+                val out = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                val bytes = out.toByteArray()
+                val fileName = "deepseek-share-${System.currentTimeMillis()}.png"
+                val previewUrl = writeSharePreview(bytes, fileName)
+                val ok = saveImageToAlbumBytes(bytes, fileName)
+                bitmap.recycle()
+                cleanupShareRender()
+                emitShareImageDone(ok)
+                emitSharePreview(previewUrl, fileName, widthPx, heightPx)
+            } catch (e: Exception) {
+                cleanupShareRender()
+                toastShare("生成图片失败：${e.message ?: "未知错误"}", true)
+                emitShareImageDone(false)
+            }
+        }, 280)
+    }
+
+    private fun saveImageToAlbumBytes(bytes: ByteArray, name: String): Boolean {
+        val safe = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifEmpty { "image.png" }
+        val ctx = PluginHost.context
+        val storagePermissions = arrayOf(
+            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            Manifest.permission.READ_EXTERNAL_STORAGE,
+        )
+        if (Build.VERSION.SDK_INT <= 28 &&
+            storagePermissions.any {
+                ContextCompat.checkSelfPermission(ctx, it) != PackageManager.PERMISSION_GRANTED
+            }
+        ) {
+            pendingAlbumBytes = bytes
+            pendingAlbumName = safe
+            PluginHost.requestPermissions(storagePermissions) { granted ->
+                val pending = pendingAlbumBytes
+                val pendingName = pendingAlbumName
+                pendingAlbumBytes = null
+                pendingAlbumName = ""
+                if (granted && pending != null) {
+                    writeImageBytesToAlbum(pending, pendingName)
+                } else if (!granted) {
+                    toastShare("需要存储权限才能保存到相册")
+                }
+            }
+            return false
+        }
+        return writeImageBytesToAlbum(bytes, safe)
+    }
+
+    private fun writeImageBytesToAlbum(bytes: ByteArray, safe: String): Boolean {
+        val ctx = PluginHost.context
+        return try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val resolver = ctx.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, safe)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/DeepSeek")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("insert failed")
+                resolver.openOutputStream(uri)?.use { out -> out.write(bytes) }
+                    ?: throw IllegalStateException("open output failed")
+                val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                resolver.update(uri, done, null, null)
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                    "DeepSeek",
+                ).apply { mkdirs() }
+                val file = File(dir, safe)
+                file.outputStream().use { it.write(bytes) }
+                MediaScannerConnection.scanFile(ctx, arrayOf(file.absolutePath), arrayOf("image/png"), null)
+            }
+            toastShare("已保存到系统相册")
+            true
+        } catch (e: Exception) {
+            toastShare("保存图片失败：${e.message ?: "未知错误"}", true)
+            false
+        }
+    }
+
+    /* ---------- native picker / camera ---------- */
+
+    private fun nativeSharedDir(): File =
+        File(PluginHost.context.filesDir, "shared_files").apply { if (!exists()) mkdirs() }
+
+    private fun cleanNativeSharedDir() {
+        try {
+            nativeSharedDir().listFiles()?.forEach { it.delete() }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun setPickerState(state: String, files: JSONArray = JSONArray(), error: String = "") {
+        synchronized(pickerLock) {
+            pickerStateJson = JSONObject()
+                .put("state", state)
+                .put("error", error)
+                .put("files", files)
+                .toString()
+        }
+    }
+
+    private fun pickerState(reply: PluginReply) {
+        val raw = synchronized(pickerLock) { pickerStateJson }
+        try {
+            reply.success(JSONObject(raw))
+        } catch (_: Exception) {
+            reply.success(JSONObject().put("state", "idle").put("files", JSONArray()))
+        }
+    }
+
+    private fun pickerReset() {
+        cleanNativeSharedDir()
+        setPickerState("idle")
+    }
+
+    private fun capturePhoto(args: JSONObject, reply: PluginReply) {
+        val activity = PluginHost.activity
+        if (activity == null) {
+            setPickerState("error", error = "activity not ready")
+            reply.failure(PluginFailure("NoActivity", "activity not ready"))
+            return
+        }
+        setPickerState("picking")
+        val launch = {
+            try {
+                cleanNativeSharedDir()
+                val tmpDir = File(PluginHost.context.cacheDir, "photos").apply { mkdirs() }
+                val tmp = File.createTempFile("capture_", ".jpg", tmpDir)
+                val uri = FileProvider.getUriForFile(
+                    PluginHost.context,
+                    PluginHost.context.packageName + ".mygo.files",
+                    tmp,
+                )
+                val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                    putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                    addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    clipData = ClipData.newRawUri("", uri)
+                }
+                PluginHost.startForResult(intent) { resultCode, _ ->
+                    if (resultCode != Activity.RESULT_OK) {
+                        setPickerState("cancelled")
+                        try {
+                            tmp.delete()
+                        } catch (_: Exception) {
+                        }
+                        return@startForResult
+                    }
+                    io.execute {
+                        try {
+                            if (tmp.isFile && tmp.length() > 0) {
+                                val ts = System.currentTimeMillis()
+                                val stored = File(nativeSharedDir(), "camera-$ts.jpg")
+                                tmp.copyTo(stored, overwrite = true)
+                                val info = JSONObject()
+                                    .put("name", "photo_$ts.jpg")
+                                    .put("mime", "image/jpeg")
+                                    .put("size", stored.length())
+                                    .put("url", "https://bridge.localhost/native-shared/" + stored.name)
+                                setPickerState("ready", JSONArray().put(info))
+                            } else {
+                                setPickerState("cancelled")
+                            }
+                        } catch (e: Exception) {
+                            setPickerState("error", error = e.message ?: "拍照失败")
+                        } finally {
+                            try {
+                                tmp.delete()
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                setPickerState("error", error = e.message ?: "无法打开相机")
+            }
+        }
+        val cameraPermission = Manifest.permission.CAMERA
+        if (ContextCompat.checkSelfPermission(PluginHost.context, cameraPermission) != PackageManager.PERMISSION_GRANTED) {
+            PluginHost.requestPermissions(arrayOf(cameraPermission)) { granted ->
+                main.post {
+                    if (granted) launch() else setPickerState("error", error = "需要相机权限")
+                }
+            }
+        } else {
+            main.post { launch() }
+        }
+        reply.success(true)
+    }
+
+    private fun pickFiles(args: JSONObject, reply: PluginReply) {
+        val activity = PluginHost.activity
+        if (activity == null) {
+            setPickerState("error", error = "activity not ready")
+            reply.failure(PluginFailure("NoActivity", "activity not ready"))
+            return
+        }
+        val multiple = args.optBoolean("multiple", true)
+        val accepts = args.optJSONArray("accepts") ?: JSONArray()
+        val mimes = ArrayList<String>()
+        val mm = MimeTypeMap.getSingleton()
+        for (i in 0 until accepts.length()) {
+            val ext = accepts.optString(i).trim().lowercase().trimStart('.')
+            val mime = mm.getMimeTypeFromExtension(ext)
+            if (mime != null && !mimes.contains(mime)) mimes.add(mime)
+        }
+        setPickerState("picking")
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = if (mimes.size == 1 && !mimes[0].startsWith("application/")) mimes[0] else "*/*"
+            if (mimes.isNotEmpty()) {
+                putExtra(Intent.EXTRA_MIME_TYPES, (mimes + "application/octet-stream").distinct().toTypedArray())
+            }
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        main.post {
+            try {
+                PluginHost.startForResult(intent) { resultCode, data ->
+                    if (resultCode != Activity.RESULT_OK || data == null) {
+                        setPickerState("cancelled")
+                        return@startForResult
+                    }
+                    val uris = ArrayList<Uri>()
+                    data.clipData?.let { clip ->
+                        for (i in 0 until clip.itemCount) {
+                            clip.getItemAt(i)?.uri?.let { uris.add(it) }
+                        }
+                    }
+                    if (uris.isEmpty()) data.data?.let { uris.add(it) }
+                    if (uris.isEmpty()) {
+                        setPickerState("cancelled")
+                        return@startForResult
+                    }
+                    io.execute {
+                        try {
+                            cleanNativeSharedDir()
+                            val files = JSONArray()
+                            val resolver = PluginHost.context.contentResolver
+                            uris.forEachIndexed { index, uri ->
+                                var name = ""
+                                var size = 0L
+                                try {
+                                    resolver.query(
+                                        uri,
+                                        arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                                        null,
+                                        null,
+                                        null,
+                                    )?.use { cursor ->
+                                        if (cursor.moveToFirst()) {
+                                            val ni = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                            if (ni >= 0) name = cursor.getString(ni) ?: ""
+                                            val si = cursor.getColumnIndex(OpenableColumns.SIZE)
+                                            if (si >= 0 && !cursor.isNull(si)) size = cursor.getLong(si)
+                                        }
+                                    }
+                                } catch (_: Exception) {
+                                }
+                                if (name.isBlank()) name = uri.lastPathSegment ?: "file_$index"
+                                val rawExt = name.substringAfterLast('.', "").lowercase()
+                                val ext = if (rawExt.isNotEmpty() && rawExt.length <= 10) ".$rawExt" else ""
+                                val stored = File(nativeSharedDir(), "pick-$index$ext")
+                                val input = try {
+                                    resolver.openInputStream(uri)
+                                } catch (_: Exception) {
+                                    null
+                                }
+                                if (input == null) return@forEachIndexed
+                                input.use { src ->
+                                    stored.outputStream().use { out -> src.copyTo(out) }
+                                }
+                                if (size <= 0) size = stored.length()
+                                val mime = resolver.getType(uri)
+                                    ?: mm.getMimeTypeFromExtension(rawExt)
+                                    ?: "application/octet-stream"
+                                files.put(
+                                    JSONObject()
+                                        .put("name", name)
+                                        .put("size", size)
+                                        .put("mime", mime)
+                                        .put("url", "https://bridge.localhost/native-shared/" + stored.name),
+                                )
+                            }
+                            if (files.length() == 0) {
+                                setPickerState("error", error = "读取文件失败")
+                            } else {
+                                setPickerState("ready", files)
+                            }
+                        } catch (e: Exception) {
+                            setPickerState("error", error = e.message ?: "读取文件失败")
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                setPickerState("error", error = e.message ?: "无法打开文件选择器")
+            }
+        }
+        reply.success(true)
+    }
+
+    /* ---------- share preview ---------- */
+
+    private fun sharePreviewDir(): File =
+        File(PluginHost.context.filesDir, "share-preview").apply { if (!exists()) mkdirs() }
+
+    private fun writeSharePreview(bytes: ByteArray, name: String): String {
+        return try {
+            val dir = sharePreviewDir()
+            dir.listFiles()?.forEach { if (it.isFile) it.delete() }
+            val file = File(dir, name)
+            file.writeBytes(bytes)
+            "https://bridge.localhost/share-preview/" + name
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun emitSharePreview(url: String, name: String, width: Int, height: Int) {
+        if (url.isEmpty()) return
+        main.post {
+            try {
+                val payload = JSONObject()
+                    .put("ok", true)
+                    .put("url", url)
+                    .put("name", name)
+                    .put("width", width)
+                    .put("height", height)
+                val windows = HostImpl.windows.values.filterIsInstance<WebWindow>()
+                val web = windows.firstOrNull { it.view.isShown }?.web ?: windows.firstOrNull()?.web
+                web?.evaluateJavascript(
+                    "window.__dsShareImagePreview && window.__dsShareImagePreview(" +
+                        JSONObject.quote(payload.toString()) + ")",
+                    null,
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun setWebViewDebug(args: JSONObject, reply: PluginReply) {
+        val enabled = args.optBoolean("enabled", false)
+        try {
+            WebView.setWebContentsDebuggingEnabled(enabled)
+            reply.success(null)
+        } catch (e: Exception) {
+            reply.failure(PluginFailure("Failed", e.message ?: "debug toggle failed"))
+        }
+    }
+
+    private fun saveImageToAlbum(args: JSONObject, reply: PluginReply) {
+        val file = File(args.optString("path"))
+        if (!file.isFile) {
+            reply.failure(PluginFailure("Failed", "image missing"))
+            return
+        }
+        val name = args.optString("name").ifBlank { "image.png" }
+        val mime = args.optString("mime").ifBlank { "image/png" }
+        try {
+            val ctx = PluginHost.context
+            if (Build.VERSION.SDK_INT >= 29) {
+                val resolver = ctx.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Images.Media.MIME_TYPE, mime)
+                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/DeepSeek")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("insert failed")
+                resolver.openOutputStream(uri)?.use { out ->
+                    file.inputStream().use { input -> input.copyTo(out) }
+                } ?: throw IllegalStateException("open output failed")
+                val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                resolver.update(uri, done, null, null)
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                    "DeepSeek",
+                ).apply { mkdirs() }
+                val target = File(dir, name)
+                file.copyTo(target, overwrite = true)
+                MediaScannerConnection.scanFile(ctx, arrayOf(target.absolutePath), arrayOf(mime), null)
+            }
+            reply.success(null)
+        } catch (e: Exception) {
+            reply.failure(PluginFailure("Failed", e.message ?: "保存失败"))
+        }
+    }
+
+    private fun listPhotos(args: JSONObject, reply: PluginReply) {
+        val limit = args.optInt("limit", 12).coerceIn(1, 60)
+        val result = JSONArray()
+        try {
+            val resolver = PluginHost.context.contentResolver
+            val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            val projection = arrayOf(
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DISPLAY_NAME,
+                MediaStore.Images.Media.MIME_TYPE,
+                MediaStore.Images.Media.SIZE,
+            )
+            resolver.query(
+                collection,
+                projection,
+                null,
+                null,
+                "${MediaStore.Images.Media.DATE_ADDED} DESC",
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                val nameIdx = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
+                val mimeIdx = cursor.getColumnIndex(MediaStore.Images.Media.MIME_TYPE)
+                val sizeIdx = cursor.getColumnIndex(MediaStore.Images.Media.SIZE)
+                while (cursor.moveToNext() && result.length() < limit) {
+                    val id = cursor.getLong(idIdx)
+                    val url = ContentUris.withAppendedId(collection, id).toString()
+                    result.put(
+                        JSONObject()
+                            .put("id", url)
+                            .put("name", if (nameIdx >= 0) cursor.getString(nameIdx) ?: "" else "")
+                            .put("mime", if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: "" else "")
+                            .put("size", if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L),
+                    )
+                }
+            }
+            reply.success(JSONObject().put("photos", result))
+        } catch (e: Exception) {
+            reply.success(JSONObject().put("photos", JSONArray()))
+        }
+    }
+
+    private fun photoPreview(args: JSONObject, reply: PluginReply) {
+        val id = args.optString("id")
+        val size = args.optInt("size", 512).coerceIn(64, 2048)
+        try {
+            val uri = Uri.parse(id)
+            val resolver = PluginHost.context.contentResolver
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            var sample = 1
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            while (maxDim / (sample * 2) >= size) sample *= 2
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bitmap = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                ?: throw IllegalStateException("decode failed")
+            val out = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            bitmap.recycle()
+            val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            reply.success(JSONObject().put("dataUri", "data:image/jpeg;base64,$b64"))
+        } catch (e: Exception) {
+            reply.failure(PluginFailure("Failed", e.message ?: "读取预览失败"))
+        }
+    }
+
+    private fun photoData(args: JSONObject, reply: PluginReply) {
+        val id = args.optString("id")
+        try {
+            val uri = Uri.parse(id)
+            val resolver = PluginHost.context.contentResolver
+            val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw IllegalStateException("open failed")
+            if (bytes.size > 32 * 1024 * 1024) throw IllegalStateException("image too large")
+            val mime = resolver.getType(uri) ?: "image/jpeg"
+            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            reply.success(JSONObject().put("dataUri", "data:$mime;base64,$b64"))
+        } catch (e: Exception) {
+            reply.failure(PluginFailure("Failed", e.message ?: "读取图片失败"))
+        }
+    }
+
+    private fun openFile(args: JSONObject, reply: PluginReply) {
+        try {
+            val ctx = PluginHost.context
+            val file = File(args.optString("path"))
+            if (!file.isFile) throw IllegalStateException("file missing")
+            val mime = args.optString("mime").ifBlank { "application/octet-stream" }
+            val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".mygo.files", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                clipData = ClipData.newRawUri("file", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+            reply.success(null)
+        } catch (e: Exception) {
+            reply.failure(PluginFailure("Failed", e.message ?: "打开失败"))
+        }
+    }
+
+    private fun installApk(args: JSONObject, reply: PluginReply) {
+        try {
+            val ctx = PluginHost.context
+            val file = File(args.optString("path"))
+            if (!file.isFile) throw IllegalStateException("apk missing")
+            val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".mygo.files", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                clipData = ClipData.newRawUri("apk", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+            reply.success(null)
+        } catch (e: Exception) {
+            reply.failure(PluginFailure("Failed", e.message ?: "安装失败"))
+        }
+    }
+
+    private fun canInstallApk(reply: PluginReply) {
+        val allowed = try {
+            PluginHost.context.packageManager.canRequestPackageInstalls()
+        } catch (e: Exception) {
+            false
+        }
+        reply.success(JSONObject().put("allowed", allowed))
+    }
+
+    private fun openInstallSettings(reply: PluginReply) {
+        try {
+            val ctx = PluginHost.context
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${ctx.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(intent)
+            reply.success(null)
+        } catch (e: Exception) {
+            reply.failure(PluginFailure("Failed", e.message ?: "无法打开设置"))
+        }
+    }
+
+    companion object {
+        private const val NEWLINE_MENU_ID = 0x4c4e
+    }
+}

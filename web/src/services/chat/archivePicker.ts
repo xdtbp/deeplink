@@ -20,8 +20,8 @@ export type ArchiveHandlers = {
   onBusy: (busy: boolean) => void
 }
 
-/** 原生复制好的归档固定放在这个地址，由 WebViewAssetLoader 的 /local/ 前缀提供 */
-const ARCHIVE_URL = 'https://appassets.androidplatform.net/local/import.zip'
+/** 原生复制好的归档由 Go 桥接层在 bridge.localhost 提供 */
+const ARCHIVE_URL = 'https://bridge.localhost/import.zip'
 const POLL_INTERVAL = 300
 const POLL_TIMEOUT = 8 * 60 * 1000
 

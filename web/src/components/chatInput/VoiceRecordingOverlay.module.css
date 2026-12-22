@@ -42,62 +42,6 @@
   }
 }
 
-.fluid {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  opacity: 0.75;
-}
-
-.blobA,
-.blobB,
-.blobC {
-  position: absolute;
-  display: block;
-  border-radius: 50%;
-  background: radial-gradient(circle at 35% 35%, rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0) 70%);
-  animation: voiceBlob 5.2s ease-in-out infinite alternate;
-  will-change: transform;
-}
-
-.blobA {
-  width: 46%;
-  height: 120%;
-  left: -8%;
-  top: 8%;
-  animation-duration: 5.6s;
-}
-
-.blobB {
-  width: 54%;
-  height: 140%;
-  right: -12%;
-  top: -4%;
-  animation-duration: 6.8s;
-  animation-delay: -1.8s;
-}
-
-.blobC {
-  width: 38%;
-  height: 100%;
-  left: 34%;
-  top: 32%;
-  animation-duration: 4.6s;
-  animation-delay: -3s;
-}
-
-@keyframes voiceBlob {
-  0% {
-    transform: translate3d(-6%, -4%, 0) scale(0.94, 1.02) rotate(0deg);
-  }
-  50% {
-    transform: translate3d(7%, 5%, 0) scale(1.08, 0.94) rotate(8deg);
-  }
-  100% {
-    transform: translate3d(-3%, 8%, 0) scale(0.96, 1.08) rotate(-6deg);
-  }
-}
-
 .inner {
   position: relative;
   z-index: 1;
@@ -188,10 +132,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .overlay,
-  .blobA,
-  .blobB,
-  .blobC {
+  .overlay {
     animation: none;
   }
 }

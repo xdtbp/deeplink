@@ -1,7 +1,8 @@
 import { create } from 'zustand'
 import { useAccount } from '../../services/account.js'
 import { useSettings } from '../../services/settings.js'
-import { localChatAccounts } from '../../services/localAccounts.js'
+import { listLocalAccounts, localChatAccounts } from '../../services/localAccounts.js'
+import { useSources } from '../../services/client/sources.js'
 
 /** 设置弹窗的分组：通用设置 / 数据管理 */
 export type SettingsSection = 'general' | 'data'
@@ -91,6 +92,10 @@ export const closeAbout = () => useSettingsDialog.setState({ aboutOpen: false })
  */
 export const ensureApiKey = () => {
   const { apiKey, authRoute, chatRelayId } = useSettings.getState()
+  // 当前源不是本地（中继 / 本地 DS 网页账号）时由对应通道鉴权，不弹本地凭据设置
+  if (useSources.getState().activeSource !== 'local') {
+    return true
+  }
   // 对话走中继时，凭据由中继持有
   if (chatRelayId) {
     return true
@@ -103,6 +108,10 @@ export const ensureApiKey = () => {
   }
   // 接口管理里已有本地 API / DSH 账号时不再催填旧 API Key
   if (localChatAccounts().length > 0) {
+    return true
+  }
+  // 只配置了本地 DS 网页账号时也能直接对话，不弹出设置界面
+  if (listLocalAccounts().some((account) => account.type === 'ds' && account.enabled !== false)) {
     return true
   }
   openSettings(authRoute === 'account' ? 'general' : 'data')

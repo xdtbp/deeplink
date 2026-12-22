@@ -109,6 +109,8 @@ export const MessageList = ({
   // 是否贴底的计算，否则追不上内容增长时会被误判成用户上滑而中断跟随。
   const rafRef = useRef(0)
   const animatingRef = useRef(false)
+  const jumpAnimRef = useRef(0)
+  const jumpingRef = useRef(false)
   /** 生成结束后的短暂窗口内仍然直接贴底：官方回源替换正文会再次改变高度 */
   const pinUntilRef = useRef(0)
   const previousSessionRef = useRef<string | null>(null)
@@ -162,6 +164,14 @@ export const MessageList = ({
     animatingRef.current = false
   }, [])
 
+  const stopJump = useCallback(() => {
+    if (jumpAnimRef.current) {
+      cancelAnimationFrame(jumpAnimRef.current)
+      jumpAnimRef.current = 0
+    }
+    jumpingRef.current = false
+  }, [])
+
   const jumpToBottom = useCallback(() => {
     const el = scrollRef.current
     if (!el) {
@@ -169,11 +179,12 @@ export const MessageList = ({
     }
     restoreScrollRef.current = null
     stopFollow()
+    stopJump()
     el.scrollTop = el.scrollHeight
     scrollTopRef.current = el.scrollTop
     setShowScrollButton(false)
     updateComposerProximity(0)
-  }, [stopFollow, updateComposerProximity])
+  }, [stopFollow, stopJump, updateComposerProximity])
 
   /**
    * 平滑滚到指定消息并居中。关键：先退出底部跟随并停掉跟随动画，
@@ -196,6 +207,7 @@ export const MessageList = ({
           return
         }
         stopFollow()
+        stopJump()
         entryPinRef.current = false
         stickyRef.current = false
         const target = el.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`)
@@ -206,14 +218,54 @@ export const MessageList = ({
           }
           return
         }
-        const top = el.scrollTop + getLayoutRect(target).top - getLayoutRect(el).top - (el.clientHeight - target.offsetHeight) / 2
-        el.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
-        scrollTopRef.current = el.scrollTop
+        const top =
+          el.scrollTop +
+          getLayoutRect(target).top -
+          getLayoutRect(el).top -
+          (el.clientHeight - target.offsetHeight) / 2
+        const maxTop = Math.max(0, el.scrollHeight - el.clientHeight)
+        const targetTop = Math.max(0, Math.min(maxTop, top))
         setShowScrollButton(true)
+        const startTop = el.scrollTop
+        const delta = targetTop - startTop
+        if (Math.abs(delta) < 2) {
+          el.scrollTop = targetTop
+          scrollTopRef.current = el.scrollTop
+          jumpingRef.current = false
+          updateComposerProximity(scrollDistanceFromBottom())
+          setShowScrollButton(scrollDistanceFromBottom() > STICKY_THRESHOLD)
+          return
+        }
+        // 固定时长缓动代替原生长距离平滑滚动：长对话跨几十屏时不会拖很久，
+        // 跳转期间也不逐帧驱动输入框高度弹簧，避免和滚动抢布局。
+        jumpingRef.current = true
+        const duration = Math.min(340, Math.max(180, 160 + Math.sqrt(Math.abs(delta)) * 0.4))
+        const startedAt = performance.now()
+        const step = (now: number) => {
+          if (jumpSeqRef.current !== seq) {
+            jumpAnimRef.current = 0
+            jumpingRef.current = false
+            return
+          }
+          const progress = Math.min(1, (now - startedAt) / duration)
+          const eased = 1 - Math.pow(1 - progress, 3)
+          el.scrollTop = startTop + delta * eased
+          scrollTopRef.current = el.scrollTop
+          if (progress < 1) {
+            jumpAnimRef.current = requestAnimationFrame(step)
+            return
+          }
+          jumpAnimRef.current = 0
+          jumpingRef.current = false
+          const distance = scrollDistanceFromBottom()
+          updateComposerProximity(distance)
+          setShowScrollButton(distance > STICKY_THRESHOLD)
+        }
+        jumpAnimRef.current = requestAnimationFrame(step)
       }
       attempt(0)
     },
-    [stopFollow]
+    [stopFollow, stopJump, updateComposerProximity, scrollDistanceFromBottom]
   )
 
   /**
@@ -430,6 +482,10 @@ export const MessageList = ({
     let scrollFrame = 0
     const processScroll = () => {
       scrollFrame = 0
+      // 程序化跳转中不逐帧更新输入框折叠进度，等跳转结束后一次性同步
+      if (jumpingRef.current) {
+        return
+      }
       const distance = scrollDistanceFromBottom()
       updateComposerProximity(distance)
       if (entryPinRef.current) {
@@ -465,8 +521,9 @@ export const MessageList = ({
           setShowScrollButton(true)
         }
       }
-      // 用户接管滚动：立即停下跟随动画，别和手指抢
+      // 用户接管滚动：立即停下跟随/跳转动画，别和手指抢
       stopFollow()
+      stopJump()
     }
     const onTouchStart = () => {
       pauseFollow()
@@ -483,6 +540,7 @@ export const MessageList = ({
         stickyRef.current = false
       }
       stopFollow()
+      stopJump()
     }
     el.addEventListener('scroll', onScroll, { passive: true })
     el.addEventListener('touchstart', onTouchStart, { passive: true })
@@ -497,9 +555,15 @@ export const MessageList = ({
       el.removeEventListener('mousedown', onMouseDown)
       el.removeEventListener('wheel', onWheel)
     }
-  }, [isMobile, scrollToBottom, stopFollow, updateComposerProximity, scrollDistanceFromBottom])
+  }, [isMobile, scrollToBottom, stopFollow, stopJump, updateComposerProximity, scrollDistanceFromBottom])
 
-  useEffect(() => stopFollow, [stopFollow])
+  useEffect(
+    () => () => {
+      stopFollow()
+      stopJump()
+    },
+    [stopFollow, stopJump]
+  )
 
   // 把跳转实现注册给顶栏调用（兄弟节点，走模块单例而非 context）
   useEffect(() => {

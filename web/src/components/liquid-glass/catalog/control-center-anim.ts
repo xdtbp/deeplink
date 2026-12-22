@@ -29,11 +29,6 @@ export const ccAnim: {
 export function convertProgress(p: number): number {
   return (1 - Math.exp(-Math.abs(p))) * Math.sign(p)
 }
-export function derivedProgress(p: number): number {
-  if (p < 0) return convertProgress(p)
-  if (p <= 1) return p
-  return 1 + convertProgress(p - 1)
-}
 
 /** Animate controlCenterEnter (raw) AND controlCenterSafeEnter (clamped)
  *  to `target` (0 or 1) via springs.

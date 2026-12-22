@@ -26,9 +26,6 @@ export const setKeyboardResize = (enabled: boolean) => {
  */
 let imeHeight = 0
 
-type Listener = (height: number) => void
-const listeners = new Set<Listener>()
-
 const publish = (height: number) => {
   imeHeight = height
   document.documentElement.style.setProperty('--ds-ime', `${height}px`)
@@ -37,13 +34,7 @@ const publish = (height: number) => {
   } else {
     document.documentElement.removeAttribute('data-ds-ime')
   }
-  for (const listener of listeners) {
-    listener(height)
-  }
 }
-
-/** 键盘当前高度（CSS 像素），0 表示收起 */
-export const keyboardHeight = (): number => imeHeight
 
 /**
  * 键盘是否真的弹起。
@@ -58,13 +49,6 @@ export const keyboardVisible = (): boolean => {
     return false
   }
   return window.innerHeight - viewport.height > 120
-}
-
-export const onKeyboardChange = (listener: Listener): (() => void) => {
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-  }
 }
 
 /** 由 main.tsx 调用一次：把原生回调接上 */

@@ -61,12 +61,14 @@ html[data-desktop-mode] .inputContainer {
 
 .caveat {
   width: 100%;
-  padding: 4px 0 2px;
+  padding: 4px 0 8px;
   font-size: 11px;
   line-height: 14px;
   text-align: center;
   color: var(--dsw-alias-label-tertiary);
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 html:not([data-desktop-mode]) {

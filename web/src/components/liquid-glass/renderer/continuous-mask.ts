@@ -113,26 +113,6 @@ export function getMaskCacheEntries(): MaskCacheEntry[] {
   }))
 }
 
-/** Total bytes currently held in the CPU maskCache (sum of every entry's
- *  Uint8Array.byteLength). For the debug overlay to show "Z MB / 32MB" so
- *  the user can see how close the cache is to its eviction threshold. */
-export function getMaskCacheBytes(): number {
-  return maskCacheBytes
-}
-
-/** Number of entries in the CPU maskCache (O(1), no Array.from). Cheaper
- *  than getMaskCacheEntries() for the debug overlay's always-visible summary
- *  line — the full entry array is only materialized when "img" is toggled. */
-export function getMaskCacheSize(): number {
-  return maskCache.size
-}
-
-/** The byte budget above which the oldest maskCache entries are evicted.
- *  Exposed so the debug overlay can show "Z MB / N MB". */
-export function getMaskCacheMaxBytes(): number {
-  return MAX_MASK_CACHE_BYTES
-}
-
 /** Clear the CPU-side mask cache AND the timing ring buffer. The GPU-side
  *  texture pool (renderer.continuousSdfPool) is NOT cleared here — call
  *  renderer.clearCapsuleSdfPool() for that. Provided for the debug overlay's

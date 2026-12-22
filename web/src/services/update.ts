@@ -26,7 +26,15 @@ export const getAppVersion = (): string => {
   } catch {
     /* 回退到默认 */
   }
-  return '1.1.1'
+  try {
+    const meta = document.querySelector('meta[name="application-version"]')?.getAttribute('content')
+    if (meta && meta.trim()) {
+      return meta.trim()
+    }
+  } catch {
+    /* 忽略 */
+  }
+  return '2.0.0'
 }
 
 /** 语义化版本比较：a > b 返回正数，a < b 返回负数，相等返回 0 */

@@ -1,0 +1,43 @@
+import { defineConfig } from "mygo-cli";
+
+export default defineConfig({
+  name: "DeepLink",
+  identifier: "com.dschat.app",
+  version: "2.0.0",
+  devUrl: "http://localhost:8090",
+  devCommand: "npm --prefix web run dev",
+  buildCommand: "npm --prefix web run build",
+  frontendDist: "web/dist",
+  bindings: "web/src/mygo.ts",
+  out: "build",
+  fileAssociations: [
+    { ext: ["png", "jpg", "jpeg", "webp", "gif", "bmp"], name: "Image", mimeType: "image/*" },
+    { ext: ["pdf"], name: "PDF Document", mimeType: "application/pdf" },
+    { ext: ["txt", "md", "csv", "tsv", "json", "log", "yaml", "yml", "xml", "html", "htm", "css", "js", "ts", "tsx", "jsx", "py", "go", "java", "c", "cpp", "h", "rs", "rb", "php", "sh", "sql"], name: "Text Document", mimeType: "text/plain" },
+    { ext: ["doc", "docx"], name: "Word Document", mimeType: "application/msword" },
+    { ext: ["xls", "xlsx"], name: "Excel Workbook", mimeType: "application/vnd.ms-excel" },
+    { ext: ["ppt", "pptx"], name: "PowerPoint Presentation", mimeType: "application/vnd.ms-powerpoint" },
+    { ext: ["zip"], name: "ZIP Archive", mimeType: "application/zip" },
+    { ext: ["apk"], name: "Android Package", mimeType: "application/vnd.android.package-archive" },
+  ],
+  android: {
+    identifier: "com.dschat.app",
+    minSdk: 26,
+    abis: ["arm64"],
+    extractNativeLibs: true,
+    permissions: [
+      "CAMERA",
+      "RECORD_AUDIO",
+      "POST_NOTIFICATIONS",
+      "READ_MEDIA_IMAGES",
+      "READ_EXTERNAL_STORAGE",
+      "WRITE_EXTERNAL_STORAGE",
+      "VIBRATE",
+      "WAKE_LOCK",
+    ],
+    receiveSharedText: true,
+    launcherAlias: "com.dschat.app.LauncherDafeiyu",
+    splash: "#ffffff",
+    splashDark: "#151517",
+  },
+});

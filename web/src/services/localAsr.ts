@@ -7,8 +7,6 @@ export const LOCAL_ASR_MODELS = [
   { id: 'sensevoice-int8', label: 'sensevoice（中英日韩粤）（可能卡顿）' },
 ] as const
 
-export type LocalAsrModelId = (typeof LOCAL_ASR_MODELS)[number]['id']
-
 export const LOCAL_DEFAULT_MODEL = 'paraformer-zh-small'
 
 export const LOCAL_SPEECH_VALUE = 'local:local'

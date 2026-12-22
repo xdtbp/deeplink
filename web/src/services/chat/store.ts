@@ -41,6 +41,8 @@ import {
   toRequestMessages,
 } from './reply.js'
 import { showToast } from '../../components/base/toastState.js'
+import { translate } from '../../i18n/index.js'
+import { ocrImage } from '../api/ocr.js'
 import { useSources } from '../client/sources.js'
 import { getActiveLocalAccount } from '../localAccounts.js'
 import { absoluteUrl } from '../client/api.js'
@@ -767,78 +769,6 @@ export const toggleSessionPinned = (id: string) => {
   }
 }
 
-/**
- * 只合并摘要：不下载正文、不写 db。
- * 本地已有会话保留自己的标题（用户可能改过名），远端只更新时间。
- */
-export const applyRemoteIndex = async (
-  incoming: SessionSummary[],
-  removedIds: string[]
-): Promise<void> => {
-  if (get().importingHistory) {
-    return
-  }
-  const epoch = historyEpoch
-  const state = get()
-  const drop = new Set(removedIds)
-  const next =
-    removedIds.length > 0
-      ? state.sessions.filter((item) => !drop.has(item.id))
-      : state.sessions.slice()
-  // 用 Map 定位，避免 1471 条逐个 findIndex（O(n²)）
-  const positions = new Map<string, number>()
-  next.forEach((item, index) => positions.set(item.id, index))
-  let changed = removedIds.length
-  let activeChanged = false
-  for (const summary of incoming) {
-    const at = positions.get(summary.id)
-    if (at !== undefined) {
-      const current = next[at]
-      const title = current.title || summary.title
-      // 关键：取较新时间。原来无条件用服务端时间覆盖，本地刚发完消息的会话会被拽回旧位置，
-      // 而且随后 push 上去的也是旧时间，形成死循环。
-      const updatedAt = Math.max(current.updatedAt || 0, summary.updatedAt || 0)
-      // 服务端没返回 pinned（旧版）时保留本地值
-      const pinned = summary.pinned ?? current.pinned
-      // 内容没变就保留原对象引用，让 SessionItem 的 memo 继续生效
-      if (current.updatedAt === updatedAt && current.title === title && current.pinned === pinned) {
-        continue
-      }
-      if (state.activeId === summary.id && updatedAt > current.updatedAt) {
-        activeChanged = true
-      }
-      next[at] = { ...current, updatedAt, title, pinned }
-      changed += 1
-    } else {
-      positions.set(summary.id, next.length)
-      next.push(summary)
-      changed += 1
-    }
-  }
-  // 摘要完全没变时不要提交，省掉整棵树的重渲染
-  if (changed === 0) {
-    return
-  }
-  const cache = { ...state.sessionCache }
-  for (const id of removedIds) {
-    Reflect.deleteProperty(cache, id)
-  }
-  set({ sessions: sortSessions(next), sessionCache: cache })
-  // 当前打开的会话在服务端更新了：把正文也补上
-  if (activeChanged && state.activeId) {
-    refreshSessionFromRemote(state.activeId)
-  }
-  if (epoch !== historyEpoch) {
-    return
-  }
-  for (const id of removedIds) {
-    if (getStreamController(id)) {
-      continue
-    }
-    await db.deleteSession(id).catch(db.reportStorageError('delete session'))
-  }
-}
-
 
 /**
  * 拉一次单个会话的最新正文。
@@ -1366,13 +1296,14 @@ const sendRemoteMessage = (targetSessionId: string | null): boolean => {
     id: createId(),
     role: 'user',
     content: text,
-    files: files.map(({ id, serverId, name, size, isImage, mimeType }) => ({
+    files: files.map(({ id, serverId, name, size, isImage, mimeType, ocrText }) => ({
       id,
       serverId,
       name,
       size,
       isImage,
       mimeType,
+      ...(ocrText !== undefined ? { ocrText } : {}),
       storageId: null,
     })),
     createdAt: now,
@@ -1804,13 +1735,14 @@ export const sendMessage = (targetSessionId: string | null) => {
     id: createId(),
     role: 'user',
     content: text,
-    files: files.map(({ id, serverId, name, size, isImage, mimeType }) => ({
+    files: files.map(({ id, serverId, name, size, isImage, mimeType, ocrText }) => ({
       id,
       serverId,
       name,
       size,
       isImage,
       mimeType,
+      ...(ocrText !== undefined ? { ocrText } : {}),
       storageId: getArchivedStorageId(id),
     })),
     createdAt: now,
@@ -2332,12 +2264,33 @@ const saveServerIds = (sessionId: string, serverIds: Map<string, string>) => {
  * 附件的服务端 id：已有直接用；正在上传的等待同一任务；否则读取本地原件补传。
  * 本地也没有原件（导入的文档附件只有元数据）时返回 null，该附件只展示、不进入请求。
  */
+/** 写回 Pro 模型图片 OCR 识别文字，后续发送直接复用 */
+const saveOcrTexts = (sessionId: string, ocrTexts: Map<string, string>) => {
+  if (ocrTexts.size === 0) {
+    return
+  }
+  updateSession(sessionId, (session) => ({
+    ...session,
+    messages: session.messages.map((message) =>
+      message.role === 'user' && message.files.some((file) => ocrTexts.has(file.id))
+        ? {
+            ...message,
+            files: message.files.map((file) =>
+              ocrTexts.has(file.id) ? { ...file, ocrText: ocrTexts.get(file.id) ?? '' } : file
+            ),
+          }
+        : message
+    ),
+  }))
+  persist(sessionId)
+}
+
 const ensureServerId = async (apiKey: string, file: FileAttachment): Promise<string | null> => {
   if (file.serverId) {
     return file.serverId
   }
   const task = useUploads.getState().tasks[file.id]
-  if (task?.status === 'done') {
+  if (task?.status === 'done' && task.serverId) {
     return task.serverId
   }
   const blob = await db.loadFile(file.id)
@@ -2383,7 +2336,12 @@ class AttachmentStageError extends Error {
   }
 }
 
-const prepareFiles = async (sessionId: string, request: Request, signal: AbortSignal) => {
+const prepareFiles = async (
+  sessionId: string,
+  request: Request,
+  signal: AbortSignal,
+  proMode = false
+) => {
   const epoch = historyEpoch
   // 服务端判定 file_id 失效时会清掉会话里的 serverId，先用最新消息替换请求快照，
   // 否则快照里仍是旧 id，补传会直接复用它。
@@ -2394,8 +2352,34 @@ const prepareFiles = async (sessionId: string, request: Request, signal: AbortSi
   const aborted = new Promise<never>((_, reject) => {
     signal.addEventListener('abort', () => reject(signal.reason), { once: true })
   })
+  const ocrTexts = new Map<string, string>()
+  const ocrOne = async (file: FileAttachment, ocrSignal: AbortSignal): Promise<string> => {
+    if (file.ocrText) {
+      ocrTexts.set(file.id, file.ocrText)
+      return file.ocrText
+    }
+    const cached = ocrTexts.get(file.id)
+    if (cached !== undefined) {
+      return cached
+    }
+    const blob = await db.loadFile(file.id)
+    if (!blob) {
+      throw new Error('本地图片原件不存在，无法识别文字')
+    }
+    const imageFile = new File([blob], file.name || 'image.png', {
+      type: file.mimeType || blob.type || 'image/jpeg',
+    })
+    const text = await ocrImage(apiKey, imageFile, ocrSignal)
+    ocrTexts.set(file.id, text)
+    return text
+  }
   const uploads = Promise.allSettled(
     request.question.files.map(async (file) => {
+      // Pro 模型不支持直接传入图片，只走 OCR API 提取文字
+      if (proMode && file.isImage) {
+        await Promise.race([ocrOne(file, signal), aborted])
+        return
+      }
       const serverId = await ensureServerId(apiKey, file)
       if (serverId) {
         serverIds.set(file.id, serverId)
@@ -2414,11 +2398,18 @@ const prepareFiles = async (sessionId: string, request: Request, signal: AbortSi
   }
 
   const pending = new Map<string, FileAttachment>()
+  const pendingOcr = new Map<string, FileAttachment>()
   // 倒序找最近的历史附件：不能用 toReversed()，Chrome 110 以下（安卓 13 出厂 WebView）没有这个方法
   const rounds = getContextRounds(request.history)
   for (let index = rounds.length - 1; index >= 0; index -= 1) {
     const [user] = rounds[index]
     for (const file of user.files) {
+      if (proMode && file.isImage) {
+        if (!file.ocrText && !ocrTexts.has(file.id) && !pendingOcr.has(file.id)) {
+          pendingOcr.set(file.id, file)
+        }
+        continue
+      }
       if (!file.serverId && !serverIds.has(file.id) && !pending.has(file.id)) {
         pending.set(file.id, file)
       }
@@ -2437,6 +2428,16 @@ const prepareFiles = async (sessionId: string, request: Request, signal: AbortSi
     }
   }
 
+  for (const file of pendingOcr.values()) {
+    signal.throwIfAborted()
+    try {
+      await Promise.race([ocrOne(file, signal), aborted])
+    } catch {
+      signal.throwIfAborted()
+    }
+  }
+  saveOcrTexts(sessionId, ocrTexts)
+
   // 用补齐后的会话重新取历史与提问，保证请求里都是 serverId
   const session = getSession(sessionId)
   const resolve = <T extends Message>(message: T): T =>
@@ -2445,6 +2446,7 @@ const prepareFiles = async (sessionId: string, request: Request, signal: AbortSi
     history: request.history.map(resolve),
     question: resolve(request.question),
     prefix: request.prefix,
+    ocrTexts,
   }
 }
 
@@ -2556,13 +2558,16 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   }
   streamFlushes.set(sessionId, flush)
 
+  const model = initial.model ?? currentModel()
+  let ocrNoticeShown = false
   try {
     for (let attempt = 0; ; attempt += 1) {
       /** 附件补齐前出错属于上传失败，请求还没有发出 */
       let preparing = true
       let receivedContent = false
       try {
-        const prepared = await prepareFiles(sessionId, request, controller.signal)
+        const proMode = !isFlashLikeModel(model)
+        const prepared = await prepareFiles(sessionId, request, controller.signal, proMode)
         preparing = false
         const requestSettings = useSettings.getState()
         const localAccount =
@@ -2575,7 +2580,6 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               baseUrl: localAccount.type === 'api' ? localAccount.baseUrl : null,
             }
           : null
-        const model = initial.model ?? currentModel()
         /**
          * 只有 Flash 系模型支持三样东西，其它模型带上任何一个都会被上游 400 拒掉：
          * `deepseek_web_search` / `deepseek_read_url` 工具、标题生成、`latest_reminder` 角色。
@@ -2592,9 +2596,33 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         updateReply(sessionId, reply)
         persist(sessionId)
         const attachmentMap: Record<string, string[]> = {}
+        const applyOcr = <T extends Message>(message: T): T => {
+          if (!proMode || message.role !== 'user') {
+            return message
+          }
+          const imageFiles = message.files.filter((file) => file.isImage)
+          if (imageFiles.length === 0) {
+            return message
+          }
+          if (!ocrNoticeShown) {
+            ocrNoticeShown = true
+            showToast(translate('proImageOcrNotice'))
+          }
+          const parts = imageFiles.map((file) => {
+            const text = (file.ocrText ?? prepared.ocrTexts.get(file.id) ?? '').trim()
+            return text
+              ? `图片「${file.name}」识别文字：\n${text}`
+              : `图片「${file.name}」未识别到文字`
+          })
+          return {
+            ...message,
+            content: [message.content, ...parts].filter((part) => part.trim()).join('\n\n'),
+            files: message.files.filter((file) => !file.isImage),
+          } as T
+        }
         const messages = toRequestMessages(
-          prepared.history,
-          prepared.question,
+          prepared.history.map(applyOcr),
+          applyOcr(prepared.question),
           prepared.prefix,
           initial.thinking ?? false,
           latestReminder,

@@ -88,8 +88,6 @@ export const TG_SHEET_RADIUS = 32 * DP
 export const TG_INNER_PAD = 24 * DP
 export const TG_ROW_H = 48 // left-right layout: label(72) + gap(12) + slider, vertically centered (matches input/font rows)
 export const TG_INPUT_ROW_H = 48
-export const TG_FONT_ROW_H = 48
-export const TG_TOGGLE_ROW_H = 44
 export const TG_TOGGLE_BTN_SIZE = 56 * DP
 
 /** Compute the font-size slider's MAX value for a given viewport (W, H).

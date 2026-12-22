@@ -237,6 +237,8 @@
   position: relative;
   margin-top: 16px;
   padding-top: 4px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 900px;
 
   &:first-child {
     margin-top: 0;
@@ -249,7 +251,7 @@
   flex-direction: column;
   gap: 8px;
   margin-bottom: 8px;
-  padding: 0 2px;
+  padding: 2px 2px 4px;
   flex-shrink: 0;
 }
 
@@ -258,6 +260,13 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.selectionTitle {
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
 }
 
 .selectionCount {
@@ -270,20 +279,26 @@
 }
 
 .selectionCancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
-  padding: 2px 4px;
-  border: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 50%;
   background: transparent;
-  color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-label-primary);
   font: inherit;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: 18px;
+  line-height: 1;
   cursor: pointer;
 }
 
 .selectionActions {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
 

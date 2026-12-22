@@ -40,6 +40,14 @@ let mainEl: HTMLElement | null = null
 let liveOffset = 0
 /** 收起动画结束后清理 inline 样式，别让主界面长期挂着合成层（会让文字发虚） */
 let settleTimer: number | null = null
+/** 合并同一帧内多次 touchmove，避免重复写样式触发多余样式计算 */
+let paintRaf = 0
+let pendingPaint: number | null = null
+/** 上一帧已写入的样式缓存，拖动时只改变动的属性 */
+let lastValue = Number.NaN
+let lastAnimate: boolean | null = null
+let lastProgress = Number.NaN
+let lastPointerDragging: boolean | null = null
 
 export const bindSiderElements = (parts: { drawer?: HTMLElement | null; main?: HTMLElement | null }) => {
   if ('drawer' in parts) {
@@ -48,36 +56,86 @@ export const bindSiderElements = (parts: { drawer?: HTMLElement | null; main?: H
   if ('main' in parts) {
     mainEl = parts.main ?? null
   }
+  lastValue = Number.NaN
+  lastAnimate = null
+  lastProgress = Number.NaN
+  lastPointerDragging = null
+}
+
+const cancelPendingPaint = () => {
+  if (paintRaf) {
+    cancelAnimationFrame(paintRaf)
+    paintRaf = 0
+  }
+  pendingPaint = null
+}
+
+const flushPendingPaint = () => {
+  if (paintRaf) {
+    cancelAnimationFrame(paintRaf)
+    paintRaf = 0
+  }
+  if (pendingPaint !== null) {
+    const value = pendingPaint
+    pendingPaint = null
+    paint(value, false)
+  }
 }
 
 /** 直接写两个元素的位移；animate=false 时关掉过渡，保证跟手 */
 const paint = (value: number, animate: boolean) => {
+  cancelPendingPaint()
   liveOffset = value
   if (settleTimer !== null) {
     window.clearTimeout(settleTimer)
     settleTimer = null
   }
   const transition = animate ? '' : 'none'
-  // 整个交互期间都提示合成器：避免动画中途才提升图层导致掉帧
-  const willChange = 'transform'
+  const valueChanged = value !== lastValue
+  const animateChanged = animate !== lastAnimate
   if (drawerEl) {
-    const progress = Math.min(1, Math.max(0, value / SIDER_WIDTH))
-    drawerEl.style.transition = transition
-    drawerEl.style.willChange = willChange
-    drawerEl.style.transform = `translateX(${value - SIDER_WIDTH}px)`
-    drawerEl.style.setProperty('--sider-p', progress.toFixed(3))
-    if (animate) {
-      delete drawerEl.dataset.dragging
-    } else {
-      drawerEl.dataset.dragging = 'true'
+    // 整个交互期间都提示合成器：避免动画中途才提升图层导致掉帧
+    if (animateChanged || drawerEl.style.transition !== transition) {
+      drawerEl.style.transition = transition
+    }
+    if (drawerEl.style.willChange !== 'transform') {
+      drawerEl.style.willChange = 'transform'
+    }
+    if (valueChanged || !drawerEl.style.transform) {
+      drawerEl.style.transform = `translateX(${value - SIDER_WIDTH}px)`
+    }
+    if (lastPointerDragging !== !animate) {
+      lastPointerDragging = !animate
+      if (animate) {
+        delete drawerEl.dataset.dragging
+      } else {
+        drawerEl.dataset.dragging = 'true'
+      }
+    }
+    // 只有液体玻璃模式会读取进度变量，普通模式下跳过，避免每帧样式重算
+    if (document.documentElement.hasAttribute('data-liquid-glass')) {
+      const progress = Math.min(1, Math.max(0, value / SIDER_WIDTH))
+      const rounded = Math.round(progress * 1000) / 1000
+      if (rounded !== lastProgress) {
+        lastProgress = rounded
+        drawerEl.style.setProperty('--sider-p', rounded.toFixed(3))
+      }
     }
   }
   if (mainEl) {
-    mainEl.style.transition = transition
-    mainEl.style.willChange = willChange
+    if (animateChanged || mainEl.style.transition !== transition) {
+      mainEl.style.transition = transition
+    }
+    if (mainEl.style.willChange !== 'transform') {
+      mainEl.style.willChange = 'transform'
+    }
     // 主界面跟着位移；收起结束后由上面的定时器把 inline 样式摘掉
-    mainEl.style.transform = `translateX(${value}px)`
+    if (valueChanged || !mainEl.style.transform) {
+      mainEl.style.transform = `translateX(${value}px)`
+    }
   }
+  lastValue = value
+  lastAnimate = animate
   // 只有「收起」需要收尾清理：留着 transform 会让主界面长期挂在合成层上、文字发虚；
   // 打开状态下 drawer 的 inline transform 就是它的最终位置，不需要清。
   if (value === 0) {
@@ -95,6 +153,10 @@ const paint = (value: number, animate: boolean) => {
         mainEl.style.willChange = ''
         mainEl.style.transform = ''
       }
+      lastValue = Number.NaN
+      lastAnimate = null
+      lastProgress = Number.NaN
+      lastPointerDragging = null
       settleTimer = null
     }, ANIM_MS)
   }
@@ -118,6 +180,7 @@ export const snapMobileSiderClosed = () => {
   if (!open && drag === null && !dragging && !closing && liveOffset === 0) {
     return
   }
+  cancelPendingPaint()
   if (settleTimer !== null) {
     window.clearTimeout(settleTimer)
     settleTimer = null
@@ -136,6 +199,10 @@ export const snapMobileSiderClosed = () => {
     mainEl.style.transform = 'translateX(0)'
     mainEl.style.willChange = ''
   }
+  lastValue = Number.NaN
+  lastAnimate = null
+  lastProgress = Number.NaN
+  lastPointerDragging = null
   window.requestAnimationFrame(() => {
     if (liveOffset !== 0) {
       return
@@ -148,6 +215,8 @@ export const snapMobileSiderClosed = () => {
       mainEl.style.transition = ''
       mainEl.style.transform = ''
     }
+    lastValue = Number.NaN
+    lastAnimate = null
   })
 }
 
@@ -173,27 +242,31 @@ export const beginSiderDrag = () => {
   useMobileSider.setState({ dragging: true, closing: false })
 }
 
-/** 拖动中：只写两个元素的 transform */
+/** 拖动中：只写两个元素的 transform，同一帧内合并多次事件 */
 export const applySiderDrag = (value: number) => {
-  paint(Math.min(SIDER_WIDTH, Math.max(0, value)), false)
+  const next = Math.min(SIDER_WIDTH, Math.max(0, value))
+  liveOffset = next
+  pendingPaint = next
+  if (!paintRaf) {
+    paintRaf = requestAnimationFrame(() => {
+      paintRaf = 0
+      if (pendingPaint === null) {
+        return
+      }
+      const current = pendingPaint
+      pendingPaint = null
+      paint(current, false)
+    })
+  }
 }
 
 /** 拖动结束：恢复过渡，按阈值收口 */
 export const endSiderDrag = (nextOpen: boolean) => {
+  flushPendingPaint()
   useMobileSider.setState({ drag: null, dragging: false })
   if (nextOpen) {
     openMobileSider()
   } else {
     closeMobileSider()
   }
-}
-
-/**
- * 抽屉已拉出的宽度（0 ~ 300）。
- */
-export const siderOffset = (open: boolean, drag: number | null): number => {
-  if (drag !== null) {
-    return Math.min(SIDER_WIDTH, Math.max(0, drag))
-  }
-  return open ? SIDER_WIDTH : 0
 }

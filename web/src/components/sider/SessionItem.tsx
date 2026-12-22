@@ -136,6 +136,9 @@ export const SessionItem = memo(function SessionItem({
   })
 
   const openResult = () => {
+    if (document.querySelector('[data-ds-menu]')) {
+      return
+    }
     if (selectionMode) {
       onToggleSelect?.(session.id)
       return
@@ -175,7 +178,8 @@ export const SessionItem = memo(function SessionItem({
     pointerActivatedAtRef.current = Date.now()
     openResult()
   }
-  const onItemClick = () => {
+  const onItemClick = (event: { stopPropagation: () => void }) => {
+    event.stopPropagation()
     if (Date.now() - pointerActivatedAtRef.current < 700) {
       pointerActivatedAtRef.current = 0
       return

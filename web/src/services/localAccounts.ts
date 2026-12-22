@@ -1,4 +1,5 @@
 import { setAmbientLocalAuth, type LocalAuthOverride } from './api/auth.js'
+import { isPerfTestAccount, isPerfTestEnabled, perfTestAccount } from './perfTest.js'
 /**
  * 本地多账号（API / DSH / DS 网页）。
  *
@@ -58,7 +59,13 @@ const WEB_KEY = 'chat-demo:local-accounts'
 
 /** 本地账号/当前账号变化：侧边栏与设置页靠它同步刷新 */
 export const LOCAL_ACCOUNTS_EVENT = 'ds-local-accounts-changed'
+let cachedRemoteAccounts: LocalAccount[] | null = null
+const invalidateLocalAccountsCache = () => {
+  cachedRemoteAccounts = null
+}
+
 export const notifyLocalAccountsChanged = () => {
+  invalidateLocalAccountsCache()
   try {
     window.dispatchEvent(new Event(LOCAL_ACCOUNTS_EVENT))
   } catch {
@@ -136,11 +143,21 @@ const installDsProfileSink = () => {
 }
 installDsProfileSink()
 
+const withPerfTestAccount = (accounts: LocalAccount[]): LocalAccount[] => {
+  if (!isPerfTestEnabled() || accounts.some((account) => isPerfTestAccount(account.id))) {
+    return accounts
+  }
+  return [...accounts, perfTestAccount()]
+}
+
 /** 读取本地账号；没有原生桥时读 localStorage */
 export const listLocalAccounts = (): LocalAccount[] => {
   const api = bridge()
   if (api?.list) {
     try {
+      if (cachedRemoteAccounts) {
+        return withPerfTestAccount(cachedRemoteAccounts)
+      }
       const raw = api.list()
       const parsed = JSON.parse(raw) as { accounts?: LocalAccount[] }
       const all = Array.isArray(parsed.accounts) ? parsed.accounts : []
@@ -164,12 +181,13 @@ export const listLocalAccounts = (): LocalAccount[] => {
           api.refreshDsProfile?.(account.id, false)
         }
       }
-      return accounts
+      cachedRemoteAccounts = accounts
+      return withPerfTestAccount(accounts)
     } catch {
-      return []
+      return withPerfTestAccount([])
     }
   }
-  return webLoad()
+  return withPerfTestAccount(webLoad())
 }
 
 /** 所有本地 DSH 账号（含禁用），用于“用户信息来源”选择 */
@@ -191,7 +209,7 @@ export const refreshLocalAccountAvatars = () => {
     return
   }
   for (const account of listLocalAccounts()) {
-    if (account.type === 'ds' && account.token) {
+    if (account.type === 'ds' && account.token && !isPerfTestAccount(account.id)) {
       api.refreshDsProfile(account.id, true)
     }
   }
@@ -280,6 +298,9 @@ export const addDsAccount = (
 }
 
 export const renameLocalAccount = (id: string, name: string): Result => {
+  if (isPerfTestAccount(id)) {
+    return { ok: false, error: '性能测试账号不可修改' }
+  }
   const api = bridge()
   if (api?.rename) {
     const result = parseResult(api.rename(id, name))
@@ -298,6 +319,9 @@ export const renameLocalAccount = (id: string, name: string): Result => {
 }
 
 export const removeLocalAccount = (id: string): Result => {
+  if (isPerfTestAccount(id)) {
+    return { ok: false, error: '性能测试账号不可修改' }
+  }
   const api = bridge()
   if (api?.remove) {
     const result = parseResult(api.remove(id))
@@ -309,6 +333,9 @@ export const removeLocalAccount = (id: string): Result => {
 }
 
 export const setLocalAccountModels = (id: string, models: string[]): Result => {
+  if (isPerfTestAccount(id)) {
+    return { ok: false, error: '性能测试账号不可修改' }
+  }
   const api = bridge()
   if (api?.setModels) {
     const result = parseResult(api.setModels(id, JSON.stringify(models)))
@@ -335,6 +362,9 @@ export const setLocalAccountModels = (id: string, models: string[]): Result => {
 }
 
 export const setLocalAccountEnabled = (id: string, enabled: boolean): Result => {
+  if (isPerfTestAccount(id)) {
+    return { ok: false, error: '性能测试账号不可修改' }
+  }
   const api = bridge()
   if (api?.setEnabled) {
     const result = parseResult(api.setEnabled(id, enabled))
@@ -353,6 +383,9 @@ export const setLocalAccountEnabled = (id: string, enabled: boolean): Result => 
 }
 
 export const setLocalAccountDefaultModel = (id: string, model: string): Result => {
+  if (isPerfTestAccount(id)) {
+    return { ok: false, error: '性能测试账号不可修改' }
+  }
   const api = bridge()
   if (api?.setDefaultModel) {
     const result = parseResult(api.setDefaultModel(id, model))
@@ -380,6 +413,7 @@ const installBalanceSink = () => {
     __dsLocalAccountBalance?: (payload: LocalAccountBalance) => void
   }
   holder.__dsLocalAccountBalance = (payload) => {
+    invalidateLocalAccountsCache()
     const waiter = payload?.id ? balanceWaiters.get(payload.id) : undefined
     if (waiter) {
       balanceWaiters.delete(payload.id)
@@ -417,6 +451,9 @@ let dsLoginResolver: ((result: DsLoginResult) => void) | null = null
 const installDsLoginSink = () => {
   const holder = window as unknown as { __dsDsLogin?: (payload: DsLoginResult) => void }
   holder.__dsDsLogin = (payload) => {
+    if (payload?.ok) {
+      invalidateLocalAccountsCache()
+    }
     const resolve = dsLoginResolver
     dsLoginResolver = null
     resolve?.(payload)
@@ -502,6 +539,9 @@ let dshLoginResolver: ((result: Result) => void) | null = null
 const installDshLoginSink = () => {
   const holder = window as unknown as { __dsDshLogin?: (payload: Result) => void }
   holder.__dsDshLogin = (payload) => {
+    if (payload?.ok) {
+      invalidateLocalAccountsCache()
+    }
     const resolve = dshLoginResolver
     dshLoginResolver = null
     resolve?.(payload)

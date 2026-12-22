@@ -85,6 +85,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       block.type === 'note' && Boolean(block.text.trim())
   )
   const canDsActions = isDsSource(source) && Boolean(message.remoteMessageId)
+  const canShare = canDsActions || source === 'local'
   const shareMode = useShareSelection(
     (state) => state.active && state.sessionId === sessionId
   )
@@ -119,7 +120,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   }
 
   const share = () => {
-    if (!canDsActions) {
+    if (!canShare) {
       return
     }
     useShareSelection.getState().open({
@@ -274,7 +275,7 @@ export const AssistantMessage = memo(function AssistantMessage({
             {responseText && !refused && showReadAloud ? (
               <ReadAloudButton messageId={message.id} text={responseText} />
             ) : null}
-            {canDsActions && showShare ? (
+            {canShare && showShare ? (
               <IconButton
                 icon={<IconShare16 />}
                 tooltip={t('shareSession')}

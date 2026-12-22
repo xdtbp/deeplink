@@ -195,10 +195,6 @@ export const saveFiles = (files: StoredFile[]): Promise<void> => putFiles('files
 export const loadFile = async (id: string): Promise<Blob | undefined> =>
   (await (await getDB()).get('files', id))?.blob
 
-/** 只取主键，不把 blob 读进内存：整库拉取时用来判断哪些附件已经在本地 */
-export const listFileIds = async (): Promise<string[]> =>
-  ((await (await getDB()).getAllKeys('files')) ?? []) as string[]
-
 /** 列出全部本地原件，供「聊天图片压缩」批量处理 */
 export const listFiles = async (): Promise<StoredFile[]> =>
   (await (await getDB()).getAll('files')) ?? []

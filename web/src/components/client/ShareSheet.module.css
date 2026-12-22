@@ -174,3 +174,14 @@
     transform: translate(12px, 14px) scale(0.9);
   }
 }
+
+/* 手机模式：分享浮窗水平居中，仍贴近底部 */
+html:not([data-desktop-mode]) {
+  .sheet {
+    left: 0;
+    right: 0;
+    margin-right: auto;
+    margin-left: auto;
+    transform-origin: bottom center;
+  }
+}

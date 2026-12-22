@@ -27,6 +27,8 @@ export type FileAttachment = {
   storageId?: string | null
   /** v3 非本地源（中继 / DS 账号）附件的签名直链；本地附件为空 */
   remoteUrl?: string
+  /** Pro 模型下图片经 OCR API 识别出的文字（不把图片原文发给模型） */
+  ocrText?: string
 }
 
 /** 本地消息的分支关系；字段缺省时按线性消息列表处理。 */

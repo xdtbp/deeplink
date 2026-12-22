@@ -28,6 +28,7 @@ import { Menu } from '../base/Menu.js'
 import { Modal } from '../base/Modal.js'
 import { IconEllipsisOutline16 } from '../base/icons.js'
 import { showToast } from '../base/toastState.js'
+import { isPerfTestAccount } from '../../services/perfTest.js'
 import { SubPage } from './RelayPages.js'
 import styles from './Settings.module.css'
 
@@ -412,18 +413,20 @@ export const InterfaceManagement = ({
                             : 'DS Web'}
                       </div>
                     </div>
-                    <div className={styles.interfaceActions}>
-                      <Menu options={actions}>
-                        {({ toggle }) => (
-                          <IconButton
-                            size="m"
-                            icon={<IconEllipsisOutline16 />}
-                            aria-label={t('more')}
-                            onClick={toggle}
-                          />
-                        )}
-                      </Menu>
-                    </div>
+                    {!isPerfTestAccount(account.id) ? (
+                      <div className={styles.interfaceActions}>
+                        <Menu options={actions}>
+                          {({ toggle }) => (
+                            <IconButton
+                              size="m"
+                              icon={<IconEllipsisOutline16 />}
+                              aria-label={t('more')}
+                              onClick={toggle}
+                            />
+                          )}
+                        </Menu>
+                      </div>
+                    ) : null}
                   </div>
 
                   {balance?.data ? (

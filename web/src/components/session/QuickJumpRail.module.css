@@ -6,6 +6,7 @@
   display: flex;
   align-items: center;
   transform: translateY(-50%);
+  contain: layout style;
 }
 
 .trigger {
@@ -50,6 +51,7 @@
   touch-action: pan-y;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
+  will-change: transform, opacity;
   transition:
     opacity 0.18s ease,
     transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
@@ -74,13 +76,13 @@
   opacity: 0.8;
 }
 
-.tickActive {
+.tick[data-active='true'] {
   width: 15px;
   background-color: var(--dsw-alias-brand-primary);
   opacity: 1;
 }
 
-.trigger:hover .tickActive {
+.trigger:hover .tick[data-active='true'] {
   width: 16px;
   opacity: 1;
 }
@@ -94,9 +96,7 @@
   position: absolute;
   top: 50%;
   right: calc(100% + 8px);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  display: block;
   box-sizing: border-box;
   width: 236px;
   max-height: 52vh;
@@ -115,9 +115,8 @@
   transform-origin: right center;
   scrollbar-width: thin;
   scrollbar-color: var(--scroll-color) transparent;
-  transition:
-    opacity 0.18s ease,
-    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+  animation: jumpPanelIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .railOpen .panel {
@@ -126,8 +125,48 @@
   transform: translateY(-50%) translateX(0) scale(1);
 }
 
+.panelClosing {
+  pointer-events: none;
+  animation: jumpPanelOut 0.18s ease forwards;
+}
+
+@keyframes jumpPanelIn {
+  from {
+    opacity: 0;
+    transform: translateY(-50%) translateX(10px) scale(0.96);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(-50%) translateX(0) scale(1);
+  }
+}
+
+@keyframes jumpPanelOut {
+  from {
+    opacity: 1;
+    transform: translateY(-50%) translateX(0) scale(1);
+  }
+
+  to {
+    opacity: 0;
+    transform: translateY(-50%) translateX(10px) scale(0.96);
+  }
+}
+
+.panelInner {
+  position: relative;
+  width: 100%;
+}
+
 .jumpItem {
-  flex-shrink: 0;
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  width: 100%;
+  height: 34px;
+  box-sizing: border-box;
   padding: 8px 10px;
   border: none;
   border-radius: 9px;

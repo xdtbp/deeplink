@@ -162,17 +162,6 @@ export type SessionListItem = {
   capabilities?: SessionCapabilities
 }
 
-export type SessionsResponse = {
-  source: SourceId
-  sourceLabel: string
-  sourceKind: SourceKind
-  refreshedAt: number
-  stale: boolean
-  total: number
-  sessions: SessionListItem[]
-  nextCursor?: string
-}
-
 export type ApiSessionFile = {
   id: string
   name: string
@@ -253,12 +242,6 @@ export type ModelInfo = {
   context: number
   type: string
   available: boolean
-}
-
-export type ModelsResponse = {
-  source: SourceId
-  models: ModelInfo[]
-  dsChat?: { id: string; name: string; onlyIn: string } | null
 }
 
 export type BalanceField = {
@@ -453,14 +436,6 @@ export type StorageBreakdown = {
   items?: StorageItem[]
 }
 
-export type StorageResponse = {
-  total: number
-  breakdown: StorageBreakdown[]
-  unknown?: StorageItem[]
-  reclaimable?: { bytes: number; items: string[] }
-  scannedAt: number
-}
-
 export type TransferRequest = {
   kind: 'transfer'
   from: { source: SourceId; sessionIds?: string[]; all?: boolean }
@@ -471,15 +446,6 @@ export type TransferRequest = {
     includeAttachments?: boolean
     preserveTimestamps?: boolean
   }
-}
-
-export type ChatAttachmentRef = {
-  id: string
-  name: string
-  mime?: string
-  size?: number
-  isImage?: boolean
-  url?: string
 }
 
 export type UploadedAttachment = {

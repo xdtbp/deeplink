@@ -84,11 +84,6 @@ export const VoiceRecordingOverlay = ({
       role="status"
       aria-live="polite"
     >
-      <div className={styles.fluid} aria-hidden>
-        <span className={styles.blobA} />
-        <span className={styles.blobB} />
-        <span className={styles.blobC} />
-      </div>
       <div className={styles.inner}>
         <div className={styles.labelWrap}>
           <span className={styles.label}>{t('voiceRecordingSendHint')}</span>

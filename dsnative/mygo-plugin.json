@@ -1,0 +1,9 @@
+{
+  "mobile": {
+    "id": "dsnative",
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "DsNativePlugin"
+    }
+  }
+}

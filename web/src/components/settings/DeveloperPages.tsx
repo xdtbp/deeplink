@@ -21,6 +21,8 @@ import { showToast } from '../base/toastState.js'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { KeyTestScreen } from '../developer/KeyTestScreen.js'
+import { PERF_TEST_SOURCE_ID, usePerfTest } from '../../services/perfTest.js'
+import { notifyLocalAccountsChanged } from '../../services/localAccounts.js'
 import { UsageSheet } from '../messages/UsageSheet.js'
 import { BalanceCard, RelayBalanceCard } from './BalanceCard.js'
 import { SourceCard } from '../search/SourceCard.js'
@@ -104,6 +106,22 @@ export const DeveloperMainPage = () => {
   const [debugOn, setDebugOn] = useState(() => webviewDebugEnabled())
   const liquidFloat = useDeveloper((state) => state.liquidFloatEnabled)
   const setLiquidFloat = useDeveloper((state) => state.setLiquidFloatEnabled)
+  const perfEnabled = usePerfTest((state) => state.enabled)
+  const togglePerfTest = () => {
+    const next = !perfEnabled
+    const wasPerf = useSources.getState().activeSource === PERF_TEST_SOURCE_ID
+    usePerfTest.getState().setEnabled(next)
+    notifyLocalAccountsChanged()
+    if (!next && wasPerf) {
+      useChatStore.setState({ activeId: null })
+    }
+    useSources.getState().syncNativeSources()
+    if (next) {
+      useChatStore.setState({ activeId: null })
+      useSources.getState().setActiveSource(PERF_TEST_SOURCE_ID)
+    }
+    closeSettings()
+  }
   const [code, setCode] = useState(
     "const app = window.AndroidApp\nreturn app && app.logDump ? String(app.logDump()).slice(0, 4000) : Object.keys(window).filter((k) => k.startsWith('Android'))"
   )
@@ -230,6 +248,16 @@ export const DeveloperMainPage = () => {
         </div>
         <span className={styles.chevron}>›</span>
       </button>
+
+      <div className={styles.row}>
+        <div className={styles.rowText}>
+          <div className={styles.label}>{t('devPerfPageTitle')}</div>
+          <div className={styles.hint}>{t('devPerfPageDesc')}</div>
+        </div>
+        <Button size="s" onClick={togglePerfTest}>
+          {perfEnabled ? t('devPerfExit') : t('devPerfOpen')}
+        </Button>
+      </div>
 
       <button
         type="button"

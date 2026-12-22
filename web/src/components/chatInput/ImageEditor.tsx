@@ -9,6 +9,7 @@ import {
   IconRedoOutline20,
   IconUndoOutline20,
 } from '../base/icons-extra.js'
+import { getRootZoom, hasStandardZoom } from '../../utils/layoutViewport.js'
 import styles from './ImageEditor.module.css'
 
 type Props = {
@@ -186,16 +187,21 @@ export const ImageEditor = ({ file, onDone, onCancel }: Props) => {
     return () => observer.disconnect()
   }, [])
 
-  /** 屏幕坐标 → 图片像素坐标（rect 已包含 CSS 缩放） */
+  /** 屏幕坐标 → 图片像素坐标（平板模式下根元素带 CSS zoom，需要按内核版本换算坐标） */
   const toImagePoint = useCallback((clientX: number, clientY: number): Point => {
     const canvas = canvasRef.current
     if (!canvas) {
       return { x: 0, y: 0 }
     }
     const rect = canvas.getBoundingClientRect()
+    const zoom = getRootZoom()
+    // 旧内核 getBoundingClientRect 返回未缩放的布局坐标，先把手势的视觉坐标也还原成布局坐标
+    const clientScale = zoom !== 1 && !hasStandardZoom() ? zoom : 1
+    const x = clientX / clientScale
+    const y = clientY / clientScale
     return {
-      x: ((clientX - rect.left) / rect.width) * canvas.width,
-      y: ((clientY - rect.top) / rect.height) * canvas.height,
+      x: ((x - rect.left) / rect.width) * canvas.width,
+      y: ((y - rect.top) / rect.height) * canvas.height,
     }
   }, [])
 
@@ -284,10 +290,12 @@ export const ImageEditor = ({ file, onDone, onCancel }: Props) => {
       const canvas = canvasRef.current
       const maxX = canvas ? (canvas.offsetWidth * (scale - 1)) / 2 : Infinity
       const maxY = canvas ? (canvas.offsetHeight * (scale - 1)) / 2 : Infinity
+      const zoom = getRootZoom()
+      const panScale = zoom > 0 ? 1 / zoom : 1
       setView({
         scale,
-        x: clamp(start.x + (mid.x - start.mid.x), -maxX, maxX),
-        y: clamp(start.y + (mid.y - start.mid.y), -maxY, maxY),
+        x: clamp(start.x + (mid.x - start.mid.x) * panScale, -maxX, maxX),
+        y: clamp(start.y + (mid.y - start.mid.y) * panScale, -maxY, maxY),
       })
       return
     }

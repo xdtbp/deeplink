@@ -1,11 +1,15 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import type { Message } from '../../services/chat/types.js'
 import { useDismiss } from '../base/anchored.js'
 import { scrollToMessage } from '../messages/scrollControl.js'
-import { getLayoutRect, getLayoutViewportSize } from '../../utils/layoutViewport.js'
+import { getLayoutRect, getLayoutViewportSize, getRootZoom, hasStandardZoom } from '../../utils/layoutViewport.js'
 import styles from './QuickJumpRail.module.css'
+
+const ROW_HEIGHT = 36
+const OVERSCAN = 4
+const FALLBACK_PANEL_HEIGHT = 420
 
 const userText = (message: Message): string => {
   if (message.role !== 'user') {
@@ -23,7 +27,7 @@ const userText = (message: Message): string => {
  * 收起时只显示一列表示各条提问的小横线，当前阅读位置为蓝色长线；
  * 鼠标悬停或点击后向左侧展开提问列表，选择后跳转并收起。
  */
-export const QuickJumpRail = ({ messages }: { messages: Message[] }) => {
+export const QuickJumpRail = memo(function QuickJumpRail({ messages }: { messages: Message[] }) {
   const t = useTranslate()
   const items = useMemo(
     () =>
@@ -39,6 +43,13 @@ export const QuickJumpRail = ({ messages }: { messages: Message[] }) => {
   const [hovered, setHovered] = useState(false)
   const suppressHoverRef = useRef(false)
   const [activeId, setActiveId] = useState('')
+  const [panelMounted, setPanelMounted] = useState(false)
+  const [panelClosing, setPanelClosing] = useState(false)
+  const closeTimerRef = useRef(0)
+  const panelRef = useRef<HTMLDivElement>(null)
+  const scrollRafRef = useRef(0)
+  const [panelScrollTop, setPanelScrollTop] = useState(0)
+  const elementCacheRef = useRef<(HTMLElement | null)[]>([])
   const expanded = pinned || hovered
   const close = useCallback(() => {
     setPinned(false)
@@ -46,10 +57,94 @@ export const QuickJumpRail = ({ messages }: { messages: Message[] }) => {
   }, [])
   useDismiss(pinned, [rootRef], () => setPinned(false))
 
-  // 始终跟踪当前阅读位置，收起状态也能高亮对应小横线
+  // 面板收起时卸载提问列表：长对话下避免常驻上百个按钮参与重排/重绘，
+  // 展开与收起走独立关键帧动画，不依赖已卸载节点的过渡。
+  useEffect(() => {
+    if (expanded) {
+      if (closeTimerRef.current) {
+        window.clearTimeout(closeTimerRef.current)
+        closeTimerRef.current = 0
+      }
+      setPanelClosing(false)
+      setPanelMounted(true)
+      setPanelScrollTop(0)
+      return
+    }
+    if (!panelMounted) {
+      return
+    }
+    setPanelClosing(true)
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = 0
+      setPanelMounted(false)
+      setPanelClosing(false)
+    }, 190)
+    return () => {
+      if (closeTimerRef.current) {
+        window.clearTimeout(closeTimerRef.current)
+        closeTimerRef.current = 0
+      }
+    }
+  }, [expanded, panelMounted])
+
+  useEffect(
+    () => () => {
+      if (closeTimerRef.current) {
+        window.clearTimeout(closeTimerRef.current)
+      }
+      if (scrollRafRef.current) {
+        window.cancelAnimationFrame(scrollRafRef.current)
+      }
+    },
+    []
+  )
+
+  const onPanelScroll = useCallback(() => {
+    if (scrollRafRef.current) {
+      return
+    }
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = 0
+      const el = panelRef.current
+      if (!el) {
+        return
+      }
+      setPanelScrollTop(el.scrollTop)
+    })
+  }, [])
+
+  useEffect(() => {
+    if (items.length > 0) {
+      return
+    }
+    setPinned(false)
+    setHovered(false)
+    setPanelMounted(false)
+    setPanelClosing(false)
+  }, [items.length])
+
+  // 始终跟踪当前阅读位置，收起状态也能高亮对应小横线。
+  // 长对话时按 DOM 顺序二分查找（O(log n)），不再每次滚动遍历全部消息强制读取布局。
   useEffect(() => {
     if (items.length === 0) {
       return
+    }
+    const scroller = document.querySelector<HTMLElement>('[data-ds-message-scroll]')
+    const elements: (HTMLElement | null)[] = items.map(
+      (item) =>
+        scroller?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(item.id)}"]`) ?? null
+    )
+    elementCacheRef.current = elements
+    const resolveElement = (index: number): HTMLElement | null => {
+      let element = elements[index]
+      if (!element || !element.isConnected) {
+        element =
+          scroller?.querySelector<HTMLElement>(
+            `[data-message-id="${CSS.escape(items[index].id)}"]`
+          ) ?? null
+        elements[index] = element
+      }
+      return element
     }
     const update = () => {
       const lock = jumpLockRef.current
@@ -60,15 +155,17 @@ export const QuickJumpRail = ({ messages }: { messages: Message[] }) => {
         }
         jumpLockRef.current = null
       }
-      const scroller = document.querySelector<HTMLElement>('[data-ds-message-scroll]')
       const viewport = getLayoutViewportSize()
+      const zoom = getRootZoom()
+      const standard = hasStandardZoom()
+      const scale = zoom !== 1 && standard ? zoom : 1
       let boxTop = 0
       let boxHeight = viewport.height
       let scrollTop = window.scrollY
       let scrollHeight = document.documentElement.scrollHeight
       if (scroller) {
-        const rect = getLayoutRect(scroller)
-        boxTop = rect.top
+        const rect = scroller.getBoundingClientRect()
+        boxTop = rect.top / scale
         boxHeight = scroller.clientHeight
         scrollTop = scroller.scrollTop
         scrollHeight = scroller.scrollHeight
@@ -80,23 +177,26 @@ export const QuickJumpRail = ({ messages }: { messages: Message[] }) => {
       } else {
         // 跳转会把目标消息居中，阈值放在视口中线稍下方，避免高亮停留在上一条
         const threshold = boxTop + boxHeight * 0.5
-        for (const item of items) {
-          const element = document.querySelector<HTMLElement>(
-            `[data-message-id="${CSS.escape(item.id)}"]`
-          )
-          if (element) {
-            const top = getLayoutRect(element).top
-            if (top <= threshold) {
-              next = item.id
-            } else {
-              // 消息 DOM 顺序与列表一致，越过阈值后的条目无需继续测量
-              break
-            }
+        let low = 0
+        let high = items.length - 1
+        let found = -1
+        while (low <= high) {
+          const mid = (low + high) >> 1
+          const element = resolveElement(mid)
+          if (!element) {
+            // 极少数情况下消息 DOM 尚未挂载：退回从该位置向后找
+            low = mid + 1
+            continue
+          }
+          const top = element.getBoundingClientRect().top / scale
+          if (top <= threshold) {
+            found = mid
+            low = mid + 1
+          } else {
+            high = mid - 1
           }
         }
-        if (!next) {
-          next = items[0].id
-        }
+        next = found >= 0 ? items[found].id : items[0].id
       }
       setActiveId((prev) => (prev === next ? prev : next))
     }
@@ -111,7 +211,8 @@ export const QuickJumpRail = ({ messages }: { messages: Message[] }) => {
       })
     }
     update()
-    const scroller = document.querySelector<HTMLElement>('[data-ds-message-scroll]')
+    // 等消息 DOM 挂载后的下一帧补一次定位
+    schedule()
     scroller?.addEventListener('scroll', schedule, { passive: true })
     window.addEventListener('resize', schedule)
     return () => {
@@ -138,31 +239,91 @@ export const QuickJumpRail = ({ messages }: { messages: Message[] }) => {
     }
   }, [])
 
-  // 提问很多时保持当前高亮的小横线在可视范围内
+  // 小横线只渲染一次；激活态直接改 data-active，滚动/跳转时不再重渲染上百个节点
+  const tickNodes = useMemo(
+    () =>
+      items.map((item) => (
+        <span key={item.id} className={styles.tick} data-tick-id={item.id} />
+      )),
+    [items]
+  )
+
   useEffect(() => {
     const box = ticksRef.current
-    const active = box?.querySelector<HTMLElement>('[data-active="true"]')
-    if (!box || !active) {
+    if (!box) {
+      return
+    }
+    let activeEl: HTMLElement | null = null
+    const activeIndex = items.findIndex((item) => item.id === activeId)
+    const children = box.children
+    for (let i = 0; i < children.length; i += 1) {
+      const child = children[i] as HTMLElement
+      if (i === activeIndex) {
+        activeEl = child
+        if (child.dataset.active !== 'true') {
+          child.dataset.active = 'true'
+        }
+      } else if (child.dataset.active) {
+        delete child.dataset.active
+      }
+    }
+    if (!activeEl) {
       return
     }
     const boxRect = getLayoutRect(box)
-    const activeRect = getLayoutRect(active)
+    const activeRect = getLayoutRect(activeEl)
     if (activeRect.top < boxRect.top) {
       box.scrollTop -= boxRect.top - activeRect.top + 8
     } else if (activeRect.bottom > boxRect.bottom) {
       box.scrollTop += activeRect.bottom - boxRect.bottom + 8
     }
-  }, [activeId, items.length])
+  }, [activeId, items])
+
+  const jumpTo = useCallback(
+    (id: string) => {
+      setActiveId(id)
+      jumpLockRef.current = { id, until: performance.now() + 1200 }
+      close()
+      window.setTimeout(() => scrollToMessage(id), 30)
+    },
+    [close]
+  )
+
+  const panelItems = useMemo(() => {
+    if (!panelMounted) {
+      return null
+    }
+    // 面板高度由 max-height: 52vh 决定，直接按视口估算，避免挂载后读 clientHeight 触发一次强制排版
+    const viewportHeight = window.innerHeight > 0 ? window.innerHeight : FALLBACK_PANEL_HEIGHT / 0.52
+    const height = Math.min(viewportHeight * 0.52, items.length * ROW_HEIGHT + 12)
+    const start = Math.max(0, Math.floor(panelScrollTop / ROW_HEIGHT) - OVERSCAN)
+    const count = Math.ceil(height / ROW_HEIGHT) + OVERSCAN * 2 + 1
+    const end = Math.min(items.length, start + count)
+    const nodes = []
+    for (let index = start; index < end; index += 1) {
+      const item = items[index]
+      nodes.push(
+        <button
+          key={item.id}
+          type="button"
+          role="menuitem"
+          aria-current={item.id === activeId ? 'true' : undefined}
+          className={clsx(styles.jumpItem, item.id === activeId && styles.jumpItemActive)}
+          style={{ transform: `translateY(${index * ROW_HEIGHT}px)` }}
+          onClick={(event) => {
+            event.stopPropagation()
+            jumpTo(item.id)
+          }}
+        >
+          {item.text}
+        </button>
+      )
+    }
+    return nodes
+  }, [panelMounted, panelScrollTop, items, activeId, jumpTo])
 
   if (items.length === 0) {
     return null
-  }
-
-  const jumpTo = (id: string) => {
-    setActiveId(id)
-    jumpLockRef.current = { id, until: performance.now() + 900 }
-    close()
-    window.setTimeout(() => scrollToMessage(id), 30)
   }
 
   return (
@@ -182,28 +343,20 @@ export const QuickJumpRail = ({ messages }: { messages: Message[] }) => {
         }
       }}
     >
-      <div
-        className={styles.panel}
-        role="menu"
-        aria-label={t('sessionJumpToMessage')}
-        data-tour="jump-panel"
-      >
-        {items.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            role="menuitem"
-            aria-current={item.id === activeId ? 'true' : undefined}
-            className={clsx(styles.jumpItem, item.id === activeId && styles.jumpItemActive)}
-            onClick={(event) => {
-              event.stopPropagation()
-              jumpTo(item.id)
-            }}
-          >
-            {item.text}
-          </button>
-        ))}
-      </div>
+      {panelMounted ? (
+        <div
+          ref={panelRef}
+          className={clsx(styles.panel, panelClosing && styles.panelClosing)}
+          role="menu"
+          aria-label={t('sessionJumpToMessage')}
+          data-tour="jump-panel"
+          onScroll={onPanelScroll}
+        >
+          <div className={styles.panelInner} style={{ height: items.length * ROW_HEIGHT }}>
+            {panelItems}
+          </div>
+        </div>
+      ) : null}
       <button
         type="button"
         className={styles.trigger}
@@ -222,15 +375,9 @@ export const QuickJumpRail = ({ messages }: { messages: Message[] }) => {
         }}
       >
         <span ref={ticksRef} className={styles.ticks} aria-hidden>
-          {items.map((item) => (
-            <span
-              key={item.id}
-              data-active={item.id === activeId ? 'true' : undefined}
-              className={clsx(styles.tick, item.id === activeId && styles.tickActive)}
-            />
-          ))}
+          {tickNodes}
         </span>
       </button>
     </div>
   )
-}
+})

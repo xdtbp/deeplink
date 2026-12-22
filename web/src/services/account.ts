@@ -46,9 +46,6 @@ export const useAccount = create<AccountState>(() => ({ ...initial }))
 const bridge = (): NativeAuthBridge | undefined =>
   (window as unknown as { AndroidAuth?: NativeAuthBridge }).AndroidAuth
 
-/** 是否运行在带账号能力的原生壳里 */
-export const hasNativeAccount = () => bridge() !== undefined
-
 const parse = (raw: unknown): NativeAccountPayload => {
   if (typeof raw === 'string') {
     try {
@@ -131,26 +128,6 @@ export const setupAccount = () => {
 
 let pendingTimer: ReturnType<typeof setTimeout> | undefined
 
-export const signInAccount = () => {
-  const native = bridge()
-  if (!native) {
-    return
-  }
-  useAccount.setState({ status: 'authorizing', message: '', refreshing: true })
-  native.signIn()
-  // 浏览器里没完成授权 / 找不到浏览器时，别让界面一直卡在「等待授权」
-  clearTimeout(pendingTimer)
-  pendingTimer = setTimeout(() => {
-    if (useAccount.getState().status === 'authorizing') {
-      useAccount.setState({
-        status: 'error',
-        refreshing: false,
-        message: '未完成登录，请重试',
-      })
-    }
-  }, 180_000)
-}
-
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
 
 export const refreshAccount = (quiet = false) => {
@@ -170,34 +147,4 @@ export const refreshAccount = (quiet = false) => {
       useAccount.setState({ refreshing: false })
     }
   }, 10_000)
-}
-
-export const signOutAccount = () => {
-  bridge()?.signOut()
-  useAccount.setState({ ...initial })
-}
-
-/** 取主要币种的余额，用于侧边栏展示 */
-export const primaryBalance = (wallets: AccountWallet[]): string => {
-  const wallet = wallets[0]
-  if (!wallet) {
-    return ''
-  }
-  const symbol = wallet.currency === 'USD' ? '$' : '¥'
-  const value = Number(wallet.balance)
-  const text = Number.isFinite(value) ? value.toFixed(2) : wallet.balance
-  return `${symbol}${text}`
-}
-
-/** 同一币种多条钱包相加后展示 */
-export const totalBalance = (wallets: AccountWallet[]): string => {
-  if (wallets.length === 0) {
-    return ''
-  }
-  const currency = wallets[0].currency
-  const sum = wallets
-    .filter((wallet) => wallet.currency === currency)
-    .reduce((acc, wallet) => acc + (Number(wallet.balance) || 0), 0)
-  const symbol = currency === 'USD' ? '$' : '¥'
-  return `${symbol}${sum.toFixed(2)}`
 }

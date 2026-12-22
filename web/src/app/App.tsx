@@ -39,12 +39,9 @@ import {
 } from '../components/settings/settingsDialogState.js'
 import { DisclaimerGate, isDisclaimerAccepted } from '../components/onboarding/DisclaimerGate.js'
 import { isOnboarded, Onboarding } from '../components/onboarding/Onboarding.js'
-import { InterfaceTour } from '../components/onboarding/InterfaceTour.js'
 import { buildTourDemoSession } from '../components/onboarding/tourDemo.js'
 import { useGuide } from '../services/guide.js'
 import { startRelayHealthCheck } from '../services/relayHealth.js'
-import { SettingsDialog } from '../components/settings/SettingsDialog.js'
-import { UpdateDialog } from '../components/update/UpdateDialog.js'
 import { checkUpdate, skippedVersion, skipVersion, type UpdateInfo } from '../services/update.js'
 import { startBalanceRefresh } from '../services/balanceRefresh.js'
 import { Toast } from '../components/base/Toast.js'
@@ -77,18 +74,64 @@ import { SYNC_DISABLED, syncServer, useRelay } from '../services/relay.js'
 import { useSources } from '../services/client/sources.js'
 import { isNativeDsSource } from '../services/client/dsWeb.js'
 import { LOCAL_ACCOUNTS_EVENT, syncAmbientLocalAuth } from '../services/localAccounts.js'
-import { SessionMetaDialog } from '../components/client/SessionMetaDialog.js'
-import { ShareSheet } from '../components/client/ShareSheet.js'
-import { TransferDialog } from '../components/client/TransferDialog.js'
-import { KeyFloatWindow, LiquidGlassFloatWindow } from '../components/developer/FloatingWindows.js'
 import { AppGlassPartsSync } from '../components/developer/AppGlassPartsSync.js'
 import { useGlassLab } from '../services/liquidGlassLab.js'
-import { BalanceSheet } from '../components/sider/BalanceSheet.js'
+import { useShareSelection } from '../services/client/shareSelection.js'
+import { closeSharePreview, installSharePreviewBridge, useSharePreview } from '../services/client/sharePreview.js'
+import { useClientUi } from '../services/client/ui.js'
+import { useDeveloper } from '../services/developer.js'
 import styles from './App.module.css'
 
 const GlassLab = lazy(() =>
   import('../components/developer/GlassLab.js').then((module) => ({ default: module.GlassLab }))
 )
+const SettingsDialog = lazy(() =>
+  import('../components/settings/SettingsDialog.js').then((module) => ({ default: module.SettingsDialog }))
+)
+const UpdateDialog = lazy(() =>
+  import('../components/update/UpdateDialog.js').then((module) => ({ default: module.UpdateDialog }))
+)
+const InterfaceTour = lazy(() =>
+  import('../components/onboarding/InterfaceTour.js').then((module) => ({ default: module.InterfaceTour }))
+)
+const SessionMetaDialog = lazy(() =>
+  import('../components/client/SessionMetaDialog.js').then((module) => ({ default: module.SessionMetaDialog }))
+)
+const ShareSheet = lazy(() =>
+  import('../components/client/ShareSheet.js').then((module) => ({ default: module.ShareSheet }))
+)
+const SharePreview = lazy(() =>
+  import('../components/client/SharePreview.js').then((module) => ({ default: module.SharePreview }))
+)
+const TransferDialog = lazy(() =>
+  import('../components/client/TransferDialog.js').then((module) => ({ default: module.TransferDialog }))
+)
+const BalanceSheet = lazy(() =>
+  import('../components/sider/BalanceSheet.js').then((module) => ({ default: module.BalanceSheet }))
+)
+const KeyFloatWindow = lazy(() =>
+  import('../components/developer/FloatingWindows.js').then((module) => ({ default: module.KeyFloatWindow }))
+)
+const LiquidGlassFloatWindow = lazy(() =>
+  import('../components/developer/FloatingWindows.js').then((module) => ({ default: module.LiquidGlassFloatWindow }))
+)
+
+/** 分享图片预览需要保留退出动画：首次打开后再保持挂载，关闭动画结束后内部会卸载 */
+const SharePreviewMount = () => {
+  const opened = useRef(false)
+  const item = useSharePreview((state) => state.item)
+  if (item) {
+    opened.current = true
+  }
+  if (!opened.current) {
+    return null
+  }
+  return (
+    <Suspense fallback={null}>
+      <SharePreview />
+    </Suspense>
+  )
+}
 
 export const App = () => {
   const t = useTranslate()
@@ -115,13 +158,23 @@ export const App = () => {
     () => !isOnboarded() && !useSettings.getState().apiKey
   )
   const guideOnboarding = useGuide((state) => state.onboarding)
-  const tourActive = useGuide((state) => state.tour)
+  const rawTourActive = useGuide((state) => state.tour)
   // 移动端侧边栏以独立抽屉管理开合状态
   const siderCollapsed = useSettings((state) => state.siderCollapsed) && !isMobile
   const liquidGlass = useSettings((state) => state.liquidGlass)
   const desktopMode = useSettings((state) => state.desktopMode)
+  // 界面引导仅适配手机模式；平板模式直接隐藏并结束已开启的引导
+  const tourActive = rawTourActive && !desktopMode
   const tabletUiScale = useSettings((state) => state.tabletUiScale)
   const glassLabOpen = useGlassLab((state) => state.open)
+  const settingsOpen = useSettingsDialog((state) => state.open)
+  const shareSheetOpen = useShareSelection((state) => state.active || state.closing)
+  const sharePreviewOpen = useSharePreview((state) => state.item !== null)
+  const sessionMetaOpen = useClientUi((state) => state.meta !== null)
+  const transferOpen = useClientUi((state) => state.transfer !== null)
+  const balanceOpen = useClientUi((state) => state.balance !== null)
+  const keyFloatEnabled = useDeveloper((state) => state.keyFloatEnabled)
+  const liquidFloatEnabled = useDeveloper((state) => state.liquidFloatEnabled)
   const ready = useChatStore((state) => state.ready)
   /** 同步服务器换了、或第一次配置中继后，都要重连 SSE */
   const syncServerId = useRelay((state) => state.syncServerId)
@@ -149,6 +202,11 @@ export const App = () => {
     [tourActive, t]
   )
   const displaySession = tourActive ? tourSession ?? undefined : session
+  useEffect(() => {
+    if (desktopMode && rawTourActive) {
+      useGuide.getState().endTour()
+    }
+  }, [desktopMode, rawTourActive])
   // 原生壳的键盘/系统栏由 MainActivity 处理，JS 不再二次收窄
   const frameRef = useMobileViewport(isMobile && !hasNativeShell())
   const streaming = useChatStore((state) =>
@@ -171,11 +229,22 @@ export const App = () => {
     applyLayoutModeAttributes()
     applyLiquidGlassRootAttributes()
     syncPageBackground()
-    const updateLayoutViewport = () => {
+    // 平板模式点击输入框时 IME 会报出极小的底部 inset，导致 WebView 底部缩小 1~2px；
+    // 普通安卓窗口缩放/键盘抬起通常超过 24px，忽略这个阈值内的抖动可避免输入框上抬。
+    let stableHeight: number | null = null
+    const updateLayoutViewport = (force = false) => {
       const size = getLayoutViewportSize()
       const root = document.documentElement
       root.style.setProperty('--ds-layout-width', `${size.width}px`)
-      root.style.setProperty('--ds-layout-height', `${size.height}px`)
+      if (!desktopMode) {
+        stableHeight = size.height
+        root.style.setProperty('--ds-layout-height', `${size.height}px`)
+      } else {
+        if (force || stableHeight === null || Math.abs(size.height - stableHeight) > 24) {
+          stableHeight = size.height
+        }
+        root.style.setProperty('--ds-layout-height', `${stableHeight}px`)
+      }
       const compact =
         useSettings.getState().desktopMode &&
         window.innerWidth <= COMPACT_DESKTOP_MAX_WIDTH
@@ -183,12 +252,13 @@ export const App = () => {
       setCompactDesktop(compact)
       setLayoutWidthPx(size.width)
     }
-    updateLayoutViewport()
-    window.addEventListener('resize', updateLayoutViewport)
-    window.addEventListener('orientationchange', updateLayoutViewport)
+    const onResize = () => updateLayoutViewport(false)
+    updateLayoutViewport(true)
+    window.addEventListener('resize', onResize)
+    window.addEventListener('orientationchange', onResize)
     return () => {
-      window.removeEventListener('resize', updateLayoutViewport)
-      window.removeEventListener('orientationchange', updateLayoutViewport)
+      window.removeEventListener('resize', onResize)
+      window.removeEventListener('orientationchange', onResize)
     }
   }, [desktopMode, tabletUiScale, liquidGlass])
 
@@ -246,6 +316,9 @@ export const App = () => {
   // （CSS 的 -webkit-user-modify: read-write），让原生选择柄在消息边界自然停住，
   // 同时保留原生的选择柄、复制菜单与全选范围；禁止实际输入/剪切/粘贴改动内容。
   useEffect(() => {
+    if (!isMobile) {
+      return
+    }
     let clearTimer = 0
     let touchActive = false
     const messageOf = (node: Node | null): HTMLElement | null => {
@@ -358,7 +431,7 @@ export const App = () => {
       }
       clearSelecting()
     }
-  }, [])
+  }, [isMobile])
 
   // 点击消息 / 附件里的图片，全屏预览
   useEffect(() => {
@@ -484,7 +557,7 @@ export const App = () => {
       const target = event.target instanceof Element ? event.target : null
       const hardBlock =
         target !== null && scroller !== null && target.closest('input, textarea, [contenteditable="true"], canvas, [data-ds-no-swipe]') !== null
-      const hasDialog = document.querySelector('[role="dialog"], [data-ds-no-swipe]') !== null
+      const hasDialog = document.querySelector('[role="dialog"]') !== null
       const voiceActive = isVoiceInputActive()
       blockedReason = voiceActive
         ? 'voice-input'
@@ -649,6 +722,7 @@ export const App = () => {
   useEffect(() => onUploadNotice(showToast), [])
   useEffect(bindChatPersistence, [])
   useEffect(() => installShareInbox(), [])
+  useEffect(() => installSharePreviewBridge(), [])
 
   // 搜索结果面板只属于当前会话
   useEffect(closeSearchPanel, [activeId])
@@ -926,6 +1000,11 @@ export const App = () => {
         closeSearchPanel()
         return true
       }
+      if (useSharePreview.getState().item) {
+        log.info('ui', '返回键：关闭分享图片预览')
+        closeSharePreview()
+        return true
+      }
       if (runBackHandler()) {
         return true
       }
@@ -937,8 +1016,8 @@ export const App = () => {
     }
   }, [])
 
-  // 平板模式侧栏：照搬移动端跟手拖拽开合逻辑（左边缘右滑拉出、侧栏内左滑收起），
-  // 松手后按开发者阈值滑块的像素阈值决定完全拉出还是收起。
+  // 平板模式侧栏：跟手拖拽开合（左边缘右滑拉出、侧栏内左滑收起），
+  // 只写两个元素的 transform，并用 rAF 合并 touchmove，避免长对话下每帧重排。
   useEffect(() => {
     if (isMobile) {
       return
@@ -949,6 +1028,7 @@ export const App = () => {
     }
     const WIDTH = 235
     const SLOP = 10
+    const isCompact = () => document.documentElement.hasAttribute('data-compact-desktop')
     let phase: 'idle' | 'candidate' | 'dragging' = 'idle'
     let startX = 0
     let startY = 0
@@ -957,8 +1037,21 @@ export const App = () => {
     let currentWidth = 0
     let settleArmed = false
     let cleanupTimer = 0
+    let paintRaf = 0
+    let pendingWidth: number | null = null
+    let lastWidth = -1
+    let staticApplied = false
     const main = mainRef.current
+
+    const cancelPaint = () => {
+      if (paintRaf) {
+        cancelAnimationFrame(paintRaf)
+        paintRaf = 0
+      }
+      pendingWidth = null
+    }
     const clearInline = () => {
+      cancelPaint()
       if (cleanupTimer) {
         window.clearTimeout(cleanupTimer)
         cleanupTimer = 0
@@ -966,30 +1059,69 @@ export const App = () => {
       slot.style.transition = ''
       slot.style.transform = ''
       slot.style.pointerEvents = ''
+      delete slot.dataset.settling
       if (main) {
         main.style.transition = ''
         main.style.transform = ''
       }
+      lastWidth = -1
+      staticApplied = false
     }
-    const paint = (width: number) => {
-      currentWidth = width
-      slot.style.transition = 'none'
-      slot.style.transform = `translateX(${width - WIDTH}px)`
-      slot.style.pointerEvents = 'auto'
-      if (main) {
-        main.style.transition = 'none'
-        main.style.transform = document.documentElement.hasAttribute('data-compact-desktop')
-          ? 'translateX(0px)'
-          : `translateX(${width / 2}px)`
+    const writeStyles = (width: number) => {
+      if (!staticApplied) {
+        staticApplied = true
+        slot.style.transition = 'none'
+        slot.style.pointerEvents = 'auto'
+        if (main) {
+          main.style.transition = 'none'
+        }
       }
+      if (lastWidth === width) {
+        return
+      }
+      lastWidth = width
+      slot.style.transform = `translateX(${width - WIDTH}px)`
+      if (main) {
+        main.style.transform = isCompact() ? 'translateX(0px)' : `translateX(${width / 2}px)`
+      }
+    }
+    const flushPaint = () => {
+      if (paintRaf) {
+        cancelAnimationFrame(paintRaf)
+        paintRaf = 0
+      }
+      if (pendingWidth !== null) {
+        const value = pendingWidth
+        pendingWidth = null
+        writeStyles(value)
+      }
+    }
+    const schedulePaint = (width: number) => {
+      currentWidth = width
+      pendingWidth = width
+      if (paintRaf) {
+        return
+      }
+      paintRaf = requestAnimationFrame(() => {
+        paintRaf = 0
+        if (pendingWidth === null) {
+          return
+        }
+        const value = pendingWidth
+        pendingWidth = null
+        writeStyles(value)
+      })
     }
     const settle = (open: boolean) => {
       const targetX = open ? 0 : -WIDTH
       const mainX = open ? WIDTH / 2 : 0
+      flushPaint()
       if (cleanupTimer) {
         window.clearTimeout(cleanupTimer)
         cleanupTimer = 0
       }
+      slot.dataset.settling = 'true'
+      slot.style.pointerEvents = 'auto'
       slot.style.transition = 'transform 0.22s cubic-bezier(0.22, 0.8, 0.28, 1)'
       if (main) {
         main.style.transition = 'transform 0.22s cubic-bezier(0.22, 0.8, 0.28, 1)'
@@ -997,22 +1129,41 @@ export const App = () => {
       requestAnimationFrame(() => {
         slot.style.transform = `translateX(${targetX}px)`
         if (main) {
-          main.style.transform = document.documentElement.hasAttribute('data-compact-desktop')
-            ? 'translateX(0px)'
-            : `translateX(${mainX}px)`
+          main.style.transform = isCompact() ? 'translateX(0px)' : `translateX(${mainX}px)`
         }
       })
       setSiderCollapsed(!open)
       cleanupTimer = window.setTimeout(clearInline, 260)
     }
+    /** 横向可滚动内容按方向判断是否让给内容；只在确认横向拖动后检查一次 */
+    const hasBlockingScroller = (target: Element | null, dx: number) => {
+      for (let el = target; el && el !== document.body; el = el.parentElement) {
+        const style = getComputedStyle(el)
+        if (/auto|scroll/.test(style.overflowX) && el.scrollWidth - el.clientWidth > 4) {
+          const canScroll =
+            dx > 0
+              ? el.scrollLeft > 1
+              : el.scrollLeft < el.scrollWidth - el.clientWidth - 1
+          if (canScroll) {
+            return true
+          }
+        }
+      }
+      return false
+    }
     const onStart = (event: TouchEvent) => {
+      cancelPaint()
       if (event.touches.length !== 1) {
-        phase = 'idle'
+        if (phase === 'dragging') {
+          phase = 'idle'
+          settle(baseOpen)
+        } else {
+          phase = 'idle'
+        }
         return
       }
       const touch = event.touches[0]
       const target = event.target instanceof Element ? event.target : null
-      // 搜索结果面板打开（含收起动画）期间禁止侧滑拉出侧边栏
       if (
         useSearchPanel.getState().entry ||
         document.querySelector('[data-ds-search-slot]')
@@ -1020,12 +1171,10 @@ export const App = () => {
         phase = 'idle'
         return
       }
-      // 语音输入状态禁止侧滑拉出侧边栏
       if (isVoiceInputActive()) {
         phase = 'idle'
         return
       }
-      // 与移动端手势一致：输入框、文字选择、弹层与横向可滚区域不抢手势
       if (
         target?.closest(
           'input, textarea, [contenteditable="true"], canvas, [data-ds-no-swipe]'
@@ -1034,7 +1183,7 @@ export const App = () => {
         phase = 'idle'
         return
       }
-      if (document.querySelector('[role="dialog"], [data-ds-no-swipe]')) {
+      if (document.querySelector('[role="dialog"]')) {
         phase = 'idle'
         return
       }
@@ -1042,16 +1191,6 @@ export const App = () => {
       if (selection && selection.toString().trim().length > 0) {
         phase = 'idle'
         return
-      }
-      for (let el = target; el && el !== document.body; el = el.parentElement) {
-        const style = getComputedStyle(el)
-        if (
-          /auto|scroll/.test(style.overflowX) &&
-          el.scrollWidth - el.clientWidth > 4
-        ) {
-          phase = 'idle'
-          return
-        }
       }
       baseOpen = !useSettings.getState().siderCollapsed
       settleArmed = false
@@ -1081,16 +1220,27 @@ export const App = () => {
         if ((baseOpen && dx >= 0) || (!baseOpen && dx <= 0)) {
           return
         }
+        const target = event.target instanceof Element ? event.target : null
+        if (hasBlockingScroller(target, dx)) {
+          phase = 'idle'
+          return
+        }
         if (cleanupTimer) {
           window.clearTimeout(cleanupTimer)
           cleanupTimer = 0
         }
+        staticApplied = true
         slot.style.transition = 'none'
-        slot.style.transform = `translateX(${baseOpen ? 0 : -WIDTH}px)`
         slot.style.pointerEvents = 'auto'
         if (main) {
           main.style.transition = 'none'
-          main.style.transform = `translateX(${baseOpen ? WIDTH / 2 : 0}px)`
+        }
+        lastWidth = baseOpen ? WIDTH : 0
+        slot.style.transform = `translateX(${baseOpen ? 0 : -WIDTH}px)`
+        if (main) {
+          main.style.transform = isCompact()
+            ? 'translateX(0px)'
+            : `translateX(${baseOpen ? WIDTH / 2 : 0}px)`
         }
         phase = 'dragging'
       }
@@ -1098,7 +1248,7 @@ export const App = () => {
         const width = baseOpen
           ? Math.min(WIDTH, Math.max(0, WIDTH + dx))
           : Math.min(WIDTH, Math.max(0, dx))
-        paint(width)
+        schedulePaint(width)
         if (!baseOpen) {
           const threshold = WIDTH * 0.3
           if (!settleArmed && width >= threshold) {
@@ -1139,18 +1289,49 @@ export const App = () => {
         phase = 'idle'
       }
     }
+    const onInterrupt = () => {
+      if (phase === 'dragging') {
+        phase = 'idle'
+        settle(baseOpen)
+      }
+    }
     window.addEventListener('touchstart', onStart, { passive: true })
     window.addEventListener('touchmove', onMove, { passive: true })
     window.addEventListener('touchend', finish, { passive: true })
     window.addEventListener('touchcancel', cancel, { passive: true })
+    window.addEventListener('blur', onInterrupt)
+    document.addEventListener('visibilitychange', onInterrupt)
     return () => {
       window.removeEventListener('touchstart', onStart)
       window.removeEventListener('touchmove', onMove)
       window.removeEventListener('touchend', finish)
       window.removeEventListener('touchcancel', cancel)
+      window.removeEventListener('blur', onInterrupt)
+      document.removeEventListener('visibilitychange', onInterrupt)
       clearInline()
     }
   }, [isMobile])
+
+  // 平板侧栏状态被外部改变（快捷键/按钮/窗口变化）时清掉拖拽遗留的内联位移，避免停在半开位置
+  useEffect(() => {
+    if (isMobile) {
+      return
+    }
+    const slot = siderSlotRef.current
+    const main = mainRef.current
+    if (slot?.dataset.settling === 'true') {
+      return
+    }
+    if (slot) {
+      slot.style.transition = ''
+      slot.style.transform = ''
+      slot.style.pointerEvents = ''
+    }
+    if (main) {
+      main.style.transition = ''
+      main.style.transform = ''
+    }
+  }, [isMobile, siderCollapsed])
 
   // 平板模式侧栏与搜索面板互斥，避免主界面平移后与搜索面板重叠
   useEffect(() => {
@@ -1169,6 +1350,23 @@ export const App = () => {
     }
   }, [isMobile, searchEntry, siderCollapsed])
 
+  // 分享图片预览与搜索面板互斥；平板模式下同时收起侧栏并让主界面平移让位
+  useEffect(() => {
+    if (!isMobile && sharePreviewOpen && !siderCollapsed) {
+      setSiderCollapsed(true)
+    }
+  }, [isMobile, sharePreviewOpen, siderCollapsed])
+  useEffect(() => {
+    if (sharePreviewOpen) {
+      closeSearchPanel()
+    }
+  }, [sharePreviewOpen])
+  useEffect(() => {
+    if (searchEntry) {
+      closeSharePreview()
+    }
+  }, [searchEntry])
+
   // 把 <main> 交给手势模块：拖动时只写它的 transform，不经过 React
   useEffect(() => {
     bindSiderElements({ main: mainRef.current })
@@ -1179,7 +1377,7 @@ export const App = () => {
     <>
       <div
         ref={frameRef}
-        className={clsx(styles.frame, !isMobile && searchOpen && styles.frameSearchOpen, !isMobile && !siderCollapsed && styles.frameSiderOpen)}
+        className={clsx(styles.frame, !isMobile && (searchOpen || sharePreviewOpen) && styles.frameSearchOpen)}
         style={
           {
             '--chat-page-margin': `${adaptivePageMargin}px`,
@@ -1201,6 +1399,7 @@ export const App = () => {
           <div
             ref={siderSlotRef}
             className={styles.siderSlot}
+            data-open={siderCollapsed ? 'false' : 'true'}
             aria-hidden={siderCollapsed}
           >
             <Sider />
@@ -1265,6 +1464,7 @@ export const App = () => {
           </div>
         </main>
         <SearchPanel onOpenChange={setSearchOpen} />
+        <SharePreviewMount />
       </div>
       {!disclaimerAccepted ? (
         <DisclaimerGate onAccept={() => setDisclaimerAccepted(true)} />
@@ -1276,33 +1476,67 @@ export const App = () => {
           }}
         />
       ) : null}
-      <SettingsDialog />
-      {tourActive ? <InterfaceTour /> : null}
-      <SessionMetaDialog />
-      <ShareSheet />
-      <TransferDialog />
-      <BalanceSheet />
+      {settingsOpen ? (
+        <Suspense fallback={null}>
+          <SettingsDialog />
+        </Suspense>
+      ) : null}
+      {tourActive ? (
+        <Suspense fallback={null}>
+          <InterfaceTour />
+        </Suspense>
+      ) : null}
+      {sessionMetaOpen ? (
+        <Suspense fallback={null}>
+          <SessionMetaDialog />
+        </Suspense>
+      ) : null}
+      {shareSheetOpen ? (
+        <Suspense fallback={null}>
+          <ShareSheet />
+        </Suspense>
+      ) : null}
+      {transferOpen ? (
+        <Suspense fallback={null}>
+          <TransferDialog />
+        </Suspense>
+      ) : null}
+      {balanceOpen ? (
+        <Suspense fallback={null}>
+          <BalanceSheet />
+        </Suspense>
+      ) : null}
       {glassLabOpen ? (
         <Suspense fallback={null}>
           <GlassLab />
         </Suspense>
       ) : null}
       <AppGlassPartsSync />
-      <KeyFloatWindow />
-      <LiquidGlassFloatWindow />
+      {keyFloatEnabled ? (
+        <Suspense fallback={null}>
+          <KeyFloatWindow />
+        </Suspense>
+      ) : null}
+      {liquidFloatEnabled ? (
+        <Suspense fallback={null}>
+          <LiquidGlassFloatWindow />
+        </Suspense>
+      ) : null}
       {updateInfo ? (
-        <UpdateDialog
-          info={updateInfo}
-          onClose={() => setUpdateInfo(null)}
-          onSkip={() => {
-            if (updateInfo.preview) {
+        <Suspense fallback={null}>
+          <UpdateDialog
+            info={updateInfo}
+            onClose={() => setUpdateInfo(null)}
+            onSkip={() => {
+              if (updateInfo.preview) {
+                setUpdateInfo(null)
+                return
+              }
+              skipVersion(updateInfo.version)
               setUpdateInfo(null)
-              return
-            }
-            skipVersion(updateInfo.version)
-            setUpdateInfo(null)
-          }}
-        />
+            }}
+          />
+        </Suspense>
       ) : null}
       {previewImage ? (
         <div

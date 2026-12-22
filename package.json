@@ -1,0 +1,17 @@
+{
+  "name": "deeplink-mygo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "mygo dev",
+    "dev:ios": "mygo dev -platform ios",
+    "dev:android": "mygo dev -platform android",
+    "build": "mygo build",
+    "generate": "mygo generate",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "mygo-cli": "^1.0.0-beta.14",
+    "typescript": "^7"
+  }
+}

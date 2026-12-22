@@ -2193,13 +2193,20 @@ html:not([data-desktop-mode]) {
   min-height: 42px;
 }
 
-/* 按键设置：手机模式 / 平板模式分两栏，窄布局自动并为一栏 */
+/* 按键设置：默认单栏，大屏手机模式（平板设备）再分两栏，避免列宽被挤窄 */
 .keySettingsGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(176px, 1fr));
-  gap: 4px 12px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
   align-items: start;
   width: 100%;
+}
+
+@media (min-width: 860px) {
+  :global(html:not([data-desktop-mode])) .keySettingsGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 24px;
+  }
 }
 
 .keySettingsColumn {
@@ -2222,6 +2229,14 @@ html:not([data-desktop-mode]) {
 
 .keySettingsDisabled {
   opacity: 0.55;
+}
+
+.keySettingsNote {
+  grid-column: 1 / -1;
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 /* 组合键测试页 */

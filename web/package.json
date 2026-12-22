@@ -1,13 +1,13 @@
 {
   "name": "chat-demo",
-  "version": "0.1.1",
+  "version": "2.0.0",
   "description": "基于 DeepSeek API 的静态聊天示例。",
   "license": "MIT",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "rspack serve -c rspack.config.ts",
-    "build": "rm -rf dist && NODE_ENV=production rspack build -c rspack.config.ts",
+    "build": "node scripts/build.mjs",
     "type": "tsc -p tsconfig.json",
     "lint": "oxlint src rspack.config.ts",
     "format": "oxfmt --write ."
@@ -29,6 +29,7 @@
     "mermaid": "11.10.1",
     "micromark-extension-gfm": "3.0.0",
     "micromark-extension-llm-math": "3.1.0",
+    "mygo-runtime": "^1.0.0-beta.14",
     "prismjs": "1.30.0",
     "qrcode-generator": "^2.0.4",
     "react": "18.3.1",

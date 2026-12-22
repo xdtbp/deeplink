@@ -89,11 +89,14 @@ const nativeDsSources = (): SourceInfo[] =>
       lastSyncAt: 0,
     }))
 
-/** 把本地 DS 账号并入数据源列表；远端返回的同 id 不重复 */
+/** 把本地 DS 账号并入数据源列表；远端返回的同 id 不重复，已移除的本地 DS 源同步清掉 */
 const mergeNativeSources = (list: SourceInfo[]): SourceInfo[] => {
   const native = nativeDsSources()
   const ids = new Set(native.map((item) => item.id))
-  return [...list.filter((item) => !ids.has(item.id)), ...native]
+  return [
+    ...list.filter((item) => !ids.has(item.id) && (item.kind !== 'ds' || !isNativeDsSource(item.id))),
+    ...native,
+  ]
 }
 
 type SessionsState = {
@@ -924,10 +927,14 @@ export const useSources = create<SourcesState>((set, get) => ({
     set((state) => {
       const sources = mergeNativeSources(state.sources)
       const exists = sources.some((item) => item.id === state.activeSource)
+      const activeSource = exists ? state.activeSource : 'local'
+      if (!exists) {
+        writeActive(activeSource)
+      }
       return {
         ready: true,
         sources,
-        activeSource: exists ? state.activeSource : 'local',
+        activeSource,
       }
     })
   },

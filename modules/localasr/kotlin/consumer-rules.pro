@@ -1,0 +1,4 @@
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-keepclassmembers class com.k2fsa.sherpa.onnx.** { *; }
+-keep class com.github.xdtbp.deeplink_mygo.modules.localasr.** { *; }
+-dontwarn com.bihe0832.**

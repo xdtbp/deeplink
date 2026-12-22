@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
   IconLocateOutline16,
@@ -10,7 +10,7 @@ import {
 } from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
-import { newChat, removeSession, selectRemoteSession, selectSession, useChatStore } from '../../services/chat/store.js'
+import { newChat, removeSession, selectRemoteSession, selectSession, setSessionsPinned, useChatStore } from '../../services/chat/store.js'
 import { searchHistory, type SearchMatch } from '../../services/chat/search.js'
 import { isNativeDsSource } from '../../services/client/dsWeb.js'
 import { searchNativeDsHistory, searchRemoteHistory } from '../../services/client/remoteSearch.js'
@@ -64,7 +64,21 @@ type SiderGroup = {
 /** 下拉刷新阈值与阻尼：手指走 1px，指示器走 0.5px */
 const PULL_THRESHOLD = 64
 
-export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?: boolean }) => {
+export const Sider = memo(function Sider({
+  mobile = false,
+  open = true,
+  sessionsOverride,
+  activeIdOverride,
+  onSelectOverride,
+  onCollapseOverride,
+}: {
+  mobile?: boolean
+  open?: boolean
+  sessionsOverride?: SessionSummary[]
+  activeIdOverride?: string
+  onSelectOverride?: (id: string) => void
+  onCollapseOverride?: () => void
+}) {
   const t = useTranslate()
   const settingsTap = useTouchClick<HTMLButtonElement>(() => openSettings('general'))
   const localSessions = useChatStore((state) => state.sessions)
@@ -96,7 +110,7 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
   }, [localMode, remoteList, extraSessions])
   const tourActive = useGuide((state) => state.tour)
   const tourSessions = useMemo(() => buildTourDemoSessions(t), [t])
-  const sessions = tourActive ? tourSessions : localMode ? localSessions : remoteSessions
+  const sessions = sessionsOverride ?? (tourActive ? tourSessions : localMode ? localSessions : remoteSessions)
   const extraSummaries = useMemo<SessionSummary[]>(
     () =>
       tourActive || localMode ? [] : (extraSessions ?? []).map(toRemoteSessionSummary),
@@ -111,7 +125,7 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
     useSources.getState().clearExtraSessions(activeSource)
   }, [activeId, activeSource, extraIds, extraSummaries.length])
   // 本地与远端共用同一个 activeId（ChatView 也只认这一份状态）
-  const activeRowId = tourActive ? TOUR_DEMO_SESSION_ID : activeId
+  const activeRowId = activeIdOverride ?? (tourActive ? TOUR_DEMO_SESSION_ID : activeId)
   const [now, setNow] = useState(Date.now)
   const groups = useMemo(
     () => groupSessions(sessions.filter((session) => !extraIds.has(session.id)), now, t),
@@ -157,6 +171,7 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
   const [deleting, setDeleting] = useState<SessionSummary | null>(null)
   const [selectionMode, setSelectionMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds])
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false)
   const [bulkPending, setBulkPending] = useState(false)
   const [deletePending, setDeletePending] = useState(false)
@@ -177,13 +192,6 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
   const prevListRef = useRef({ source: activeSource, len: sessions.length })
   // 首屏先不构建会话行：等页面空下来再渲染，避免和启动抢主线程
   const [listReady, setListReady] = useState(!mobile)
-
-  // 用户急着打开抽屉时立刻补上，别让他看到空列表
-  useEffect(() => {
-    if (open && !listReady) {
-      setListReady(true)
-    }
-  }, [open, listReady])
 
   // 用户急着打开抽屉时立刻补上，别让他看到空列表
   useEffect(() => {
@@ -842,16 +850,24 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
   }, [activeRowId])
 
   // 点击列表里的某个会话：本地与远端共用同一套会话视图，只是加载/发送的数据源不同
-  const handleSessionSelect = useCallback((sessionId: string) => {
-    const source = useSources.getState().activeSource
-    if (source !== 'local') {
-      selectRemoteSession(source, sessionId)
+  const handleSessionSelect = useCallback(
+    (sessionId: string) => {
+      if (onSelectOverride) {
+        onSelectOverride(sessionId)
+        closeMobileSider()
+        return
+      }
+      const source = useSources.getState().activeSource
+      if (source !== 'local') {
+        selectRemoteSession(source, sessionId)
+        closeMobileSider()
+        return
+      }
+      selectSession(sessionId)
       closeMobileSider()
-      return
-    }
-    selectSession(sessionId)
-    closeMobileSider()
-  }, [])
+    },
+    [onSelectOverride]
+  )
 
   /** 非本地源列表的重试：强制拉一次 */
   const retryRemote = () => {
@@ -923,7 +939,22 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
       setDeleting(target)
     }
   }, [])
-  const handleMultiSelect = useCallback(() => setSelectionMode(true), [])
+  const handleMultiSelect = useCallback((id?: string) => {
+    setSelectionMode(true)
+    if (id) {
+      setSelectedIds((prev) => (prev.includes(id) ? prev : [...prev, id]))
+    }
+  }, [])
+  const allSelectedPinned =
+    selectedIds.length > 0 &&
+    selectedIds.every((id) => sessions.find((item) => item.id === id)?.pinned === true)
+  const bulkTogglePin = () => {
+    if (selectedIds.length === 0) {
+      return
+    }
+    setSessionsPinned(selectedIds, !allSelectedPinned)
+    exitSelection()
+  }
 
   return (
     <div className={clsx(styles.sider, mobile && styles.mobile)} data-tour="sider">
@@ -962,7 +993,7 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
             tooltip={t('collapseSiderbarButton')}
             tooltipPlacement="bottom"
             className={styles.collapseButton}
-            onClick={() => setSiderCollapsed(true)}
+            onClick={() => (onCollapseOverride ? onCollapseOverride() : setSiderCollapsed(true))}
           />
         )}
       </div>
@@ -987,14 +1018,28 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
       {selectionMode ? (
         <div className={styles.selectionBar}>
           <div className={styles.selectionHead}>
-            <span className={styles.selectionCount}>
-              {t('sessionSelectedCount', { count: String(selectedIds.length) })}
-            </span>
-            <button type="button" className={styles.selectionCancel} onClick={exitSelection}>
-              {t('cancel')}
+            <span className={styles.selectionTitle}>{t('sessionSelectTitle')}</span>
+            <button
+              type="button"
+              className={styles.selectionCancel}
+              aria-label={t('cancel')}
+              onClick={exitSelection}
+            >
+              ×
             </button>
           </div>
+          <div className={styles.selectionCount}>
+            {t('sessionSelectedCount', { count: String(selectedIds.length) })}
+          </div>
           <div className={styles.selectionActions}>
+            <button
+              type="button"
+              className={styles.selectionAction}
+              disabled={selectedIds.length === 0}
+              onClick={bulkTogglePin}
+            >
+              {allSelectedPinned ? t('sessionMenuUnpin') : t('sessionPinnedGroup')}
+            </button>
             <button
               type="button"
               className={styles.selectionAction}
@@ -1102,7 +1147,7 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
                         session={session}
                         active={session.id === activeRowId}
                         selectionMode={selectionMode}
-                        selected={selectedIds.includes(session.id)}
+                        selected={selectedIdSet.has(session.id)}
                         onToggleSelect={toggleSelected}
                         onMultiSelect={handleMultiSelect}
                         onSelect={handleSessionSelect}
@@ -1221,7 +1266,7 @@ export const Sider = ({ mobile = false, open = true }: { mobile?: boolean; open?
       ) : null}
     </div>
   )
-}
+})
 
 /**
  * 移动端抽屉：浮在页面上方，点空白区域关闭；拖动时跟手移动。

@@ -66,7 +66,9 @@ export const saveBlob = async (blob: Blob, name: string, mime = ''): Promise<voi
     blob.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(safeName)
   // 图片统一直接存系统相册，不弹保存位置选择器
   if (api?.saveImageToAlbum && isImage) {
-    api.saveImageToAlbum(await blobToBase64(blob), safeName)
+    if (api.saveImageToAlbum(await blobToBase64(blob), safeName) === false) {
+      throw new Error('保存图片失败')
+    }
     return
   }
   if (api?.saveFile) {

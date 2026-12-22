@@ -85,12 +85,3 @@ export const startNativeRecording = async (onLimit: () => void): Promise<Recordi
     analyser: null,
   }
 }
-
-/** 原生侧是否已授予录音权限 */
-export const nativeVoicePermission = () => {
-  try {
-    return bridge()?.hasPermission?.() === true
-  } catch {
-    return false
-  }
-}

@@ -1,5 +1,6 @@
 import type { SessionDetail, SessionListItem } from './types.js'
 import { log } from '../log.js'
+import { getPerfTestDetail, getPerfTestList, isPerfTestSource } from '../perfTest.js'
 
 /**
  * 本地 DS 网页账号：列表 / 正文由原生层请求官方接口后回传。
@@ -224,6 +225,9 @@ export const fetchDsWebList = (
   sourceId: string,
   cursor = ''
 ): Promise<{ items: SessionListItem[]; nextCursor: string; sourceLabel: string }> => {
+  if (isPerfTestSource(sourceId)) {
+    return Promise.resolve(getPerfTestList(sourceId, cursor))
+  }
   const api = bridge()
   if (!api?.dsList) {
     return Promise.reject(new Error('DS 网页接口需要原生环境'))
@@ -286,6 +290,9 @@ export const fetchDsWebList = (
 
 /** 拉取单个官方会话正文 */
 export const fetchDsWebDetail = (sourceId: string, sessionId: string): Promise<SessionDetail> => {
+  if (isPerfTestSource(sourceId)) {
+    return Promise.resolve(getPerfTestDetail(sourceId, sessionId))
+  }
   const api = bridge()
   if (!api?.dsDetail) {
     return Promise.reject(new Error('DS 网页接口需要原生环境'))
@@ -314,6 +321,9 @@ export const searchDsWebSessions = (
   query: string,
   cursor = ''
 ): Promise<{ items: DsSearchItem[]; nextCursor: string }> => {
+  if (isPerfTestSource(sourceId)) {
+    return Promise.resolve({ items: [], nextCursor: '' })
+  }
   const api = bridge()
   if (!api?.dsSearch) {
     return Promise.reject(new Error('DS 网页搜索需要原生环境'))
@@ -341,6 +351,16 @@ export const searchDsWebSessions = (
 
 /** 本地 DS 账号今日 token 用量 */
 export const fetchDsUsage = (sourceId: string): Promise<DsUsage> => {
+  if (isPerfTestSource(sourceId)) {
+    const now = Date.now()
+    return Promise.resolve({
+      totalTokens: 0,
+      sessions: 0,
+      rounds: 0,
+      dayStart: now - (now % 86_400_000),
+      fetchedAt: now,
+    })
+  }
   const api = bridge()
   if (!api?.dsUsage) {
     return Promise.reject(new Error('DS 用量统计需要原生环境'))
@@ -375,6 +395,9 @@ export const dsSessionAction = (
   sessionId: string,
   action: { action: 'rename'; title: string } | { action: 'pin'; pinned: boolean } | { action: 'delete' }
 ): Promise<void> => {
+  if (isPerfTestSource(sourceId)) {
+    return Promise.resolve()
+  }
   const api = bridge()
   if (!api?.dsAction) {
     return Promise.reject(new Error('DS 网页操作需要原生环境'))
@@ -410,6 +433,9 @@ export const dsShareSession = (
   sessionId: string,
   messageIds: string[]
 ): Promise<string> => {
+  if (isPerfTestSource(sourceId)) {
+    return Promise.resolve('')
+  }
   const api = bridge()
   if (!api?.dsShare) {
     return Promise.reject(new Error('DS 分享需要原生环境'))
@@ -439,6 +465,9 @@ export const dsFeedbackMessage = (
   messageId: string,
   type: 'like' | 'dislike' | null
 ): Promise<void> => {
+  if (isPerfTestSource(sourceId)) {
+    return Promise.resolve()
+  }
   const api = bridge()
   if (!api?.dsFeedback) {
     return Promise.reject(new Error('DS 反馈需要原生环境'))

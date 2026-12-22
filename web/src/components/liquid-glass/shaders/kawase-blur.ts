@@ -45,19 +45,6 @@ export function kawaseIterationsForRadius(radius: number, quality = 1.0): number
   return Math.max(MIN_KAWASE_ITERS, Math.min(MAX_KAWASE_ITERS, scaled))
 }
 
-/** The per-iteration sample distance for a given (radius, iter, totalIters).
- *  d_i = d_max × (i+1)/N, where d_max = radius × √(6N / ((N+1)(2N+1))).
- *  This makes the accumulated variance Σd_i² = radius², so Kawase's
- *  equivalent σ matches Gaussian's σ (= radius) — same visual blur strength
- *  at the same radius. (Without this, d_max=radius gave σ ≈ 1.4-1.6×radius,
- *  making Kawase visibly blurrier than Gaussian at equal radius.)
- *  Exposed for the debug overlay. */
-export function kawaseSampleDistance(radius: number, iter: number, totalIters: number): number {
-  const N = totalIters
-  const dMax = radius * Math.sqrt(6 * N / ((N + 1) * (2 * N + 1)))
-  return dMax * (iter + 1) / N
-}
-
 /** Generate the Kawase fragment shader (2D, single pass per iteration).
  *  One program serves ALL iterations — uIteration + uTotalIters are uniforms.
  *  d_i = uRadius × √(6N/((N+1)(2N+1))) × (i+1)/N — calibrated so the

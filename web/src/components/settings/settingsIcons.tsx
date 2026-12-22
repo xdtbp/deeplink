@@ -108,12 +108,6 @@ export const IconSettingWallet = () => (
 )
 
 /** WebView 调试：代码括号 */
-export const IconSettingDebug = () => (
-  <svg {...base}>
-    <path d="M5.6 4.4 2.2 8l3.4 3.6M10.4 4.4 13.8 8l-3.4 3.6" {...stroke} />
-  </svg>
-)
-
 /** 模型配置：两条带旋钮的滑杆 */
 export const IconSettingSliders = () => (
   <svg {...base}>
@@ -150,15 +144,6 @@ export const IconSettingIdentityCard = () => (
 )
 
 /** 接口设置：从一个点分出两条路 */
-export const IconSettingPlug = () => (
-  <svg {...base}>
-    <path d="M8 13.6V8.2" {...stroke} />
-    <path d="M8 8.2 4.2 4.4M8 8.2l3.8-3.8" {...stroke} />
-    <circle cx="3.4" cy="3.6" r="1.5" {...stroke} />
-    <circle cx="12.6" cy="3.6" r="1.5" {...stroke} />
-  </svg>
-)
-
 /** 中继服务器：机柜 */
 export const IconSettingServer = () => (
   <svg {...base}>

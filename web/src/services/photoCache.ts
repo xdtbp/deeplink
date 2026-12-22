@@ -23,6 +23,10 @@ const PREVIEW_SIZE = 512
 type Bridge = {
   listRecentPhotos?: (limit: number) => string
   getPhotoPreview?: (id: string, size: number) => string
+  getPhotoData?: (id: string) => string
+  listRecentPhotosAsync?: (limit: number) => Promise<string>
+  getPhotoPreviewAsync?: (id: string, size: number) => Promise<string>
+  getPhotoDataAsync?: (id: string) => Promise<string>
   /** 老接口，兜底用 */
   getRecentPhotos?: (limit: number) => string
 }
@@ -30,9 +34,16 @@ type Bridge = {
 const bridge = () =>
   (window as unknown as { AndroidMedia?: Bridge }).AndroidMedia ?? undefined
 
-const readPreview = (id: string): string => {
+const readPreview = async (id: string): Promise<string> => {
+  const api = bridge()
+  if (!api) {
+    return ''
+  }
   try {
-    return bridge()?.getPhotoPreview?.(id, PREVIEW_SIZE) ?? ''
+    if (api.getPhotoPreviewAsync) {
+      return (await api.getPhotoPreviewAsync(id, PREVIEW_SIZE)) || ''
+    }
+    return api.getPhotoPreview?.(id, PREVIEW_SIZE) ?? ''
   } catch {
     return ''
   }
@@ -64,25 +75,25 @@ const parseList = (raw: string): { id: string }[] => {
   }
 }
 
-/** 待解码的预览：一张一张来，别在启动时一口气解 12 张 */
+/** 待解码的预览：异步逐张来，别在启动时一口气解 12 张，也不阻塞主线程 */
 const queue: string[] = []
-let pumpTimer: number | null = null
+let pumping = false
 
 /** 每次最多解几张，解完让出主线程 */
 const PER_TICK = 3
 
 const pump = () => {
-  if (pumpTimer !== null) {
+  if (pumping) {
     return
   }
-  const step = () => {
+  pumping = true
+  const step = async () => {
     for (let i = 0; i < PER_TICK; i++) {
       const id = queue.shift()
       if (!id) {
-        pumpTimer = null
-        return
+        break
       }
-      const preview = readPreview(id)
+      const preview = await readPreview(id)
       if (!preview) {
         continue
       }
@@ -97,30 +108,53 @@ const pump = () => {
         ready: true,
       })
     }
-    pumpTimer = window.setTimeout(step, 8)
+    if (queue.length > 0) {
+      window.setTimeout(() => {
+        void step()
+      }, 8)
+    } else {
+      pumping = false
+    }
   }
-  pumpTimer = window.setTimeout(step, 0)
+  void step()
 }
 
 /**
  * 与相册比对一次：只做「查 id + 排队」，真正的解码分帧进行。
  * @returns 是否有新增（调用方据此播动画）
  */
-export const refreshPhotos = (): boolean => {
+export const refreshPhotos = async (): Promise<boolean> => {
   const api = bridge()
   if (!api) {
     return false
   }
+  // 权限结果有缓存：避免 8 秒轮询每次都走同步桥；面板打开时 ensurePhotoPermission 会重新确认
+  const state = usePhotoCache.getState()
+  const granted = state.permission === 'granted' ? true : appPermissionGranted('media')
   // 没有相册读取权限时原生查询只会返回空列表，先别做无用功
-  if (!appPermissionGranted('media')) {
-    usePhotoCache.setState({ permission: 'denied' })
+  if (!granted) {
+    if (state.permission !== 'denied') {
+      usePhotoCache.setState({ permission: 'denied' })
+    }
     return false
   }
-  usePhotoCache.setState({ permission: 'granted' })
+  if (state.permission !== 'granted') {
+    usePhotoCache.setState({ permission: 'granted' })
+  }
   // 优先用轻量的 id 列表；老原生只有 getRecentPhotos 时退回旧接口
-  const ids = api.listRecentPhotos
-    ? parseList(api.listRecentPhotos(LIMIT)).map((item) => item.id)
-    : parseList(api.getRecentPhotos?.(LIMIT) ?? '').map((item) => item.id)
+  let rawList = ''
+  try {
+    if (api.listRecentPhotosAsync) {
+      rawList = await api.listRecentPhotosAsync(LIMIT)
+    } else if (api.listRecentPhotos) {
+      rawList = api.listRecentPhotos(LIMIT)
+    } else {
+      rawList = api.getRecentPhotos?.(LIMIT) ?? ''
+    }
+  } catch {
+    return false
+  }
+  const ids = parseList(rawList).map((item) => item.id)
   if (ids.length === 0) {
     return false
   }
@@ -158,20 +192,20 @@ export const refreshPhotos = (): boolean => {
 
 /** 打开面板前调用：把当前列表读进缓存（解码同样分帧） */
 export const hydratePhotos = (): void => {
-  refreshPhotos()
+  void refreshPhotos()
 }
 
 /** 用户主动点了「允许访问相册」：不管之前拒绝过都再申请一次 */
 export const requestPhotoPermission = async (): Promise<boolean> => {
   if (appPermissionGranted('media')) {
     usePhotoCache.setState({ permission: 'granted' })
-    refreshPhotos()
+    void refreshPhotos()
     return true
   }
   const granted = await requestAppPermission('media')
   usePhotoCache.setState({ permission: granted ? 'granted' : 'denied' })
   if (granted) {
-    refreshPhotos()
+    void refreshPhotos()
   }
   return granted
 }
@@ -185,7 +219,7 @@ let mediaAsked = false
 export const ensurePhotoPermission = async (): Promise<boolean> => {
   if (appPermissionGranted('media')) {
     usePhotoCache.setState({ permission: 'granted' })
-    refreshPhotos()
+    void refreshPhotos()
     return true
   }
   if (mediaAsked) {
@@ -206,7 +240,9 @@ export const startPhotoWatcher = (intervalMs = 8_000) => {
   // 首屏刚出来时不要解码相册：等页面空下来再跑，避免和首帧抢主线程
   // 首屏后先等 1.5s，再挑空闲时段预热，别和任何启动工作抢
   window.setTimeout(() => {
-    const warmup = () => refreshPhotos()
+    const warmup = () => {
+      void refreshPhotos()
+    }
     const idle = (
       window as unknown as {
         requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void
@@ -220,20 +256,15 @@ export const startPhotoWatcher = (intervalMs = 8_000) => {
   }, 1500)
   timer = window.setInterval(() => {
     if (!document.hidden) {
-      refreshPhotos()
+      void refreshPhotos()
     }
   }, intervalMs)
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
-      refreshPhotos()
+      void refreshPhotos()
     }
   })
-  window.addEventListener('focus', () => refreshPhotos())
-}
-
-export const stopPhotoWatcher = () => {
-  if (timer !== null) {
-    window.clearInterval(timer)
-    timer = null
-  }
+  window.addEventListener('focus', () => {
+    void refreshPhotos()
+  })
 }

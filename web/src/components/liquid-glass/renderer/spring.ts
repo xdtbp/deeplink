@@ -51,28 +51,16 @@ export const TOGGLE_VALUE_OMEGA_N = Math.sqrt(TOGGLE_VALUE_K) // ≈ 31.623
 export const TOGGLE_SCALE_X_K = 250
 export const TOGGLE_SCALE_X_DAMPING_RATIO = 0.6
 export const TOGGLE_SCALE_X_OMEGA_N = Math.sqrt(TOGGLE_SCALE_X_K)
-export const TOGGLE_SCALE_X_OMEGA_D =
-  TOGGLE_SCALE_X_OMEGA_N *
-  Math.sqrt(1 - TOGGLE_SCALE_X_DAMPING_RATIO * TOGGLE_SCALE_X_DAMPING_RATIO)
-
 // Underdamped spring constants for toggle scale Y
 // (matches DampedDragAnimation.kt's spring(0.7f, 250f) for scaleY).
 export const TOGGLE_SCALE_Y_K = 250
 export const TOGGLE_SCALE_Y_DAMPING_RATIO = 0.7
 export const TOGGLE_SCALE_Y_OMEGA_N = Math.sqrt(TOGGLE_SCALE_Y_K)
-export const TOGGLE_SCALE_Y_OMEGA_D =
-  TOGGLE_SCALE_Y_OMEGA_N *
-  Math.sqrt(1 - TOGGLE_SCALE_Y_DAMPING_RATIO * TOGGLE_SCALE_Y_DAMPING_RATIO)
-
 // Underdamped spring constants for toggle drag velocity
 // (matches DampedDragAnimation.kt's spring(0.5f, 300f) for velocity).
 export const TOGGLE_VELOCITY_K = 300
 export const TOGGLE_VELOCITY_DAMPING_RATIO = 0.5
 export const TOGGLE_VELOCITY_OMEGA_N = Math.sqrt(TOGGLE_VELOCITY_K)
-export const TOGGLE_VELOCITY_OMEGA_D =
-  TOGGLE_VELOCITY_OMEGA_N *
-  Math.sqrt(1 - TOGGLE_VELOCITY_DAMPING_RATIO * TOGGLE_VELOCITY_DAMPING_RATIO)
-
 export function springStep1D(
   current: number,
   velocity: number,

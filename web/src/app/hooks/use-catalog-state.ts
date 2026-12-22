@@ -132,10 +132,6 @@ export const useCatalogStore = create<CatalogStore>((set) => ({
     }),
 }))
 
-export const setCatalogState = (patch: Partial<CatalogState> | ((prev: CatalogState) => Partial<CatalogState>)) => {
-  useCatalogStore.getState().setState(patch)
-}
-
 export function useCatalogState(): {
   state: CatalogState
   setState: SetCatalogState

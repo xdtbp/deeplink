@@ -216,14 +216,6 @@ export const logError = (tag: string, text: string, error: unknown, data?: unkno
   push('error', tag, text, { error: describeError(error), ...(data ? { extra: data } : {}) })
 }
 
-/** 简易计时器：logTime('api', '发送消息') 返回一个结束函数 */
-export const logTimer = (tag: string, text: string) => {
-  const begin = Date.now()
-  return (extra?: unknown, level: LogLevel = 'info') => {
-    push(level, tag, `${text} 用时 ${Date.now() - begin}ms`, extra)
-  }
-}
-
 /* ------------------------------------------------------------ 环境与钩子 */
 
 const appVersion = (): string => {

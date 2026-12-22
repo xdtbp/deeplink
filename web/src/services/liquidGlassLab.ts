@@ -246,7 +246,3 @@ export const useGlassLab = create<GlassLabState>((set, get) => ({
   },
   setHighlightAppPart: (partId) => set({ highlightAppPart: partId }),
 }))
-
-export const resetLabSignature = () => {
-  lastSignature = ''
-}

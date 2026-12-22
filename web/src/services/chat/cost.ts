@@ -49,24 +49,3 @@ export const priceFor = (
   const peak = isPeakTime(at)
   return { peak, price: PRICE[key][peak ? 'peak' : 'offPeak'] }
 }
-
-/**
- * 按 token 用量与请求时间估算花费（人民币元）。
- * 未知模型按 Flash 计；at 缺失时按当前时间判断高峰 / 空闲。
- */
-export const estimateCost = (
-  usage: MessageUsage,
-  model: string | null | undefined,
-  at: number | Date = Date.now()
-): number => {
-  const { price } = priceFor(model, at)
-  // 新写入缓存的输入按未命中价计，读缓存按命中价计
-  const missInput = usage.input_tokens + usage.cache_creation_input_tokens
-  const hitInput = usage.cache_read_input_tokens
-  return (
-    (missInput * price.cachedMiss +
-      hitInput * price.cachedHit +
-      usage.output_tokens * price.output) /
-    1_000_000
-  )
-}

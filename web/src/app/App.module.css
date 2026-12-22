@@ -9,6 +9,12 @@
   background-color: var(--dsw-alias-bg-base);
 }
 
+/* 平板模式固定使用稳定视口高度，避免输入法极小的 inset 抖动让底部输入框上移 */
+html[data-desktop-mode] .frame {
+  bottom: auto;
+  height: var(--ds-layout-height, 100vh);
+}
+
 .main {
   position: relative;
   display: flex;
@@ -171,7 +177,8 @@ html:not([data-desktop-mode]) {
 }
 
 /* 侧边栏推开主界面时走合成层，避免大列表重排 */
-html:not([data-desktop-mode]) {
+html:not([data-desktop-mode]),
+html[data-desktop-mode] {
   .main {
     will-change: transform;
     backface-visibility: hidden;
@@ -194,6 +201,8 @@ html:not([data-desktop-mode]) {
     transform 0.22s cubic-bezier(0.22, 0.8, 0.28, 1),
     box-shadow 0.22s ease;
   will-change: transform;
+  backface-visibility: hidden;
+  contain: layout style;
 }
 
 .siderSlot > * {
@@ -201,7 +210,7 @@ html:not([data-desktop-mode]) {
   height: 100%;
 }
 
-.frameSiderOpen .siderSlot {
+.siderSlot[data-open='true'] {
   transform: translateX(0);
   box-shadow: 8px 0 26px rgba(16, 52, 116, 0.14);
 }
@@ -216,17 +225,17 @@ html:not([data-desktop-mode]) {
   transition: transform 0.22s cubic-bezier(0.22, 0.8, 0.28, 1);
 }
 
-.frameSearchOpen:not(.frameSiderOpen) [data-ds-session-header],
-.frameSearchOpen:not(.frameSiderOpen) [data-ds-collapsed-sider] {
+.frameSearchOpen [data-ds-session-header],
+.frameSearchOpen [data-ds-collapsed-sider] {
   transform: translateX(var(--search-push));
 }
 
-.frameSiderOpen .main {
+.siderSlot[data-open='true'] + .main {
   transform: translateX(117.5px);
 }
 
 /* 手机尺寸设备开启桌面模式：侧边栏/搜索栏改为覆盖式，不推挤主界面，内容宽度保持可用 */
-:global(html[data-compact-desktop]) .frameSiderOpen .main,
+:global(html[data-compact-desktop]) .siderSlot[data-open='true'] + .main,
 :global(html[data-compact-desktop]) .frameSearchOpen .main {
   transform: none;
 }

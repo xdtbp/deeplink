@@ -151,16 +151,3 @@ export const DARK_PALETTE: ThemePalette = {
 export function getPalette(isLightTheme: boolean): ThemePalette {
   return isLightTheme ? LIGHT_PALETTE : DARK_PALETTE
 }
-
-// Legacy aliases — kept for backward compat with any code that still
-// references the single-theme constants. They equal the LIGHT palette
-// values. New code should use getPalette(isLightTheme) instead.
-export const TOGGLE_ACCENT: [number, number, number] = LIGHT_PALETTE.toggleAccent
-export const TOGGLE_TRACK: [number, number, number, number] = LIGHT_PALETTE.toggleTrackOff
-export const SLIDER_ACCENT: [number, number, number] = LIGHT_PALETTE.sliderAccent
-export const SLIDER_TRACK: [number, number, number, number] = LIGHT_PALETTE.sliderTrackOff
-
-// Dialog colors (faithful to DialogContent.kt, light theme).
-export const DIALOG_CONTAINER: [number, number, number, number] = LIGHT_PALETTE.dialogContainer
-export const DIALOG_ACCENT: [number, number, number, number] = LIGHT_PALETTE.dialogAccent
-export const DIALOG_DIM: [number, number, number, number] = LIGHT_PALETTE.dialogDim

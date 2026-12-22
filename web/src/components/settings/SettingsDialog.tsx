@@ -192,7 +192,8 @@ const SettingsContent = () => {
     }
   }
   const onPanelTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
-    if (event.touches.length !== 1) {
+    // 二级页面打开时禁止左右滑动切换通用设置 / 数据管理
+    if (pages.length > 0 || event.touches.length !== 1) {
       swipeStart.current = null
       return
     }
@@ -214,7 +215,7 @@ const SettingsContent = () => {
   const onPanelTouchEnd = (event: React.TouchEvent<HTMLDivElement>) => {
     const start = swipeStart.current
     swipeStart.current = null
-    if (!start) {
+    if (!start || pages.length > 0) {
       return
     }
     const touch = event.changedTouches[0]
@@ -1809,6 +1810,7 @@ const KeySettingsPage = () => {
           }
         />
       </div>
+      <div className={styles.keySettingsNote}>{t('keySettingsStabilityNote')}</div>
     </div>
   )
 }
@@ -1959,6 +1961,7 @@ const GuideSetting = ({ onOpen }: { onOpen: () => void }) => {
 
 const GuideActions = () => {
   const t = useTranslate()
+  const desktopMode = useSettings((state) => state.desktopMode)
   const startOnboarding = useGuide((state) => state.startOnboarding)
   const startTour = useGuide((state) => state.startTour)
   return (
@@ -1974,18 +1977,20 @@ const GuideActions = () => {
           startOnboarding()
         }}
       />
-      <SettingCell
-        icon={<IconSettingTour />}
-        label={t('settingsGuideTour')}
-        dataTour="guide-replay"
-        status={null}
-        description={t('settingsGuideTourDesc')}
-        action={<SubPageLink />}
-        onClick={() => {
-          closeSettings()
-          window.setTimeout(startTour, 60)
-        }}
-      />
+      {!desktopMode ? (
+        <SettingCell
+          icon={<IconSettingTour />}
+          label={t('settingsGuideTour')}
+          dataTour="guide-replay"
+          status={null}
+          description={t('settingsGuideTourDesc')}
+          action={<SubPageLink />}
+          onClick={() => {
+            closeSettings()
+            window.setTimeout(startTour, 60)
+          }}
+        />
+      ) : null}
     </div>
   )
 }

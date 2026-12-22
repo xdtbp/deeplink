@@ -6,13 +6,6 @@ web/*.log
 web/.cache/
 
 # 安卓
-ds-app/.gradle/
-ds-app/build/
-ds-app/app/build/
-ds-app/.kotlin/
-ds-app/local.properties
-ds-app/app/src/main/assets/www/
-ds-app/captures/
 *.apk
 *.aab
 *.jks
@@ -35,3 +28,9 @@ Thumbs.db
 *.log
 *.zip
 !docs/samples/*.zip
+# MyGo
+/node_modules/
+/.mygo/
+/build/
+mygo_windows_*.syso
+deeplink-mygo.exe

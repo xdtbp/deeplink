@@ -323,9 +323,6 @@ export const relayFor = (kind: ApiKind): RelayServer | null => {
   return syncServer()
 }
 
-export const isRelayRoute = (kind: ApiKind): boolean =>
-  effectiveRoute(kind).target === 'relay' && syncServer() !== null
-
 /** 该接口类别是否被用户显式禁用（设置里选了「禁用」） */
 export const isKindDisabled = (kind: ApiKind): boolean => effectiveRoute(kind).target === 'disabled'
 

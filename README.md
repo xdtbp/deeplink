@@ -8,11 +8,12 @@
 
 ## 简介
 
-Deeplink 是一个面向 Android 的 DS 第三方客户端：轻量 Kotlin WebView 壳 + React 前端。对话、附件、历史、多账号与多端同步都在一个 App 里完成；需要跨设备时再接入配套的中继服务器。
+Deeplink 是一个面向 Android 的 DS 第三方客户端，基于 **MyGo** 构建（Go 服务 + 内嵌 React WebUI）。对话、附件、历史、多账号、语音识别与多端同步都在一个 App 里完成；需要跨设备时再接入配套的中继服务器。自 **2.0.0** 起项目全面重构到 MyGo。
 
 - **第三方项目**：与官方无任何关联；项目名称与图标仅作说明用途，正式分发前请替换为自有素材。
 - **配套中继**：<https://github.com/xdtbp/deeplink-relay-server>。中继负责接口转发、账号打通、DS 网页账号托管与多端同步；不接中继也能单独使用本地账号。
 - **AI 辅助**：界面、文案与文档大量使用 AI 辅助完成。
+- **旧版迁移**：从旧版本升级时，首次启动会自动迁移历史会话、图片与附件、本地账号与登录令牌、用户设置以及已下载的本地语音识别模型，并清理旧缓存；迁移过程带进度显示且仅执行一次。
 
 > 本仓库自 v1.0.0 起在此更新，旧仓库只保留历史版本存档。
 
@@ -30,21 +31,34 @@ Deeplink 是一个面向 Android 的 DS 第三方客户端：轻量 Kotlin WebVi
 - 历史、模型、余额按数据源隔离；切换数据源自动拉取对应列表。
 - DS 网页账号为官方实时映射，不在本机保存会话副本；本地 DS 通过隐藏 WebView 直连官方。
 
+**语音与输入**
+
+- 本地端侧语音识别，支持中文、中英及多语种模型按需下载；支持“按住说话”、上滑取消与转写，以及对话朗读。
+- 外接键盘与主流输入法兼容，支持 Enter 与组合键行为自定义。
+
+**分享与图片**
+
+- 对话分享长图支持 Markdown、公式、表格、代码块、图片与附件、思考摘要、搜索来源和二维码，过长对话提供截断确认。
+- 手机模式分享预览浮窗居中并支持上拉展开，平板模式以右侧栏预览，均可通过系统返回键关闭；本地对话支持仅生成图片分享。
+- 图片编辑支持画笔标注、裁剪与撤销重做，并修复平板模式下的画笔定位偏移。
+
 **界面与交互**
 
-- 侧边栏跟手推开，置顶分组、多选、搜索与定位；上千条会话仍可流畅浏览。
-- 浅色 / 深色 / 跟随系统，四档字号，中英双语。
-- 提供首次启动的简单引导。
+- 手机与平板双布局：平板模式支持跟手拖拽侧边栏、右侧快捷跳转、页边距与界面缩放设置。
+- 长对话与上千条侧边栏会话采用按需渲染与局部更新，滚动、侧边栏开合和快速跳转保持流畅。
+- 浅色 / 深色 / 跟随系统，多档字号，中英双语；提供首次启动引导与界面功能指引。
+- DS 账号登录页提供返回箭头与「退出」按钮，支持系统返回键取消登录。
+- 权限申请、缓存清理与存储分析可在设置中按需完成。
 
 ## 结构图
 
 ```mermaid
 flowchart TB
-  subgraph APP["Android App"]
+  subgraph APP["MyGo · Go 服务"]
     direction TB
-    SHELL["MainActivity / WebView 壳<br/>权限 · 相机 · 文件 · 录音<br/>返回键 · APK 安装 · 安全区"]
-    DSE["DsWebEngine<br/>本地 DS 隐藏 WebView"]
-    SHELL --- DSE
+    SERVER["Go 服务<br/>账号 · 会话 · 文件 · 语音 · 更新"]
+    DSE["DS 网页引擎"]
+    SERVER --- DSE
   end
 
   subgraph WEB["Web 前端 · React + Zustand"]
@@ -62,7 +76,7 @@ flowchart TB
     UI --- I18N
   end
 
-  SHELL <-->|"JS Bridge"| UI
+  SERVER <-->|"Bridge"| UI
 
   subgraph LOCAL["本机存储"]
     IDB["IndexedDB<br/>会话 · 草稿 · 设置"]
@@ -83,6 +97,7 @@ flowchart TB
   DSE <--> DSWEB
 ```
 
+
 **数据源**
 
 | 数据源 | 会话存放 | 主要通道 |
@@ -90,7 +105,7 @@ flowchart TB
 | 本地 | 本机 IndexedDB | 官方 API / 本地 DSH / API Key |
 | 中继 API | 中继服务器 | 中继 `/api/v1/client/*` |
 | 服务器 DS | 官方网页 | 中继代理官方网页接口 |
-| 本地 DS | 官方网页 | 隐藏 WebView 直连官方 |
+| 本地 DS | 官方网页 | DS 网页引擎直连官方 |
 
 ## 目录结构
 
@@ -107,46 +122,39 @@ deeplink_app/
 │   │   └── speech/              语音识别与朗读
 │   ├── src/i18n/                中文 / 英文
 │   └── rspack.config.ts         前端构建配置
-├── ds-app/                      Android 原生壳（Kotlin）
-│   └── app/src/main/java/com/dschat/app/
-│       ├── MainActivity.kt      WebView、桥、返回键、更新与安装
-│       ├── DsWebEngine.kt       本地 DS 隐藏 WebView 与流式对话
-│       ├── DsWebLoginActivity.kt  DS 网页登录
-│       ├── LocalAccounts.kt     本地账号、DS 列表/详情、余额与用量
-│       └── DshAuth.kt           DSH 账号登录
-├── scripts/                     构建脚本：前端 → 资源 → APK
+├── *.go                         Go 服务：账号、会话、DS、文件、更新…
+├── dsnative/                    平台能力集成模块
+├── modules/localasr/            端侧语音识别模块
+├── native_bridge.js             同步桥接脚本
+├── mygo.config.ts               MyGo 构建配置
+├── resources/                   应用图标与资源
 ├── docs/                        构建、功能、同步协议与截图
 ├── CHANGELOG.md                 版本记录
 └── README.md
 ```
 
+
 ## 快速开始
 
 1. **下载安装**：到 [GitHub Releases](https://github.com/xdtbp/deeplink/releases) 或 [Gitee Releases](https://gitee.com/xdtbp/deeplink/releases) 下载最新 APK，支持 Android 8.0+。
-2. **首次启动**：阅读权限说明与免责声明，按引导登录账号 / 填写 API Key / 导入历史。
+2. **首次启动 / 升级**：如从旧版本升级，首次启动会自动迁移历史数据并显示进度；随后阅读权限说明与免责声明，按引导登录账号 / 填写 API Key / 导入历史。
 3. **开始对话**：登录 DSH 或 DS 网页账号，或在「设置 → 数据管理」填写开放平台 API Key。
 4. **可选**：需要多端同步或服务器 DS 账号时，再配置中继。
 
 ### 从源码构建
 
-需要 Node.js 22+、pnpm（corepack）、JDK 17+、Android SDK。
+需要 Node.js 22+、Go 1.22+、JDK 17+ 与 Android SDK。
 
 ```bash
-# 1. 前端
-cd web
-corepack pnpm install
-NODE_ENV=production node node_modules/@rspack/cli/bin/rspack.js build -c rspack.config.ts
+# 安装前端与构建工具依赖
+npm install
+npm --prefix web install
 
-# 2. 同步到 Android 工程
-cd ..
-bash scripts/sync-assets.sh
-
-# 3. 构建 APK
-cd ds-app
-./gradlew assembleDebug
+# 构建 Android 安装包
+./node_modules/.bin/mygo build -platform android
 ```
 
-产物：`ds-app/app/build/outputs/apk/debug/app-arm64-v8a-debug.apk（真机）/ app-x86_64-debug.apk（MuMu 模拟器）`。更完整的签名与 SDK 说明见 [docs/BUILD.md](docs/BUILD.md)。
+产物位于 `build/android/deeplink-<version>.apk` 与 `.aab`。更多说明见 [docs/](docs/)。
 
 ## 中继服务器（可选）
 
@@ -167,9 +175,18 @@ RELAY_PORT=8443 RELAY_HOST=127.0.0.1 node src/server.mjs
 
 ## 兼容性
 
-- 建议把 Android System WebView 更新到最新；过低版本缺少部分 CSS `flex gap` 能力，间距会异常。
+- 仅提供 arm64-v8a 安装包，支持 Android 8.0 及以上。
+- 建议把 Android System WebView 更新到最新；过低版本缺少部分 CSS `flex gap` 能力，间距会异常，旧版 WebView 已提供运行时与桥接兜底。
 - DS 网页账号依赖官方网页接口，接口调整、限频或风控可能影响可用性；客户端会尽量给出明确提示（例如“官方重新生成过于频繁”）。
 - 本项目按 MIT「按现状」提供，不承诺官方接口长期稳定。
+
+## 文档
+
+- [架构说明](docs/ARCHITECTURE.md)
+- [功能说明](docs/FEATURES.md)
+- [构建指南](docs/BUILD.md)
+- [同步协议](docs/SYNC-PROTOCOL.md)
+- [故障排查](docs/TROUBLESHOOTING.md)
 
 ## 许可
 

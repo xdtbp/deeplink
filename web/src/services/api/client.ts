@@ -119,16 +119,6 @@ export const request = async (url: string, init: RequestInit): Promise<Response>
   return response
 }
 
-/** 用 GET /models 校验 API Key（不产生费用） */
-export const verifyApiKey = async (apiKey: string, signal?: AbortSignal): Promise<void> => {
-  const auth = await resolveAuth('chat', apiKey, 'bearer')
-  await request(`${auth.base ?? API_ORIGIN}/models`, {
-    method: 'GET',
-    headers: auth.headers,
-    signal,
-  })
-}
-
 /** 查询账户余额：GET /user/balance */
 export const getBalance = async (
   apiKey: string,
@@ -217,26 +207,6 @@ export const uploadFile = async (
   throw lastError
 }
 
-/** DELETE /anthropic/v1/files/{file_id} */
-export const deleteFile = async (apiKey: string, fileId: string): Promise<void> => {
-  const auths = await parseAuths(apiKey)
-  let lastError: unknown = new Error('没有可用的文件解析接口')
-  for (const auth of auths) {
-    try {
-      await request(
-        `${auth.base ?? API_ORIGIN}${ANTHROPIC_PATH}/files/${encodeURIComponent(fileId)}`,
-        {
-          method: 'DELETE',
-          headers: auth.headers,
-        }
-      )
-      return
-    } catch (error) {
-      lastError = error
-    }
-  }
-  throw lastError
-}
 
 const hasFile = (body: CreateMessageRequest) =>
   body.messages.some(

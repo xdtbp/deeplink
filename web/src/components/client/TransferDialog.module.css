@@ -362,7 +362,7 @@
 
 html:not([data-desktop-mode]) {
   .dialog.dialog {
-    width: calc(var(--ds-layout-width, 100vw) - 32px);
+    width: min(420px, calc(var(--ds-layout-width, 100vw) - 80px));
   }
 
   .body {
