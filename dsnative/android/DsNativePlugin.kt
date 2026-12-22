@@ -157,6 +157,10 @@ class DsNativePlugin : MyGoPlugin {
                 override fun onActivityResumed(activity: Activity) {
                     installForActivity(activity)
                     startLegacyWebMigration(activity)
+                    try {
+                        PluginHost.emit("dsnative", "updateResume", null)
+                    } catch (_: Exception) {
+                    }
                 }
 
                 override fun onActivityPaused(activity: Activity) {
@@ -2094,37 +2098,66 @@ class DsNativePlugin : MyGoPlugin {
         try {
             val ctx = PluginHost.context
             val file = File(args.optString("path"))
-            if (!file.isFile) throw IllegalStateException("apk missing")
+            if (!file.isFile || file.length() <= 0L) throw IllegalStateException("apk missing")
+            if (!canRequestPackageInstalls(ctx)) {
+                reply.failure(PluginFailure("Permission", "需要允许安装未知应用"))
+                return
+            }
             val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".mygo.files", file)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
+            val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
                 setDataAndType(uri, "application/vnd.android.package-archive")
                 clipData = ClipData.newRawUri("apk", uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            ctx.startActivity(intent)
+            val activity = PluginHost.activity
+            if (activity != null) {
+                activity.startActivity(intent)
+            } else {
+                ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
             reply.success(null)
         } catch (e: Exception) {
             reply.failure(PluginFailure("Failed", e.message ?: "安装失败"))
         }
     }
 
-    private fun canInstallApk(reply: PluginReply) {
-        val allowed = try {
-            PluginHost.context.packageManager.canRequestPackageInstalls()
-        } catch (e: Exception) {
+    private fun canRequestPackageInstalls(ctx: Context): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.packageManager.canRequestPackageInstalls()
+            } else {
+                true
+            }
+        } catch (_: Exception) {
             false
         }
+    }
+
+    private fun canInstallApk(reply: PluginReply) {
+        val allowed = canRequestPackageInstalls(PluginHost.context)
         reply.success(JSONObject().put("allowed", allowed))
     }
 
     private fun openInstallSettings(reply: PluginReply) {
         try {
             val ctx = PluginHost.context
-            val intent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${ctx.packageName}"),
-            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            ctx.startActivity(intent)
+            val activity = PluginHost.activity
+            val uri = Uri.parse("package:${ctx.packageName}")
+            try {
+                val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, uri)
+                if (activity != null) {
+                    activity.startActivity(intent)
+                } else {
+                    ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            } catch (_: Exception) {
+                val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)
+                if (activity != null) {
+                    activity.startActivity(fallback)
+                } else {
+                    ctx.startActivity(fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
             reply.success(null)
         } catch (e: Exception) {
             reply.failure(PluginFailure("Failed", e.message ?: "无法打开设置"))

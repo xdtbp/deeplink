@@ -1532,13 +1532,33 @@ const AboutDialog = ({ onClose }: { onClose: () => void }) => {
                             : t('updateReady')}
                   </div>
                   {apk.phase === 'permission' ? (
+                    <>
+                      <Button
+                        variant="outlined"
+                        size="m"
+                        className={styles.aboutCheckButton}
+                        onClick={apk.openSettings}
+                      >
+                        {t('updateGrantPermission')}
+                      </Button>
+                      <Button
+                        variant="outlined"
+                        size="m"
+                        className={styles.aboutCheckButton}
+                        onClick={apk.retryInstall}
+                      >
+                        {t('updateRetryInstall')}
+                      </Button>
+                    </>
+                  ) : null}
+                  {apk.phase === 'install' ? (
                     <Button
                       variant="outlined"
                       size="m"
                       className={styles.aboutCheckButton}
-                      onClick={apk.openSettings}
+                      onClick={apk.retryInstall}
                     >
-                      {t('updateGrantPermission')}
+                      {t('updateRetryInstall')}
                     </Button>
                   ) : null}
                 </>

@@ -610,7 +610,7 @@ export const zh = {
   updateNeedPermission: '需要先允许本应用「安装未知应用」，授权后会自动继续',
   updateGrantPermission: '去授权',
   updateRetryInstall: '继续安装',
-  updateFailed: '下载失败，可改用浏览器打开下载页',
+  updateFailed: '更新失败，可改用浏览器打开下载页',
   updateOpenPage: '用浏览器打开',
   // WebView 调试
   webviewDebugOn: '已开启，重启后继续生效',

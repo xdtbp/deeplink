@@ -22,31 +22,32 @@ import (
 )
 
 type runtimeBridgeState struct {
-	mu                sync.Mutex
-	locale            string
-	keyboardResize    bool
-	webviewDebug      bool
-	keyTestActive     bool
-	keyFloatActive    bool
-	composerActive    bool
-	newlineEnabled    bool
-	newlineFocused    bool
-	pendingShare      []map[string]any
-	importState       string
-	saveFile          *os.File
-	saveFileName      string
-	albumFile         *os.File
-	albumName         string
-	albumDir          string
-	shareFile         *os.File
-	shareDir          string
-	updateDownloading bool
-	updateApk         string
-	legacyDir         string
-	keepAwakeRelease  func()
-	voiceCancel       context.CancelFunc
-	voiceDone         chan struct{}
-	voiceBusy         bool
+	mu                       sync.Mutex
+	locale                   string
+	keyboardResize           bool
+	webviewDebug             bool
+	keyTestActive            bool
+	keyFloatActive           bool
+	composerActive           bool
+	newlineEnabled           bool
+	newlineFocused           bool
+	pendingShare             []map[string]any
+	importState              string
+	saveFile                 *os.File
+	saveFileName             string
+	albumFile                *os.File
+	albumName                string
+	albumDir                 string
+	shareFile                *os.File
+	shareDir                 string
+	updateDownloading        bool
+	updateApk                string
+	updateAwaitingPermission bool
+	legacyDir                string
+	keepAwakeRelease         func()
+	voiceCancel              context.CancelFunc
+	voiceDone                chan struct{}
+	voiceBusy                bool
 }
 
 var runtimeBridge = &runtimeBridgeState{importState: `{"state":"idle"}`, keyboardResize: true}
@@ -366,6 +367,8 @@ func (s *runtimeBridgeState) AppDownloadApk(rawURL, name string) bool {
 		return false
 	}
 	s.updateDownloading = true
+	s.updateApk = ""
+	s.updateAwaitingPermission = false
 	s.mu.Unlock()
 	safe := safeFileName(name, "deeplink-update.apk")
 	if !strings.HasSuffix(strings.ToLower(safe), ".apk") {
@@ -471,12 +474,55 @@ func (s *runtimeBridgeState) installUpdateApk() bool {
 	if apk == "" {
 		return false
 	}
-	if err := dsnative.Call(context.Background(), "installApk", map[string]any{"path": apk}, nil); err != nil {
+	if st, err := os.Stat(apk); err != nil || st.IsDir() || st.Size() <= 0 {
+		nativeLogf("update", "install apk missing path=%s err=%v", apk, err)
+		s.mu.Lock()
+		s.updateAwaitingPermission = false
+		s.mu.Unlock()
+		emitNativeCall("__dsApkProgress", "error", 0, 0)
+		return false
+	}
+	if !s.CanInstallApk() {
+		s.mu.Lock()
+		s.updateAwaitingPermission = true
+		s.mu.Unlock()
 		emitNativeCall("__dsApkProgress", "permission", 0, 0)
+		return false
+	}
+	s.mu.Lock()
+	s.updateAwaitingPermission = false
+	s.mu.Unlock()
+	if err := dsnative.Call(context.Background(), "installApk", map[string]any{"path": apk}, nil); err != nil {
+		nativeLogf("update", "installApk failed path=%s err=%v", apk, err)
+		if strings.Contains(strings.ToLower(err.Error()), "permission") {
+			s.mu.Lock()
+			s.updateAwaitingPermission = true
+			s.mu.Unlock()
+			emitNativeCall("__dsApkProgress", "permission", 0, 0)
+		} else {
+			emitNativeCall("__dsApkProgress", "error", 0, 0)
+		}
 		return false
 	}
 	emitNativeCall("__dsApkProgress", "install", 0, 0)
 	return true
+}
+
+func (s *runtimeBridgeState) handleUpdateResume() {
+	s.mu.Lock()
+	awaiting := s.updateAwaitingPermission
+	apk := s.updateApk
+	s.mu.Unlock()
+	if !awaiting || apk == "" {
+		return
+	}
+	if !s.CanInstallApk() {
+		return
+	}
+	s.mu.Lock()
+	s.updateAwaitingPermission = false
+	s.mu.Unlock()
+	s.installUpdateApk()
 }
 
 func (s *runtimeBridgeState) AppInstallUpdate() bool {
@@ -1404,6 +1450,9 @@ func setupNativePluginEvents() {
 	native.On("insertNewline", func(_ []byte) {
 		nativeLogf("key", "insert newline")
 		emitNativeCall("__dsInsertComposerNewline")
+	})
+	native.On("updateResume", func(_ []byte) {
+		go runtimeBridge.handleUpdateResume()
 	})
 }
 

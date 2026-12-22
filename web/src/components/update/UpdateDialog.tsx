@@ -107,6 +107,11 @@ export const UpdateDialog = ({
                 </Button>
               </div>
             ) : null}
+            {phase === 'install' ? (
+              <Button variant="outlined" size="m" block onClick={retryInstall}>
+                {t('updateRetryInstall')}
+              </Button>
+            ) : null}
             {phase === 'error' ? (
               <Button variant="outlined" size="m" block onClick={() => go()}>
                 {t('updateOpenPage')}

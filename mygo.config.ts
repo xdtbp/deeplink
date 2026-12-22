@@ -34,6 +34,7 @@ export default defineConfig({
       "WRITE_EXTERNAL_STORAGE",
       "VIBRATE",
       "WAKE_LOCK",
+      "REQUEST_INSTALL_PACKAGES",
     ],
     receiveSharedText: true,
     cleartextLocalhost: true,

@@ -606,7 +606,7 @@ export const en = {
   updateNeedPermission: 'Allow "install unknown apps" for this app first; it continues automatically',
   updateGrantPermission: 'Allow',
   updateRetryInstall: 'Continue install',
-  updateFailed: 'Download failed, you can open the download page instead',
+  updateFailed: 'Update failed, you can open the download page instead',
   updateOpenPage: 'Open in browser',
   webviewDebugOn: 'Enabled, stays on after restart',
   webviewDebugOff: 'Off by default, enable only for troubleshooting',
