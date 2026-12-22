@@ -3,6 +3,7 @@ import clsx from 'clsx'
 import { useTranslate } from '../i18n/index.js'
 import { haptic } from '../services/haptics.js'
 import { isVoiceInputActive } from '../services/voiceInputState.js'
+import { installMessageSelection } from '../services/messageSelection.js'
 import { applyLayoutModeAttributes, applyLiquidGlassRootAttributes, COMPACT_DESKTOP_MAX_WIDTH, setAuthRoute, setSiderCollapsed, useSettings } from '../services/settings.js'
 import { useAccount } from '../services/account.js'
 import { setupAccount } from '../services/account.js'
@@ -309,129 +310,8 @@ export const App = () => {
     return () => window.removeEventListener('ds-preview-image', openPreviewImage)
   }, [])
 
-  // 文本选择限制在单条消息内：
-  // 拖动选择柄越界时，Chromium 原生拖拽会无视 user-select:none 跨消息/跨页面扩展选区；
-  // 过去在 selectionchange 里用 setBaseAndExtent 回退选区，会重建选区并导致 WebView
-  // 直接收起原生选择柄和复制菜单。这里改为把当前选区所在消息临时标成编辑宿主
-  // （CSS 的 -webkit-user-modify: read-write），让原生选择柄在消息边界自然停住，
-  // 同时保留原生的选择柄、复制菜单与全选范围；禁止实际输入/剪切/粘贴改动内容。
-  useEffect(() => {
-    if (!isMobile) {
-      return
-    }
-    let clearTimer = 0
-    let touchActive = false
-    const messageOf = (node: Node | null): HTMLElement | null => {
-      const element = node instanceof Element ? node : node?.parentElement ?? null
-      return element?.closest<HTMLElement>('[data-message-id]') ?? null
-    }
-    const inField = (node: Node | null) => {
-      const element = node instanceof Element ? node : node?.parentElement ?? null
-      return element?.closest('input, textarea, [contenteditable="true"]') !== null
-    }
-    const clearSelecting = () => {
-      document.querySelectorAll<HTMLElement>('[data-ds-selecting]').forEach((el) => {
-        el.removeAttribute('data-ds-selecting')
-      })
-    }
-    const markSelecting = (message: HTMLElement) => {
-      document.querySelectorAll<HTMLElement>('[data-ds-selecting]').forEach((el) => {
-        if (el !== message) {
-          el.removeAttribute('data-ds-selecting')
-        }
-      })
-      if (!message.hasAttribute('data-ds-selecting')) {
-        message.setAttribute('data-ds-selecting', '')
-      }
-    }
-    const onSelectionChange = () => {
-      const selection = window.getSelection()
-      if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
-        if (touchActive) {
-          if (clearTimer) {
-            window.clearTimeout(clearTimer)
-            clearTimer = 0
-          }
-          clearSelecting()
-          return
-        }
-        if (!clearTimer) {
-          // 拖动选择柄瞬间可能短暂收成光标；延迟清理，避免中途撤掉编辑宿主
-          clearTimer = window.setTimeout(() => {
-            clearTimer = 0
-            const current = window.getSelection()
-            if (!current || current.rangeCount === 0 || current.isCollapsed) {
-              clearSelecting()
-            }
-          }, 260)
-        }
-        return
-      }
-      if (clearTimer) {
-        window.clearTimeout(clearTimer)
-        clearTimer = 0
-      }
-      const range = selection.getRangeAt(0)
-      if (inField(range.startContainer) || inField(range.endContainer)) {
-        clearSelecting()
-        return
-      }
-      const scope = document.querySelector('[data-ds-selection-scope]')
-      const start = messageOf(range.startContainer)
-      const end = messageOf(range.endContainer)
-      if (
-        start &&
-        end === start &&
-        scope &&
-        scope.contains(range.startContainer) &&
-        scope.contains(range.endContainer)
-      ) {
-        markSelecting(start)
-      }
-    }
-    const onTouchStart = () => {
-      touchActive = true
-      const selection = window.getSelection()
-      if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
-        if (clearTimer) {
-          window.clearTimeout(clearTimer)
-          clearTimer = 0
-        }
-        clearSelecting()
-      }
-    }
-    const onTouchEnd = () => {
-      touchActive = false
-    }
-    const blockEdit = (event: Event) => {
-      const target = event.target instanceof Element ? event.target : null
-      if (target?.closest('[data-ds-selecting]')) {
-        event.preventDefault()
-      }
-    }
-    document.addEventListener('selectionchange', onSelectionChange)
-    document.addEventListener('touchstart', onTouchStart, { capture: true, passive: true })
-    document.addEventListener('touchend', onTouchEnd, { capture: true, passive: true })
-    document.addEventListener('touchcancel', onTouchEnd, { capture: true, passive: true })
-    document.addEventListener('beforeinput', blockEdit, true)
-    document.addEventListener('paste', blockEdit, true)
-    document.addEventListener('cut', blockEdit, true)
-    document.addEventListener('drop', blockEdit, true)
-    return () => {
-      document.removeEventListener('selectionchange', onSelectionChange)
-      document.removeEventListener('touchstart', onTouchStart, true)
-      document.removeEventListener('touchend', onTouchEnd, true)
-      document.removeEventListener('touchcancel', onTouchEnd, true)
-      document.removeEventListener('beforeinput', blockEdit, true)
-      document.removeEventListener('paste', blockEdit, true)
-      document.removeEventListener('cut', blockEdit, true)
-      document.removeEventListener('drop', blockEdit, true)
-      if (clearTimer) {
-        window.clearTimeout(clearTimer)
-      }
-      clearSelecting()
-    }
-  }, [isMobile])
+  // 文本选择守卫：单条消息边界、自动续选视口外内容，以及侧边栏/用量/设置禁选
+  useEffect(() => installMessageSelection(), [])
 
   // 点击消息 / 附件里的图片，全屏预览
   useEffect(() => {

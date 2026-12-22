@@ -42,31 +42,93 @@ const blobToDataUrl = (blob: Blob): Promise<string> =>
     reader.readAsDataURL(blob)
   })
 
-const fileData = async (file: UserMessage['files'][number]): Promise<ShareRenderFile> => {
-  let blob: Blob | undefined
-  try {
-    blob = await loadFile(file.id)
-  } catch {
-    blob = undefined
+const SHARE_IMAGE_MAX_SIDE = 960
+const SHARE_IMAGE_SOFT_BYTES = 350 * 1024
+
+const shrinkImageDataUrl = async (blob: Blob): Promise<string> => {
+  if (blob.size <= SHARE_IMAGE_SOFT_BYTES) {
+    return blobToDataUrl(blob)
   }
-  if (!blob && file.remoteUrl) {
+  let objectUrl = ''
+  try {
+    objectUrl = URL.createObjectURL(blob)
+    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const img = new Image()
+      img.onload = () => resolve(img)
+      img.onerror = () => reject(new Error('image load failed'))
+      img.src = objectUrl
+    })
+    const width = image.naturalWidth || image.width
+    const height = image.naturalHeight || image.height
+    if (!width || !height) {
+      return await blobToDataUrl(blob)
+    }
+    const scale = Math.min(1, SHARE_IMAGE_MAX_SIDE / Math.max(width, height))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(width * scale))
+    canvas.height = Math.max(1, Math.round(height * scale))
+    const ctx = canvas.getContext('2d')
+    if (!ctx) {
+      return await blobToDataUrl(blob)
+    }
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
+    const data = canvas.toDataURL('image/jpeg', 0.85)
+    if (data && data.length > 32 && data.length < blob.size * 1.4) {
+      return data
+    }
+    return await blobToDataUrl(blob)
+  } catch {
+    return ''
+  } finally {
+    if (objectUrl) {
+      try {
+        URL.revokeObjectURL(objectUrl)
+      } catch {
+        // 忽略释放失败
+      }
+    }
+  }
+}
+
+const fileData = async (file: UserMessage['files'][number]): Promise<ShareRenderFile> => {
+  const isImage = file?.isImage === true
+  let dataUrl: string | undefined
+  // 分享页只展示图片原件；旧版本迁移过来的大附件（文档/压缩包等）不转 base64，避免载荷暴涨
+  if (isImage && file?.id) {
+    let blob: Blob | undefined
     try {
-      blob = await fetchRemoteBlob(file.remoteUrl)
+      blob = await loadFile(file.id)
     } catch {
       blob = undefined
     }
+    if (!blob && file.remoteUrl) {
+      try {
+        blob = await fetchRemoteBlob(file.remoteUrl)
+      } catch {
+        blob = undefined
+      }
+    }
+    if (blob && blob.size > 0) {
+      const data = await shrinkImageDataUrl(blob)
+      if (data) {
+        dataUrl = data
+      }
+    }
   }
   return {
-    name: file.name,
-    size: file.size,
-    isImage: file.isImage,
-    ...(blob ? { dataUrl: await blobToDataUrl(blob) } : {}),
+    name: typeof file?.name === 'string' ? file.name : 'file',
+    size: typeof file?.size === 'number' ? file.size : 0,
+    isImage,
+    ...(dataUrl ? { dataUrl } : {}),
   }
 }
 
 const secondsOf = (message: Extract<Session['messages'][number], { role: 'assistant' }>) => {
-  for (let index = message.blocks.length - 1; index >= 0; index -= 1) {
-    const block = message.blocks[index]
+  const blocks = Array.isArray(message.blocks) ? message.blocks : []
+  for (let index = blocks.length - 1; index >= 0; index -= 1) {
+    const block = blocks[index]
     if (block.type !== 'thinking') continue
     if (block.elapsedSeconds) return Math.max(1, Math.round(block.elapsedSeconds))
     if (block.startedAt && block.endedAt) {
@@ -102,13 +164,14 @@ export const buildSharePayload = async (
       siteName: source.siteName,
       siteIcon: source.siteIcon ?? null,
     }))
+    const currentFiles = Array.isArray(current.files) ? current.files : []
     groups.push({
-      question: current.content,
-      files: await Promise.all(current.files.map(fileData)),
+      question: current.content || '',
+      files: await Promise.all(currentFiles.map(fileData)),
       markdown: view.answer?.markdown ?? '',
       sources,
       resultCount: view.searchResults.length,
-      thought: message.blocks.some((block) => block.type === 'thinking'),
+      thought: Array.isArray(message.blocks) && message.blocks.some((block) => block.type === 'thinking'),
       thinkingSeconds: secondsOf(message),
     })
   }

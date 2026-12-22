@@ -26,13 +26,10 @@ const readBlock = (value: unknown): OutputBlockStart | null => {
   }
   switch (value.type) {
     case 'text':
-      if (!isString(value.text)) {
-        return null
-      }
       return {
         ...value,
         type: 'text',
-        text: value.text,
+        text: isString(value.text) ? value.text : '',
         ...(value.citations === undefined
           ? {}
           : {
@@ -40,11 +37,9 @@ const readBlock = (value: unknown): OutputBlockStart | null => {
             }),
       }
     case 'thinking':
-      if (!isString(value.thinking)) {
-        return null
-      }
       return {
         ...value,
+        thinking: isString(value.thinking) ? value.thinking : '',
         signature: isOptionalString(value.signature) ? value.signature : undefined,
       } as OutputBlockStart
     case 'server_tool_use': {

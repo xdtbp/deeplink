@@ -774,10 +774,11 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     })
   })
 
+  // 仅长按录音期间拦截侧滑手势；切换到语音输入面板本身不应禁用侧边栏
   useEffect(() => {
-    setVoiceInputActive(inputMode === 'voice' || voice.status !== 'idle')
+    setVoiceInputActive(voice.status === 'recording')
     return () => setVoiceInputActive(false)
-  }, [inputMode, voice.status])
+  }, [voice.status])
 
   // 欢迎页导入后会话 ID 不变，不能依赖卸载取消语音；订阅开始事件也覆盖快速完成的导入。
   const cancelVoice = voice.cancel
@@ -1548,7 +1549,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
           autoFocus={autoFocusComposer}
           className={clsx(
             styles.textarea,
-            (inputMode === 'voice' || (recording && isMobile)) && styles.textareaHidden
+            (inputMode === 'voice' || recording) && styles.textareaHidden
           )}
           placeholder={t('chatInputPlaceholderChat')}
           rows={2}

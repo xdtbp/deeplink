@@ -58,6 +58,11 @@
   justify-content: flex-end;
 }
 
+/* 没有思考摘要时，提问气泡与正文之间留出呼吸空间 */
+.userRow + .answer {
+  margin-top: 16px;
+}
+
 .userColumn {
   display: flex;
   flex-direction: column;

@@ -10,9 +10,40 @@
   white-space: nowrap;
 }
 
-/* 「上滑取消」提示：颜色比读秒更淡，不抢视觉 */
-.cancelHint {
+/* 「上滑取消」与进入取消区后的红色「取消」做上下翻转切换，宽度按较长文案预留避免抖动 */
+.cancelFlip {
+  display: inline-grid;
+  perspective: 240px;
+  vertical-align: middle;
+}
+
+.cancelFace {
+  grid-area: 1 / 1;
+  text-align: center;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  transform-origin: center center;
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.cancelFaceFront {
   color: var(--dsw-alias-label-tertiary);
+  transform: rotateX(0deg);
+}
+
+.cancelFlipArmed .cancelFaceFront {
+  transform: rotateX(180deg);
+}
+
+.cancelFaceBack {
+  color: var(--dsw-alias-state-error-primary);
+  font-weight: 500;
+  transform: rotateX(-180deg);
+}
+
+.cancelFlipArmed .cancelFaceBack {
+  transform: rotateX(0deg);
 }
 
 /* 窄屏空间不足：隐藏读秒，只保留「上滑取消」提示 */
@@ -158,6 +189,10 @@ html:not([data-desktop-mode]) {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .cancelFace {
+    transition: none;
+  }
+
   .halo,
   .core,
   .glyph {

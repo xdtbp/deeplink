@@ -88,7 +88,7 @@ export const ShareSheet = () => {
     return url
   }
 
-  const imageOnly = source === 'local'
+  const imageOnly = !source || source === 'local'
   const run = async (action: 'copy' | 'image' | 'wechat' | 'more') => {
     if (busy || selected.size === 0) {
       return

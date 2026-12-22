@@ -136,18 +136,32 @@
     }
   }
 
+  function isToolKind(raw) {
+    return raw.indexOf('TOOL_') === 0 || raw === 'SEARCH' || raw === 'READ_LINK'
+  }
   function fragKind(f) {
     var raw = String((f && f.type) || '')
     if (raw === 'THINK') return 'THINK'
-    if (raw === 'RESPONSE' || raw === 'TEMPLATE_RESPONSE') return 'RESPONSE'
-    return raw || 'RESPONSE'
+    if (isToolKind(raw)) return raw
+    // 未知的文本片段类型按正文处理，避免官方调整字段名后关闭思考时整段不显示
+    return 'RESPONSE'
   }
   function isSpeakable(type) {
     return type === 'THINK' || type === 'RESPONSE'
   }
   function isToolFragment(f) {
-    var t = String((f && f.type) || '')
-    return t.indexOf('TOOL_') === 0 || t === 'SEARCH' || t === 'READ_LINK'
+    return isToolKind(String((f && f.type) || ''))
+  }
+  function ensureFragment(state, index) {
+    var target = index
+    if (target === undefined || target === null || target < 0 || target >= state.fragments.length) {
+      target = state.fragments.length > 0 ? state.fragments.length - 1 : 0
+    }
+    if (!state.fragments[target]) {
+      state.fragments.push({ type: 'RESPONSE', content: '' })
+      target = state.fragments.length - 1
+    }
+    return state.fragments[target]
   }
 
   function applyPatch(state, payload) {
@@ -195,9 +209,13 @@
       state.finished = true
       return
     }
-    if (payload.p === 'response/fragments' && Array.isArray(payload.v)) {
-      for (var k = 0; k < payload.v.length; k++) {
-        var frag = payload.v[k]
+    if (payload.p === 'response/fragments') {
+      var rawFragments = Array.isArray(payload.v)
+        ? payload.v
+        : (payload.v && typeof payload.v === 'object' ? [payload.v] : [])
+      for (var k = 0; k < rawFragments.length; k++) {
+        var frag = rawFragments[k]
+        if (!frag || typeof frag !== 'object') continue
         var type = fragKind(frag)
         var text = String(frag.content || '')
         state.fragments.push({ type: type, content: text })
@@ -210,19 +228,22 @@
       var index = payload.p.indexOf('/-1/') >= 0
         ? state.fragments.length - 1
         : Number(payload.p.split('/')[2])
-      var target = state.fragments[index]
-      if (!target) return
+      var target = ensureFragment(state, index)
       if (payload.o === 'APPEND') target.content += String(payload.v == null ? '' : payload.v)
       else if (payload.v !== undefined) target.content = String(payload.v)
       if (payload.v && isSpeakable(target.type)) state.delta(target.type, String(payload.v))
       return
     }
-    if (payload.v !== undefined && typeof payload.v === 'string' && state.path && state.path.indexOf('fragments') >= 0) {
-      var last = state.fragments[state.fragments.length - 1]
-      if (last) {
-        last.content += payload.v
-        if (isSpeakable(last.type)) state.delta(last.type, payload.v)
-      }
+    if (
+      payload.v !== undefined &&
+      typeof payload.v === 'string' &&
+      state.fragments.length > 0 &&
+      (!state.path || state.path.indexOf('fragments') >= 0)
+    ) {
+      // 初始快照之后可能直接跟裸增量（关闭思考时官方只回 RESPONSE 片段），此时还没有显式片段路径
+      var last = ensureFragment(state, state.fragments.length - 1)
+      last.content += payload.v
+      if (isSpeakable(last.type)) state.delta(last.type, payload.v)
     }
   }
 
@@ -363,6 +384,11 @@
         while ((index = buffer.indexOf('\n')) >= 0) {
           var line = buffer.slice(0, index).replace(/\r$/, '')
           buffer = buffer.slice(index + 1)
+          if (line === '') {
+            // SSE 事件块以空行结束，事件类型随之重置；避免省略 update_session 时后续 data 被当成 ready 跳过
+            event = ''
+            continue
+          }
           if (line.indexOf('event:') === 0) {
             event = line.slice(6).trim()
             continue

@@ -1037,6 +1037,71 @@ export const loadRemoteSession = async (source: string, id: string): Promise<voi
  * DS 流结束后回源补引用/版本时，不会因为 id 变化把最后一条消息整块重挂，
  * 从而避免界面在输出完成瞬间跳一下。
  */
+const sameMergeBlocks = (local: AssistantMessage['blocks'], official: AssistantMessage['blocks']): boolean => {
+  if (local.length !== official.length) {
+    return false
+  }
+  for (let index = 0; index < local.length; index += 1) {
+    const a = local[index]
+    const b = official[index]
+    if (!a || !b || a.type !== b.type) {
+      return false
+    }
+    if (a.type === 'text' && b.type === 'text') {
+      if (a.text !== b.text || a.isTemplate !== b.isTemplate) {
+        return false
+      }
+      const ac = (a.citations ?? []).map((item) => item.url).join('\n')
+      const bc = (b.citations ?? []).map((item) => item.url).join('\n')
+      if (ac !== bc) {
+        return false
+      }
+      continue
+    }
+    if (a.type === 'thinking' && b.type === 'thinking') {
+      if ((a.thinking ?? '') !== (b.thinking ?? '')) {
+        return false
+      }
+      continue
+    }
+    if (JSON.stringify(a) !== JSON.stringify(b)) {
+      return false
+    }
+  }
+  return true
+}
+
+/** 官方历史不保存思考计时；回源替换块时把本地流的计时补回，避免标题和高度在完成瞬间跳变 */
+const keepThinkingTiming = (
+  local: AssistantMessage['blocks'],
+  official: AssistantMessage['blocks']
+): AssistantMessage['blocks'] =>
+  official.map((block, index) => {
+    if (block.type !== 'thinking') {
+      return block
+    }
+    const sameIndex = local[index]
+    const source =
+      sameIndex?.type === 'thinking'
+        ? sameIndex
+        : local.find((item) => item.type === 'thinking' && item.thinking === block.thinking)
+    if (!source || source.type !== 'thinking') {
+      return block
+    }
+    return {
+      ...block,
+      ...(block.startedAt === undefined && source.startedAt !== undefined
+        ? { startedAt: source.startedAt }
+        : {}),
+      ...(block.endedAt === undefined && source.endedAt !== undefined
+        ? { endedAt: source.endedAt }
+        : {}),
+      ...(block.elapsedSeconds === undefined && source.elapsedSeconds !== undefined
+        ? { elapsedSeconds: source.elapsedSeconds }
+        : {}),
+    }
+  })
+
 const mergeOfficialIntoCurrent = (current: Session, detail: Session): Session | null => {
   if (current.messages.length !== detail.messages.length) {
     return null
@@ -1058,9 +1123,15 @@ const mergeOfficialIntoCurrent = (current: Session, detail: Session): Session | 
     if (official.role !== 'assistant') {
       return null
     }
+    const localBlocks = Array.isArray(local.blocks) ? local.blocks : []
+    const officialBlocks = Array.isArray(official.blocks) ? official.blocks : []
+    // 内容一致就沿用本地块对象，不触发 Markdown/思考区重新挂载和高度变化
+    const blocks = sameMergeBlocks(localBlocks, officialBlocks)
+      ? localBlocks
+      : keepThinkingTiming(localBlocks, officialBlocks)
     messages.push({
       ...local,
-      blocks: official.blocks,
+      blocks,
       status: official.status,
       remoteMessageId: official.remoteMessageId ?? local.remoteMessageId,
       remoteVersionId: official.remoteVersionId ?? local.remoteVersionId,
@@ -1100,12 +1171,12 @@ const hasOfficialAnswer = (detail: Session) => {
   if (!last) {
     return false
   }
-  return last.blocks.some(
+  const blocks = Array.isArray(last.blocks) ? last.blocks : []
+  return blocks.some(
     (block) =>
-      ((block.type === 'text' || block.type === 'thinking') &&
-        String(block.type === 'text' ? block.text : block.thinking).trim()) ||
+      (block.type === 'text' && String(block.text ?? '').trim() !== '') ||
       (block.type === 'web_search_tool_result' && block.content.length > 0) ||
-      (block.type === 'server_tool_use' && block.input.action === 'search')
+      (block.type === 'server_tool_use' && block.input?.action === 'search')
   )
 }
 
@@ -1115,19 +1186,22 @@ const hasOfficialAnswer = (detail: Session) => {
  */
 const refreshDsSessionFromOfficial = async (source: string, id: string) => {
   const seq = beginRemoteRefresh(id)
-  const current = getSession(id)
   for (let attempt = 0; attempt < 10; attempt += 1) {
     try {
       const detail = await fetchClientSession(source, id)
+      const latest = getSession(id)
       // 官方刚生成的回答可能先只有空壳；此时保留流式结果，别用空内容覆盖
       if (
         isLatestRemoteRefresh(id, seq) &&
         hasOfficialAnswer(detail) &&
-        !(current && detail.messages.length < current.messages.length)
+        !(latest && detail.messages.length < latest.messages.length)
       ) {
-        replaceRemoteSession(
-          applyCachedFeedback(source, id, (current && mergeOfficialIntoCurrent(current, detail)) || detail)
-        )
+        const merged = latest ? mergeOfficialIntoCurrent(latest, detail) : null
+        const next = applyCachedFeedback(source, id, merged || detail)
+        replaceRemoteSession(next)
+        if (next.title) {
+          patchSourceSummary(source, id, { title: next.title })
+        }
         return
       }
     } catch {
@@ -1668,13 +1742,15 @@ const streamNativeDsReply = async (
     stream.setReply({ model: null })
     stream.finish()
     const id = stream.id()
-    const title = getSession(id)?.title || question.content.slice(0, 30)
+    const title = getSession(id)?.title || ''
     updateSession(id, (session) => ({
       ...session,
-      title: session.title || title,
       updatedAt: Date.now(),
     }))
-    patchSourceSummary(source, id, { title })
+    // 官方标题异步生成：不要先用首句“1”占位写进侧边栏，等官方详情/列表返回真实标题再更新
+    if (title) {
+      patchSourceSummary(source, id, { title })
+    }
     void refreshDsSessionFromOfficial(source, id)
     refreshRemoteList(source)
   } catch (error) {

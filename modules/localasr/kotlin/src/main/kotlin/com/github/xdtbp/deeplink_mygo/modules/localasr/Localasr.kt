@@ -1,19 +1,32 @@
 package com.github.xdtbp.deeplink_mygo.modules.localasr
 
-import com.k2fsa.sherpa.onnx.FeatureConfig
-import com.k2fsa.sherpa.onnx.OfflineModelConfig
-import com.k2fsa.sherpa.onnx.OfflineParaformerModelConfig
-import com.k2fsa.sherpa.onnx.OfflineRecognizer
-import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
-import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
-import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
-import dev.mygo.NativeUnsupportedException
 import java.io.File
+
+internal object AndroidAsrNative {
+    init {
+        System.loadLibrary("deeplink-asr")
+    }
+
+    @JvmStatic
+    external fun nativeCreate(
+        modelId: String,
+        tokens: String,
+        model1: String,
+        model2: String,
+        model3: String,
+    ): Long
+
+    @JvmStatic
+    external fun nativeTranscribe(handle: Long, samples: FloatArray, sampleRate: Int): String
+
+    @JvmStatic
+    external fun nativeDestroy(handle: Long)
+}
 
 fun makeEngine(): Engine = AndroidEngine()
 
 private class AndroidEngine : Engine {
-    private var recognizer: OfflineRecognizer? = null
+    private var handle = 0L
     private var loadedKey = ""
 
     @Synchronized
@@ -21,74 +34,48 @@ private class AndroidEngine : Engine {
         val dir = File(modelDir)
         if (!dir.isDirectory) throw IllegalStateException("本地模型尚未下载完成")
         val key = "$modelId@${dir.absolutePath}"
-        if (recognizer == null || loadedKey != key) {
-            recognizer?.release()
-            recognizer = null
-            loadedKey = ""
-            val config = buildConfig(modelId, dir)
-            recognizer = OfflineRecognizer(null, config)
+        if (handle == 0L || loadedKey != key) {
+            releaseLocked()
+            val tokens = File(dir, "tokens.txt").absolutePath
+            val next = when (modelId) {
+                "paraformer-zh-small" -> {
+                    val model = File(dir, if (File(dir, "model.int8.onnx").isFile) "model.int8.onnx" else "model_quant.onnx")
+                    AndroidAsrNative.nativeCreate(modelId, tokens, model.absolutePath, "", "")
+                }
+                "sensevoice-int8" -> {
+                    val model = File(dir, "model.int8.onnx")
+                    AndroidAsrNative.nativeCreate(modelId, tokens, model.absolutePath, "", "")
+                }
+                "zipformer-small" -> {
+                    val encoder = File(dir, "encoder.int8.onnx").absolutePath
+                    val decoder = File(dir, "decoder.onnx").absolutePath
+                    val joiner = File(dir, "joiner.int8.onnx").absolutePath
+                    AndroidAsrNative.nativeCreate(modelId, tokens, encoder, decoder, joiner)
+                }
+                else -> throw IllegalStateException("未知本地模型")
+            }
+            if (next == 0L) throw IllegalStateException("本地模型加载失败")
+            handle = next
             loadedKey = key
         }
         val samples = decodeWav(wav)
-        val rec = recognizer ?: throw IllegalStateException("本地模型加载失败")
-        val stream = rec.createStream()
-        try {
-            stream.acceptWaveform(samples, 16000)
-            rec.decode(stream)
-            return rec.getResult(stream).text.trim()
-        } finally {
-            stream.release()
-        }
+        return AndroidAsrNative.nativeTranscribe(handle, samples, 16000).trim()
     }
 
     @Synchronized
     override fun reset() {
-        try {
-            recognizer?.release()
-        } catch (_: Throwable) {
-        }
-        recognizer = null
-        loadedKey = ""
+        releaseLocked()
     }
 
-    private fun buildConfig(modelId: String, dir: File): OfflineRecognizerConfig {
-        val tokens = File(dir, "tokens.txt").absolutePath
-        val base = OfflineModelConfig(
-            tokens = tokens,
-            numThreads = 2,
-            provider = "cpu",
-            debug = false,
-        )
-        val modelConfig = when (modelId) {
-            "paraformer-zh-small" -> {
-                val model = File(dir, if (File(dir, "model.int8.onnx").isFile) "model.int8.onnx" else "model_quant.onnx")
-                base.copy(paraformer = OfflineParaformerModelConfig(model = model.absolutePath))
+    private fun releaseLocked() {
+        if (handle != 0L) {
+            try {
+                AndroidAsrNative.nativeDestroy(handle)
+            } catch (_: Throwable) {
             }
-            "sensevoice-int8" -> {
-                val model = File(dir, "model.int8.onnx")
-                base.copy(
-                    senseVoice = OfflineSenseVoiceModelConfig(
-                        model = model.absolutePath,
-                        language = "",
-                        useInverseTextNormalization = true,
-                    )
-                )
-            }
-            "zipformer-small" -> {
-                val transducer = OfflineTransducerModelConfig(
-                    encoder = File(dir, "encoder.int8.onnx").absolutePath,
-                    decoder = File(dir, "decoder.onnx").absolutePath,
-                    joiner = File(dir, "joiner.int8.onnx").absolutePath,
-                )
-                base.copy(transducer = transducer)
-            }
-            else -> throw IllegalStateException("未知本地模型")
         }
-        return OfflineRecognizerConfig(
-            featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
-            modelConfig = modelConfig,
-            decodingMethod = "greedy_search",
-        )
+        handle = 0L
+        loadedKey = ""
     }
 
     private fun decodeWav(bytes: ByteArray): FloatArray {

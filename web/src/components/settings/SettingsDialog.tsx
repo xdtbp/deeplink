@@ -268,6 +268,7 @@ const SettingsContent = () => {
       <Modal
         title={t('settings')}
         closable
+        noSelect
         className={styles.dialog}
         mainClassName={styles.dialogMain}
         mainProps={{

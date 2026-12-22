@@ -310,6 +310,7 @@
   background-color: transparent;
   color: var(--dsw-alias-label-primary);
   caret-color: var(--dsw-alias-brand-text);
+  transition: opacity 0.14s ease;
 
   &::placeholder {
     color: var(--dsw-alias-label-caption);
@@ -317,7 +318,7 @@
   }
 }
 
-/* 录音中由频谱接管第一行：用透明隐藏正文，避免 visibility:hidden 让输入框失焦收起键盘 */
+/* 录音中由频谱叠加接管输入区：仅隐藏正文/占位显示，文本与光标状态保持不变 */
 .textareaHidden {
   opacity: 0;
 }

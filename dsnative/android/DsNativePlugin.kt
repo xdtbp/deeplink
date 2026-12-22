@@ -17,7 +17,6 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
-import android.graphics.Rect
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -31,10 +30,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
-import android.view.ActionMode
 import android.view.KeyEvent
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
@@ -102,7 +98,6 @@ class DsNativePlugin : MyGoPlugin {
     private var swallowedEnterUpTime = Long.MIN_VALUE
     private var wechatShiftKeyCode = 0
     private var wechatShiftSolo = false
-    private var startingActionMode = false
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastSystemDark: Boolean? = null
     private var imeDecor: View? = null
@@ -314,6 +309,7 @@ class DsNativePlugin : MyGoPlugin {
         }
         if (activity !== hookedActivity) {
             hookedActivity = activity
+            allowMixedContentForAppWindows()
             val owner = activity as? OnBackPressedDispatcherOwner
             if (owner != null) {
                 owner.onBackPressedDispatcher.addCallback(
@@ -328,6 +324,18 @@ class DsNativePlugin : MyGoPlugin {
         }
     }
 
+    private fun allowMixedContentForAppWindows() {
+        try {
+            HostImpl.windows.values.filterIsInstance<WebWindow>().forEach { window ->
+                try {
+                    window.web.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                } catch (_: Exception) {
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun installBack(reply: PluginReply) {
         val activity = PluginHost.activity
         if (activity == null) {
@@ -335,6 +343,7 @@ class DsNativePlugin : MyGoPlugin {
             return
         }
         installForActivity(activity)
+        allowMixedContentForAppWindows()
         reply.success(null)
     }
 
@@ -443,104 +452,6 @@ class DsNativePlugin : MyGoPlugin {
             return dispatchHardwareKey(event)
         }
 
-        override fun onWindowStartingActionMode(callback: ActionMode.Callback?): ActionMode? {
-            if (callback == null) {
-                return base.onWindowStartingActionMode(null)
-            }
-            return startWrappedActionMode(callback, 0)
-        }
-
-        override fun onWindowStartingActionMode(callback: ActionMode.Callback?, type: Int): ActionMode? {
-            if (callback == null) {
-                return base.onWindowStartingActionMode(null, type)
-            }
-            return startWrappedActionMode(callback, type)
-        }
-    }
-
-    private fun startWrappedActionMode(callback: ActionMode.Callback, type: Int): ActionMode? {
-        if (startingActionMode) {
-            return null
-        }
-        val wrapped = wrapActionMode(callback) ?: return null
-        val activity = hookedActivity ?: PluginHost.activity ?: return null
-        startingActionMode = true
-        try {
-            val direct = try {
-                if (type == 0) baseStartActionMode(activity, wrapped, 0) else baseStartActionMode(activity, wrapped, type)
-            } catch (_: Exception) {
-                null
-            }
-            return direct
-        } finally {
-            startingActionMode = false
-        }
-    }
-
-    private fun baseStartActionMode(activity: Activity, callback: ActionMode.Callback, type: Int): ActionMode? {
-        return activity.startActionMode(callback, type)
-    }
-
-    private fun wrapActionMode(callback: ActionMode.Callback?): ActionMode.Callback? {
-        if (callback == null) {
-            return null
-        }
-        return object : ActionMode.Callback2() {
-            override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
-                val source = callback
-                if (source is ActionMode.Callback2) {
-                    source.onGetContentRect(mode, view, outRect)
-                } else {
-                    super.onGetContentRect(mode, view, outRect)
-                }
-            }
-
-            private fun syncNewlineItem(menu: Menu): Boolean {
-                val show = composerNewlineActionEnabled && composerTextFocused
-                val existing = menu.findItem(NEWLINE_MENU_ID)
-                if (show) {
-                    if (existing == null) {
-                        menu.add(Menu.NONE, NEWLINE_MENU_ID, Menu.NONE, "换行")
-                        return true
-                    }
-                    if (!existing.isVisible) {
-                        existing.isVisible = true
-                        return true
-                    }
-                } else if (existing != null && existing.isVisible) {
-                    existing.isVisible = false
-                    return true
-                }
-                return false
-            }
-
-            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-                val created = callback.onCreateActionMode(mode, menu)
-                if (created) {
-                    syncNewlineItem(menu)
-                }
-                return created
-            }
-
-            override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
-                val changed = callback.onPrepareActionMode(mode, menu)
-                val itemChanged = syncNewlineItem(menu)
-                return changed || itemChanged
-            }
-
-            override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                if (item.itemId == NEWLINE_MENU_ID) {
-                    PluginHost.emit("dsnative", "insertNewline", null)
-                    mode.finish()
-                    return true
-                }
-                return callback.onActionItemClicked(mode, item)
-            }
-
-            override fun onDestroyActionMode(mode: ActionMode) {
-                callback.onDestroyActionMode(mode)
-            }
-        }
     }
 
     private fun dispatchHardwareKey(event: KeyEvent): Boolean {
@@ -1535,13 +1446,21 @@ class DsNativePlugin : MyGoPlugin {
     private fun startShareRender(payload: String, requestId: String) {
         val activity = hookedActivity ?: PluginHost.activity ?: throw IllegalStateException("no activity")
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            main.post { try { startShareRender(payload, requestId) } catch (_: Exception) { emitShareImageDone(false) } }
+            main.post {
+                try {
+                    startShareRender(payload, requestId)
+                } catch (e: Exception) {
+                    emitShareImageDone(false)
+                    toastShare("生成图片失败：${e.message ?: "未知错误"}", true)
+                }
+            }
             return
         }
         cleanupShareRender()
         shareRenderPayload = payload
         val token = ++shareRenderToken
-        val hostWindow = HostImpl.windows.entries.firstOrNull { it.value is WebWindow }
+        val hostWindow = HostImpl.windows.entries.firstOrNull { it.value is WebWindow && it.value.view.isShown }
+            ?: HostImpl.windows.entries.firstOrNull { it.value is WebWindow }
             ?: throw IllegalStateException("no app window")
         val hostWindowId = hostWindow.key
         val wv = WebView(activity)
@@ -1599,7 +1518,7 @@ class DsNativePlugin : MyGoPlugin {
         content.addView(wv, params)
         wv.translationX = 20000f
         shareRenderWebView = wv
-        wv.loadUrl("https://mygo.localhost/?shareRender=1")
+        wv.loadUrl("https://mygo.localhost/?shareRender=1&t=" + System.currentTimeMillis())
         val timeout = Runnable {
             if (shareRenderToken == token && shareRenderWebView === wv) {
                 cleanupShareRender()
@@ -1608,7 +1527,7 @@ class DsNativePlugin : MyGoPlugin {
             }
         }
         shareRenderTimeout = timeout
-        wv.postDelayed(timeout, 25000)
+        wv.postDelayed(timeout, 45000)
     }
 
     private fun captureShareRender(wv: WebView, heightCss: Int, token: Int, force: Boolean = false) {
@@ -2212,7 +2131,4 @@ class DsNativePlugin : MyGoPlugin {
         }
     }
 
-    companion object {
-        private const val NEWLINE_MENU_ID = 0x4c4e
-    }
 }

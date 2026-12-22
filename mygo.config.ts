@@ -3,7 +3,7 @@ import { defineConfig } from "mygo-cli";
 export default defineConfig({
   name: "DeepLink",
   identifier: "com.dschat.app",
-  version: "2.0.0",
+  version: "2.0.1",
   devUrl: "http://localhost:8090",
   devCommand: "npm --prefix web run dev",
   buildCommand: "npm --prefix web run build",
@@ -36,6 +36,7 @@ export default defineConfig({
       "WAKE_LOCK",
     ],
     receiveSharedText: true,
+    cleartextLocalhost: true,
     launcherAlias: "com.dschat.app.LauncherDafeiyu",
     splash: "#ffffff",
     splashDark: "#151517",

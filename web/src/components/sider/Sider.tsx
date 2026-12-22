@@ -957,7 +957,7 @@ export const Sider = memo(function Sider({
   }
 
   return (
-    <div className={clsx(styles.sider, mobile && styles.mobile)} data-tour="sider">
+    <div className={clsx(styles.sider, mobile && styles.mobile)} data-tour="sider" data-ds-no-select="">
       <div className={styles.top}>
         <div className={styles.searchBox}>
           <span className={styles.searchIcon}>
@@ -1293,6 +1293,7 @@ export const MobileSider = () => {
         ref={drawerRef}
         className={clsx(styles.drawer, !open && styles.drawerHidden)}
         aria-hidden={!open}
+        data-ds-no-select=""
       >
         <Sider mobile open={open} />
       </div>

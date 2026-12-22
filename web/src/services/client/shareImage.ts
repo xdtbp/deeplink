@@ -22,10 +22,11 @@ const answerText = (message: Message): string => {
   if (message.role !== 'assistant') {
     return ''
   }
+  const blocks = Array.isArray(message.blocks) ? message.blocks : []
   return stripMarkdown(
-    message.blocks
+    blocks
       .filter((block) => block.type === 'text')
-      .map((block) => block.text)
+      .map((block) => block.text || '')
       .join('\n')
   )
 }
@@ -173,6 +174,9 @@ export const renderShareImage = async ({
     }
 
     if (group.answer) {
+      if (!group.thought) {
+        y += 10
+      }
       ctx.font = '400 27px sans-serif'
       const answerLines = wrap(ctx, group.answer.slice(0, 6000), CONTENT)
       ops.push({ kind: 'answer', lines: answerLines, y })
@@ -309,8 +313,9 @@ export const shareGroupsFromSession = (
       continue
     }
     const results: ShareSearchResult[] = []
-    for (const block of message.blocks) {
-      if (block.type !== 'web_search_tool_result') {
+    const blocks = Array.isArray(message.blocks) ? message.blocks : []
+    for (const block of blocks) {
+      if (block.type !== 'web_search_tool_result' || !Array.isArray(block.content)) {
         continue
       }
       for (const entry of block.content) {
@@ -324,7 +329,7 @@ export const shareGroupsFromSession = (
         })
       }
     }
-    const thought = message.blocks.some((block) => block.type === 'thinking')
+    const thought = blocks.some((block) => block.type === 'thinking')
     groups.push({
       question,
       answer: answerText(message),

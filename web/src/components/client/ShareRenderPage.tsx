@@ -24,7 +24,27 @@ export const ShareRenderPage = () => {
   useEffect(() => {
     try {
       const raw = bridge()?.getPayload?.() ?? ''
-      setPayload(JSON.parse(raw) as SharePayload)
+      const parsed = JSON.parse(raw) as Partial<SharePayload> | null
+      const rawGroups = Array.isArray(parsed?.groups) ? parsed.groups : []
+      setPayload({
+        title: typeof parsed?.title === 'string' ? parsed.title : '',
+        url: typeof parsed?.url === 'string' ? parsed.url : '',
+        groups: rawGroups.map((group) => ({
+          question: typeof group?.question === 'string' ? group.question : '',
+          files: Array.isArray(group?.files)
+            ? group.files.filter((file) => file && typeof file === 'object')
+            : [],
+          markdown: typeof group?.markdown === 'string' ? group.markdown : '',
+          sources: Array.isArray(group?.sources)
+            ? group.sources.filter((source) => source && typeof source.url === 'string')
+            : [],
+          resultCount: typeof group?.resultCount === 'number' ? group.resultCount : 0,
+          thought: group?.thought === true,
+          ...(typeof group?.thinkingSeconds === 'number'
+            ? { thinkingSeconds: group.thinkingSeconds }
+            : {}),
+        })),
+      })
     } catch {
       setPayload({ title: '', url: '', groups: [] })
     }

@@ -183,8 +183,9 @@ const joinTextBlocks = (
 }
 
 export const buildReplyView = (reply: AssistantMessage, streaming: boolean): ReplyView => {
+  const replyBlocks = Array.isArray(reply.blocks) ? reply.blocks : []
   const results = new Map<string, WebSearchToolResultBlock | WebFetchToolResultBlock>()
-  for (const block of reply.blocks) {
+  for (const block of replyBlocks) {
     if (block.type === 'web_search_tool_result' || block.type === 'web_fetch_tool_result') {
       results.set(block.tool_use_id, block)
     }
@@ -232,7 +233,7 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
     pendingText = []
   }
 
-  reply.blocks.forEach((block, index) => {
+  replyBlocks.forEach((block, index) => {
     // 模板统一由 describeReply 展示，不能混入模型正文或工具步骤前的说明文字。
     if (block.type === 'text' && block.isTemplate) {
       return
@@ -278,6 +279,9 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
     }
     flushPreamble()
     const { kind, input } = block
+    if (!input || typeof input !== 'object') {
+      return
+    }
     const status = getStatus(result, streaming)
     const last = steps.at(-1)
 

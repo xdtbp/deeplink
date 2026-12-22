@@ -220,6 +220,19 @@
   overflow: hidden;
 }
 
+/* 吸顶日期标题与滚动裁剪边界之间的亚像素缝会透出上一条会话标题，用同色顶条盖住 */
+.listWrap::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  right: 0;
+  left: 0;
+  z-index: 25;
+  height: 3px;
+  background-color: var(--dsw-specific-sidebar-fill);
+  pointer-events: none;
+}
+
 .list {
   /* 单独的层：分组吸顶标题的 z-index 只在列表内部生效，不会盖住刷新指示器 */
   position: relative;

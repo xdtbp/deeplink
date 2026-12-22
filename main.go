@@ -186,7 +186,7 @@ func nativeBridgeDispatch(method string, args []json.RawMessage) (any, error) {
 	case "ping":
 		return "pong", nil
 	case "app.version":
-		return "2.0.0", nil
+		return "2.0.1", nil
 	case "app.setEventMode":
 		return setNativeEventMode(bridgeBool(args, 0)), nil
 	case "accounts.list":
@@ -696,7 +696,7 @@ func main() {
 	runtimeBridge.loadSettings()
 	migrateLegacyNativeData()
 	migrateLegacyAsrModels()
-	nativeLogf("app", "DeepLink Go bridge starting version=2.0.0")
+	nativeLogf("app", "DeepLink Go bridge starting version=2.0.1")
 	mygo.App.WhenReady(func() {
 		pageOpts := mygo.PageOptions{}
 		if runtimeBridge.WebviewDebugEnabledValue() {

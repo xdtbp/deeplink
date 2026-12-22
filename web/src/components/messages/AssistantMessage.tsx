@@ -85,7 +85,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       block.type === 'note' && Boolean(block.text.trim())
   )
   const canDsActions = isDsSource(source) && Boolean(message.remoteMessageId)
-  const canShare = canDsActions || source === 'local'
+  const canShare = canDsActions || !source || source === 'local'
   const shareMode = useShareSelection(
     (state) => state.active && state.sessionId === sessionId
   )

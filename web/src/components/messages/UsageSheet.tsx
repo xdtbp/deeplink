@@ -354,6 +354,7 @@ export const UsageSheet = ({
         isMobile ? '' : styles.backdropBubble
       }`}
       onClick={close}
+      data-ds-no-select=""
     >
       <div
         ref={sheetRef}

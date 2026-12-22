@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { useRef, type MouseEvent, type PointerEvent } from 'react'
+import { useRef, useState, type MouseEvent, type PointerEvent } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { IconMicFill16, IconMicOutline16 } from '../base/icons.js'
 import { Tooltip } from '../base/Tooltip.js'
@@ -38,11 +38,13 @@ export const VoiceButton = ({
   const recording = status === 'recording'
   const startYRef = useRef<number | null>(null)
   const cancelArmedRef = useRef(false)
+  const [cancelArmed, setCancelArmedState] = useState(false)
   const setCancelArmed = (armed: boolean) => {
     if (cancelArmedRef.current === armed) {
       return
     }
     cancelArmedRef.current = armed
+    setCancelArmedState(armed)
     onCancelArmedChange?.(armed)
   }
 
@@ -146,7 +148,17 @@ export const VoiceButton = ({
       {recording ? (
         <span className={styles.timer}>
           <span className={styles.timerText}>{t('voiceInputTimer', { seconds })}</span>
-          <span className={styles.cancelHint}>{t('voiceSlideToCancel')}</span>
+          <span
+            className={clsx(styles.cancelFlip, cancelArmed && styles.cancelFlipArmed)}
+            aria-live="polite"
+          >
+            <span className={clsx(styles.cancelFace, styles.cancelFaceFront)}>
+              {t('voiceSlideToCancel')}
+            </span>
+            <span className={clsx(styles.cancelFace, styles.cancelFaceBack)}>
+              {t('cancel')}
+            </span>
+          </span>
         </span>
       ) : null}
       <Tooltip content={label}>

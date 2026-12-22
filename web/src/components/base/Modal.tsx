@@ -18,6 +18,7 @@ export const Modal = ({
   className,
   mainClassName,
   mainProps,
+  noSelect = false,
   onClose,
 }: {
   title: ReactNode
@@ -30,6 +31,8 @@ export const Modal = ({
   mainClassName?: string
   /** 内容区的额外属性（触摸手势等） */
   mainProps?: HTMLAttributes<HTMLDivElement>
+  /** 整个弹窗禁止框选文本（输入控件由全局样式放行） */
+  noSelect?: boolean
   onClose: () => void
 }) => {
   const t = useTranslate()
@@ -83,6 +86,7 @@ export const Modal = ({
         aria-modal="true"
         aria-labelledby={titleId}
         data-closing={closing ? '' : undefined}
+        data-ds-no-select={noSelect ? '' : undefined}
       >
         <div className={styles.header}>
           <div id={titleId} className={styles.title}>

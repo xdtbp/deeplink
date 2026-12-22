@@ -81,3 +81,22 @@ html[data-ds-native] {
   --ds-safe-top: 0px;
   --ds-safe-bottom: 0px;
 }
+
+/* 禁止框选的界面区域：侧边栏、用量信息、设置界面；输入控件仍允许选择复制 */
+[data-ds-no-select],
+[data-ds-no-select] * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+}
+
+[data-ds-no-select] input,
+[data-ds-no-select] textarea,
+[data-ds-no-select] select,
+[data-ds-no-select] [contenteditable='true'],
+[data-ds-no-select] [contenteditable=''],
+[data-ds-no-select] [data-ds-selectable] {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+  -webkit-touch-callout: default !important;
+}

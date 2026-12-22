@@ -1,5 +1,7 @@
 (function () {
   if (window.__mygoNativeCall) return;
+  // 离屏分享渲染页只使用 AndroidShare 接口，不参与主应用的桥接握手，避免误切主页面的事件模式
+  if (window.AndroidShare) return;
   function call(method, args) {
     var base = location.protocol === "https:" ? "https://bridge.localhost" : "http://bridge.localhost";
     var url = base + "/call?method=" + encodeURIComponent(method) + "&args=" + encodeURIComponent(JSON.stringify(args || []));
@@ -14,6 +16,20 @@
     return res.result;
   }
   window.__mygoNativeCall = call;
+
+  function callPost(method, args) {
+    var base = location.protocol === "https:" ? "https://bridge.localhost" : "http://bridge.localhost";
+    var xhr = new XMLHttpRequest();
+    xhr.open("POST", base + "/call", false);
+    xhr.setRequestHeader("Content-Type", "text/plain");
+    xhr.send(JSON.stringify({ method: String(method || ""), args: args || [] }));
+    if (xhr.status < 200 || xhr.status >= 300) {
+      throw new Error("bridge " + xhr.status + ": " + xhr.responseText);
+    }
+    var res = JSON.parse(xhr.responseText || "{}");
+    if (res.error) throw new Error(res.error);
+    return res.result;
+  }
 
   // Go->page 回调统一通过 MyGo 事件批量送达；没有事件总线时回退到页面全局调度器
   function dispatchNativeCall(payload) {
@@ -135,7 +151,7 @@
   var lastImeAnchorSig = "";
 
   var app = window.AndroidApp || (window.AndroidApp = {});
-  app.version = function () { return "2.0.0"; };
+  app.version = function () { return "2.0.1"; };
   app.renderShareImage = function (payload, requestId) {
     var data = String(payload || "");
     var rid = String(requestId || "");
@@ -145,12 +161,13 @@
     try {
       b64 = btoa(unescape(encodeURIComponent(data)));
     } catch (err) {
-      return call("app.renderShareImage", [data, rid]);
+      return callPost("app.renderShareImage", [data, rid]);
     }
     if (!call("share.begin", [])) return false;
     try {
       for (var offset = 0; offset < b64.length; offset += chunk) {
-        if (!call("share.append", [b64.slice(offset, offset + chunk)])) {
+        // 大载荷用 POST 传输，避免超长 URL 在同步 XHR 里被截断/拒绝
+        if (!callPost("share.append", [b64.slice(offset, offset + chunk)])) {
           call("share.abort", []);
           return false;
         }

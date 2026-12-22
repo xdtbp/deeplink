@@ -48,6 +48,10 @@ export const SessionItem = memo(function SessionItem({
   const [editing, setEditing] = useState(false)
   const actionToggleRef = useRef<() => void>(() => {})
   const actionTap = useTouchClick<HTMLButtonElement>(() => actionToggleRef.current())
+  // 真机触摸时若焦点切换/键盘收起吞掉 click，抬手兜底直接进入会话；
+  // 移动超过阈值视为滚动或下拉刷新，不触发；鼠标仍走原生 click。
+  const tapStartRef = useRef<{ x: number; y: number; id: number } | null>(null)
+  const pointerActivatedAtRef = useRef(0)
   const pinned = session.pinned === true
   const displayTitle = session.title || t('untitledChat')
   const source = session.source ?? 'local'
@@ -151,10 +155,6 @@ export const SessionItem = memo(function SessionItem({
     closeMobileSider()
   }
 
-  // 真机触摸时若焦点切换/键盘收起吞掉 click，抬手兜底直接进入会话；
-  // 移动超过阈值视为滚动或下拉刷新，不触发；鼠标仍走原生 click。
-  const tapStartRef = useRef<{ x: number; y: number; id: number } | null>(null)
-  const pointerActivatedAtRef = useRef(0)
   const isActionTarget = (target: EventTarget | null) =>
     target instanceof Element && target.closest('button, [role="button"]') !== null
   const onItemPointerDown = (event: PointerEvent<HTMLDivElement>) => {
