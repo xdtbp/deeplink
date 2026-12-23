@@ -670,6 +670,7 @@ export const applyLayoutModeAttributes = () => {
   root.toggleAttribute('data-desktop-mode', state.desktopMode)
   // 平板模式界面缩放：通过 CSS zoom 模拟浏览器缩放
   root.style.setProperty('--ds-ui-scale', String(state.tabletUiScale / 100))
+  window.dispatchEvent(new Event('ds-layout-mode'))
 }
 
 export const setTabletPageMargin = (value: number) => {

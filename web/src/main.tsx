@@ -28,11 +28,12 @@ const boot = async () => {
     return
   }
 
-  const [{ App }, { setupTheme }, { installImeHook, installKeyboardPolicy }, { logStartup }, { applyLayoutModeAttributes, applyLiquidGlassRootAttributes }] =
+  const [{ App }, { setupTheme }, { installImeHook, installKeyboardPolicy }, { installSafeAreaHook }, { logStartup }, { applyLayoutModeAttributes, applyLiquidGlassRootAttributes }] =
     await Promise.all([
       import('./app/App.js'),
       import('./app/theme.js'),
       import('./services/keyboard.js'),
+      import('./services/safeArea.js'),
       import('./services/log.js'),
       import('./services/settings.js'),
     ])
@@ -42,6 +43,7 @@ const boot = async () => {
   // 原生壳标记：CSS 据此把 env(safe-area-inset-*) 归零，避免双重让位
   if ((window as unknown as { AndroidApp?: unknown }).AndroidApp) {
     document.documentElement.setAttribute('data-ds-native', '')
+    installSafeAreaHook()
   }
   // 原生壳在键盘高度变化时会调 window.__dsIme
   installImeHook()

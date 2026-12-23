@@ -121,7 +121,8 @@ html:not([data-desktop-mode]) {
     width: 100%;
     max-width: none;
     margin: 0;
-    padding: 0 16px var(--ds-safe-bottom);
+    padding: 0 calc(16px + var(--ds-safe-right)) var(--ds-safe-bottom)
+      calc(16px + var(--ds-safe-left));
   }
 
   .heroArea {

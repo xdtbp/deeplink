@@ -18,11 +18,15 @@ export const DraftAttachments = memo(function DraftAttachments({
   onRetry,
   onRemove,
   onPreview,
+  onPreviewFile,
+  onDownloadFile,
 }: {
   items: DraftAttachment[]
   onRetry: (id: string) => void
   onRemove: (id: string, keepPreview?: boolean) => void
   onPreview: (item: DraftAttachment) => void
+  onPreviewFile?: (item: DraftAttachment) => void
+  onDownloadFile?: (item: DraftAttachment) => void
 }) {
   const [leavingItems, setLeavingItems] = useState<DraftAttachment[]>([])
   const leavingRef = useRef<Set<string>>(new Set())
@@ -79,6 +83,8 @@ export const DraftAttachments = memo(function DraftAttachments({
             onRetry={() => onRetry(item.id)}
             onRemove={() => requestRemove(item)}
             onPreview={() => onPreview(item)}
+            onOpen={onPreviewFile ? () => onPreviewFile(item) : undefined}
+            onDownload={onDownloadFile ? () => onDownloadFile(item) : undefined}
           />
         </div>
       ))}
@@ -108,12 +114,16 @@ const AttachmentItem = ({
   onRetry,
   onRemove,
   onPreview,
+  onOpen,
+  onDownload,
 }: {
   item: DraftAttachment
   inert?: boolean
   onRetry: () => void
   onRemove: () => void
   onPreview: () => void
+  onOpen?: () => void
+  onDownload?: () => void
 }) => {
   const t = useTranslate()
   const task = useUploads((state) => state.tasks[item.id] ?? UPLOADING)
@@ -172,6 +182,8 @@ const AttachmentItem = ({
       error={error}
       onRetry={retry}
       onRemove={onRemove}
+      onOpen={inert ? undefined : onOpen}
+      onDownload={inert ? undefined : onDownload}
     />
   )
 }

@@ -25,7 +25,7 @@
   height: 58vh;
   min-height: 230px;
   box-sizing: border-box;
-  padding: 8px 0 calc(10px + env(safe-area-inset-bottom, 0px));
+  padding: 8px 0 calc(10px + var(--ds-safe-bottom));
   overflow: hidden;
   border-radius: 24px 24px 0 0;
   background: var(--dsw-alias-bg-layer-2, #f4f5f7);

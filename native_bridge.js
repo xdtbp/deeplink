@@ -219,7 +219,8 @@
   var lastImeAnchorSig = "";
 
   var app = window.AndroidApp || (window.AndroidApp = {});
-  app.version = function () { return "2.0.2"; };
+  app.version = function () { return "2.0.3"; };
+  app.safeArea = function () { return call("app.safeArea"); };
   app.renderShareImage = function (payload, requestId) {
     var data = String(payload || "");
     var rid = String(requestId || "");
@@ -341,14 +342,15 @@
   file.end = function () { return call("file.end"); };
   file.abort = function () { return call("file.abort"); };
   file.saveFile = function (base64, name, mime) { return call("file.saveFile", [String(base64 || ""), String(name || ""), String(mime || "")]); };
-  file.saveImageToAlbum = function (base64, name) {
+  file.saveImageToAlbum = function (base64, name, mime) {
     var data = String(base64 || "");
     var safeName = String(name || "");
+    var safeMime = String(mime || "");
     var chunk = 256 * 1024;
     if (data.length <= chunk) {
-      return call("file.saveImageToAlbum", [data, safeName]);
+      return call("file.saveImageToAlbum", [data, safeName, safeMime]);
     }
-    if (!call("file.beginAlbum", [safeName])) return false;
+    if (!call("file.beginAlbum", [safeName, safeMime])) return false;
     try {
       for (var offset = 0; offset < data.length; offset += chunk) {
         if (!call("file.appendAlbum", [data.slice(offset, offset + chunk)])) {

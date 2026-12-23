@@ -2,7 +2,16 @@ module github.com/xdtbp/deeplink-mygo
 
 go 1.27.3
 
-require github.com/egoist/mygo v1.0.0-beta.14
+require (
+	github.com/egoist/mygo v1.0.0-beta.14
+	github.com/gen2brain/folio v0.0.0
+	github.com/go-fast-docs/go-fast-core v0.15.0
+	github.com/go-fast-docs/go-fast-msbin v0.0.0
+)
+
+replace github.com/gen2brain/folio => ./third_party/folio
+
+replace github.com/go-fast-docs/go-fast-msbin => ./third_party/go-fast-msbin
 
 require (
 	github.com/cloudflare/circl v1.6.2 // indirect

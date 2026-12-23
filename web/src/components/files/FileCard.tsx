@@ -2,7 +2,7 @@ import clsx from 'clsx'
 import type { ReactNode } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { formatSize, getExtension } from '../../services/attachments.js'
-import { IconCloseFill14, IconRefreshOutline16 } from '../base/icons.js'
+import { IconCloseFill14, IconRefreshOutline16, IconDownloadOutline16 } from '../base/icons.js'
 import { FileIcon } from './FileIcon.js'
 import styles from './FileCard.module.css'
 
@@ -20,6 +20,8 @@ export const FileCard = ({
   onRetry,
   onRemove,
   onOpen,
+  onDownload,
+  downloadLabel,
 }: {
   name: string
   size: number
@@ -30,6 +32,9 @@ export const FileCard = ({
   onRetry?: () => void
   onRemove?: () => void
   onOpen?: () => void
+  /** 右侧附加的直接下载按钮（与文件卡片拼接成一条，不覆盖内容） */
+  onDownload?: () => void
+  downloadLabel?: string
 }) => {
   const t = useTranslate()
   const ext = getExtension(name)
@@ -46,11 +51,12 @@ export const FileCard = ({
     description = error ?? t('uploadFileStatusFailed')
   }
   const onClick = status === 'error' ? onRetry : status === 'done' ? onOpen : undefined
-  return (
+  const card = (
     <div
       ref={nodeRef}
       className={clsx(
         styles.card,
+        onDownload && styles.cardAttached,
         onRemove && styles.editable,
         status === 'error' && (onRemove || onRetry) && styles.failed,
         onClick && styles.clickable
@@ -82,6 +88,26 @@ export const FileCard = ({
           <IconCloseFill14 />
         </button>
       ) : null}
+    </div>
+  )
+  if (!onDownload) {
+    return card
+  }
+  return (
+    <div className={clsx(styles.shell, status === 'error' && styles.shellFailed)} title={name}>
+      {card}
+      <button
+        type="button"
+        className={styles.download}
+        aria-label={downloadLabel ?? t('downloadFile')}
+        title={downloadLabel ?? t('downloadFile')}
+        onClick={(event) => {
+          event.stopPropagation()
+          onDownload()
+        }}
+      >
+        <IconDownloadOutline16 />
+      </button>
     </div>
   )
 }

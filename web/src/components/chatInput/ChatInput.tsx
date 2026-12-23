@@ -80,6 +80,9 @@ import {
   pickImagesNative,
 } from '../../services/nativePicker.js'
 import { DraftAttachments } from './DraftAttachments.js'
+import { ZoomableImage } from '../base/ZoomableImage.js'
+import { openFilePreview, previewModeForFile } from '../../services/filePreview.js'
+import { saveBlob } from '../../services/fileDownload.js'
 import { useVoiceInput } from './useVoiceInput.js'
 import { getComposerProximity, useComposerProximity } from '../../services/composerExpansion.js'
 import { setComposerMotionFrom, takeComposerMotionFrom } from '../../services/composerMotion.js'
@@ -1586,6 +1589,16 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
         onRetry={retryFile}
         onRemove={removeFile}
         onPreview={setPreviewItem}
+        onPreviewFile={(item) => {
+          if (previewModeForFile(item.file.name, item.file.type) !== 'none') {
+            openFilePreview({ name: item.file.name, mime: item.file.type, blob: item.file })
+          }
+        }}
+        onDownloadFile={(item) => {
+          void saveBlob(item.file, item.file.name, item.file.type).catch(() => {
+            showToast({ key: 'downloadFailed', type: 'error' })
+          })
+        }}
       />
       <div
         ref={textareaWrapperRef}
@@ -1989,12 +2002,11 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
               data-ds-no-swipe=""
               onClick={() => setPreviewItem(null)}
             >
-              <img
+              <ZoomableImage
                 className={styles.previewImg}
                 src={previewItem.previewUrl}
                 alt={previewItem.file.name}
-                data-ds-no-swipe=""
-                onClick={(event) => event.stopPropagation()}
+                onTap={() => setPreviewItem(null)}
               />
               <button
                 type="button"

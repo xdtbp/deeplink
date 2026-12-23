@@ -14,6 +14,8 @@ import {
 import { clearNativeWebCache } from '../../services/nativeStorage.js'
 import { exportLocalTokenBundle, importLocalTokenBundle } from '../../services/localTokens.js'
 import { saveBlob } from '../../services/fileDownload.js'
+import { openFilePreview, previewModeForFile, previewSupportedExtensions } from '../../services/filePreview.js'
+import { hasNativeFilePicker, pickFilesNative } from '../../services/nativePicker.js'
 import { useSources } from '../../services/client/sources.js'
 import { useChatStore } from '../../services/chat/store.js'
 import { useClientUi } from '../../services/client/ui.js'
@@ -268,6 +270,19 @@ export const DeveloperMainPage = () => {
         <div className={styles.rowText}>
           <div className={styles.label}>{t('devPreviewsTitle')}</div>
           <div className={styles.hint}>{t('devPreviewsDesc')}</div>
+        </div>
+        <span className={styles.chevron}>›</span>
+      </button>
+
+      <button
+        type="button"
+        className={styles.row}
+        style={{ cursor: 'pointer', textAlign: 'left', color: 'inherit' }}
+        onClick={() => pushSettingsPage({ key: 'dev-file-preview' })}
+      >
+        <div className={styles.rowText}>
+          <div className={styles.label}>{t('devFilePreviewTitle')}</div>
+          <div className={styles.hint}>{t('devFilePreviewDesc')}</div>
         </div>
         <span className={styles.chevron}>›</span>
       </button>
@@ -543,6 +558,75 @@ export const DevKeyboardPage = () => {
         </Button>
       </div>
       {screenOpen ? <KeyTestScreen onClose={() => setScreenOpen(false)} /> : null}
+    </div>
+  )
+}
+
+/** 预览文件解析二级页：选择本地文件直接走附件预览解析链路 */
+export const DevFilePreviewPage = () => {
+  const t = useTranslate()
+  const inputRef = useRef<HTMLInputElement>(null)
+  const [busy, setBusy] = useState(false)
+  const [lastName, setLastName] = useState('')
+
+  const handleFile = (file: File | null | undefined) => {
+    if (!file) {
+      return
+    }
+    setLastName(file.name)
+    if (previewModeForFile(file.name, file.type) === 'none') {
+      showToast({ key: 'filePreviewFailed', type: 'error' })
+      return
+    }
+    openFilePreview({ name: file.name, mime: file.type || '', blob: file })
+  }
+
+  const chooseFile = async () => {
+    if (busy) {
+      return
+    }
+    if (hasNativeFilePicker()) {
+      setBusy(true)
+      try {
+        const files = await pickFilesNative(previewSupportedExtensions, false)
+        handleFile(files?.[0] ?? null)
+      } catch {
+        showToast({ key: 'filePreviewFailed', type: 'error' })
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
+    inputRef.current?.click()
+  }
+
+  return (
+    <div className={styles.page}>
+      <div className={styles.hint}>{t('devFilePreviewPageHint')}</div>
+      <div className={styles.row}>
+        <div className={styles.rowText}>
+          <div className={styles.label}>
+            {lastName || t('devFilePreviewNoFile')}
+          </div>
+          <div className={styles.hint}>
+            {busy ? t('devFilePreviewLoading') : t('devFilePreviewChooseHint')}
+          </div>
+        </div>
+        <Button size="s" disabled={busy} onClick={() => void chooseFile()}>
+          {t('devFilePreviewChoose')}
+        </Button>
+      </div>
+      <input
+        ref={inputRef}
+        type="file"
+        hidden
+        accept={previewSupportedExtensions.map((ext) => `.${ext}`).join(',')}
+        onChange={(event) => {
+          const file = event.target.files?.[0] ?? null
+          event.target.value = ''
+          handleFile(file)
+        }}
+      />
     </div>
   )
 }

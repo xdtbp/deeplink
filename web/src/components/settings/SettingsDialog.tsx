@@ -74,7 +74,7 @@ import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
 import { useDeveloper } from '../../services/developer.js'
-import { DeveloperMainPage, DevKeyboardPage, DevLiquidGlassPage, DevPreviewsPage, DevTokensPage } from './DeveloperPages.js'
+import { DeveloperMainPage, DevFilePreviewPage, DevKeyboardPage, DevLiquidGlassPage, DevPreviewsPage, DevTokensPage } from './DeveloperPages.js'
 import { BalanceCard, RelayBalanceCard } from './BalanceCard.js'
 import { resolveLocalIdentity, useLocalProfile, readAvatar } from '../../services/localProfile.js'
 import { RemoteAvatarImage } from '../client/RemoteAvatar.js'
@@ -575,6 +575,19 @@ const SettingsContent = () => {
                   zIndex={zIndex}
                 >
                   <DevKeyboardPage />
+                </SubPage>
+              )
+            }
+            if (page.key === 'dev-file-preview') {
+              return (
+                <SubPage
+                  key="dev-file-preview"
+                  title={t('devFilePreviewPageTitle')}
+                  onBack={popSettingsPage}
+                  closing={closing}
+                  zIndex={zIndex}
+                >
+                  <DevFilePreviewPage />
                 </SubPage>
               )
             }

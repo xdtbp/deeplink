@@ -66,7 +66,7 @@ html:not([data-desktop-mode]) {
   flex-direction: column;
   gap: 18px;
   width: calc(var(--message-list-max-width) - 2 * var(--message-list-padding-horizontal));
-  max-width: calc(100% - 2 * var(--chat-page-margin));
+  max-width: calc(100% - 2 * var(--chat-page-margin) - var(--ds-safe-left) - var(--ds-safe-right));
   margin: 0 auto;
   padding-bottom: 24px;
 
@@ -77,7 +77,7 @@ html:not([data-desktop-mode]) {
 
 .scrollButton {
   position: absolute;
-  right: 16px;
+  right: calc(16px + var(--ds-safe-right));
   bottom: 112px;
   z-index: 30;
   display: flex;
@@ -138,17 +138,30 @@ html:not([data-desktop-mode]) {
 }
 
 /* 选中期间临时作为编辑宿主，原生选择柄拖出屏幕/消息边界时会停在本条消息内 */
+.column [data-message-id][data-ds-selecting],
+.column [data-message-id][data-ds-selecting]:focus,
+.column [data-message-id][data-ds-selecting]:focus-visible,
+.column [data-message-id][data-ds-selecting] *,
+.column [data-message-id][data-ds-selecting] *:focus,
+.column [data-message-id][data-ds-selecting] *:focus-visible {
+  outline: none !important;
+  outline-width: 0 !important;
+  -webkit-focus-ring-color: transparent !important;
+  -webkit-tap-highlight-color: transparent !important;
+}
+
 .column [data-message-id][data-ds-selecting] {
   -webkit-user-modify: read-write;
-  outline: none;
   caret-color: transparent;
-  -webkit-tap-highlight-color: transparent;
 }
 
 /* 平板模式：回底按钮始终位于输入框右侧外部，展开时在输入框上方，折叠时与药丸同行 */
 html[data-desktop-mode] .scrollButton {
   right: calc((100% - var(--composer-visible-width, 916px)) / 2 - 52px);
-  right: max(12px, calc((100% - var(--composer-visible-width, 916px)) / 2 - 52px));
+  right: max(
+    calc(12px + var(--ds-safe-right)),
+    calc((100% - var(--composer-visible-width, 916px)) / 2 - 52px)
+  );
   transition:
     transform var(--ds-transition-duration) var(--ds-ease-in-out),
     box-shadow var(--ds-transition-duration) var(--ds-ease-in-out),

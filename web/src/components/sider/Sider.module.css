@@ -3,9 +3,9 @@
   flex-direction: column;
   flex-shrink: 0;
   box-sizing: border-box;
-  width: 235px;
+  width: calc(235px + var(--ds-safe-left));
   height: 100%;
-  padding: 6px 12px 0;
+  padding: calc(6px + var(--ds-safe-top)) 12px 0 calc(12px + var(--ds-safe-left));
   border-right: 1px solid var(--dsw-alias-border-l1);
   background-color: var(--dsw-specific-sidebar-fill);
 }
@@ -449,7 +449,7 @@
   display: flex;
   align-items: center;
   gap: 16px;
-  margin: 12px 0 0 16px;
+  margin: calc(12px + var(--ds-safe-top)) 0 0 calc(16px + var(--ds-safe-left));
 }
 
 .collapsedGroup {
@@ -485,7 +485,7 @@
   left: 0;
   z-index: 800;
   touch-action: pan-y;
-  transform: translateX(-300px);
+  transform: translateX(calc(-300px - var(--ds-safe-left)));
   transition: transform 0.22s cubic-bezier(0.22, 0.8, 0.28, 1);
 }
 
@@ -503,8 +503,8 @@
 }
 
 .mobile {
-  width: 300px;
-  max-width: calc(var(--ds-layout-width, 100vw) - 48px);
+  width: calc(300px + var(--ds-safe-left));
+  max-width: calc(var(--ds-layout-width, 100vw) - 48px + var(--ds-safe-left));
 
   .listWrap {
     margin-top: 10px;
@@ -621,7 +621,7 @@
 
 html:not([data-desktop-mode]) {
   .sider {
-    width: 300px;
+    width: calc(300px + var(--ds-safe-left));
   }
 
   .searchBox {

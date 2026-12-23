@@ -112,16 +112,8 @@ export const SharePreview = () => {
         }
         setExpanded(true)
       }
-      return
     }
-    if (dy > 64 && (scrollRef.current?.scrollTop ?? 0) <= 0) {
-      dragRef.current = {
-        y: touch.clientY,
-        x: touch.clientX,
-        scrollTop: scrollRef.current?.scrollTop ?? 0,
-      }
-      setExpanded(false)
-    }
+    // 展开后保持展开，只能点击上方空白或使用系统返回关闭
   }
 
   const onTouchEnd = () => {

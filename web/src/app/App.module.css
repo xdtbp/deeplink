@@ -99,9 +99,12 @@ html:not([data-desktop-mode]) {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: calc(16px + var(--ds-safe-top)) calc(16px + var(--ds-safe-right))
+    calc(16px + var(--ds-safe-bottom)) calc(16px + var(--ds-safe-left));
   background: rgba(0, 0, 0, 0.92);
   cursor: zoom-out;
+  touch-action: none;
+  overscroll-behavior: contain;
   animation: previewIn 0.2s ease;
 }
 
@@ -115,8 +118,8 @@ html:not([data-desktop-mode]) {
 
 .previewDownload {
   position: absolute;
-  right: 24px;
-  bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  right: calc(24px + var(--ds-safe-right));
+  bottom: calc(24px + var(--ds-safe-bottom));
   display: flex;
   align-items: center;
   justify-content: center;
@@ -192,7 +195,7 @@ html[data-desktop-mode] {
   bottom: 0;
   left: 0;
   z-index: 30;
-  width: 235px;
+  width: calc(235px + var(--ds-safe-left));
   height: 100%;
   overflow: hidden;
   background-color: var(--dsw-alias-bg-base);
@@ -206,7 +209,7 @@ html[data-desktop-mode] {
 }
 
 .siderSlot > * {
-  width: 235px;
+  width: 100%;
   height: 100%;
 }
 
@@ -231,7 +234,7 @@ html[data-desktop-mode] {
 }
 
 .siderSlot[data-open='true'] + .main {
-  transform: translateX(117.5px);
+  transform: translateX(calc(117.5px + var(--ds-safe-left-half, 0px)));
 }
 
 /* 手机尺寸设备开启桌面模式：侧边栏/搜索栏改为覆盖式，不推挤主界面，内容宽度保持可用 */

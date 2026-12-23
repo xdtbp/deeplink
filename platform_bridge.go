@@ -38,6 +38,7 @@ type runtimeBridgeState struct {
 	saveFileName             string
 	albumFile                *os.File
 	albumName                string
+	albumMime                string
 	albumDir                 string
 	shareFile                *os.File
 	shareDir                 string
@@ -853,31 +854,64 @@ func decodeToTempFile(b64, name string) (string, error) {
 	return target, nil
 }
 
-func (s *runtimeBridgeState) FileSaveFile(b64, name, mimeType string) {
-	go func() {
-		safe := safeFileName(name, "file")
-		path, err := decodeToTempFile(b64, safe)
-		if err != nil {
-			return
+func (s *runtimeBridgeState) FileSaveFile(b64, name, mimeType string) bool {
+	safe := safeFileName(name, "file")
+	path, err := decodeToTempFile(b64, safe)
+	if err != nil {
+		return false
+	}
+	defer os.RemoveAll(filepath.Dir(path))
+	mime := strings.TrimSpace(mimeType)
+	if mime == "" || strings.EqualFold(mime, "application/octet-stream") {
+		if byName := mimeForName(safe); byName != "application/octet-stream" {
+			mime = byName
 		}
-		_, _ = mygo.Dialog.SaveCopy(path, safe)
-		_ = os.RemoveAll(filepath.Dir(path))
-	}()
+	}
+	if mime == "" {
+		mime = mimeForName(safe)
+	}
+	err = dsnative.Call(context.Background(), "saveDownload", map[string]any{
+		"path": path,
+		"name": safe,
+		"mime": mime,
+	}, nil)
+	if err != nil {
+		nativeLogf("file", "saveDownload failed: %v", err)
+		return false
+	}
+	return true
 }
 
-func (s *runtimeBridgeState) saveTempImageToAlbum(path, name, dir string) {
+func normalizeImageMime(name, mime string) string {
+	mime = strings.TrimSpace(strings.ToLower(mime))
+	if i := strings.IndexByte(mime, ';'); i >= 0 {
+		mime = strings.TrimSpace(mime[:i])
+	}
+	if strings.HasPrefix(mime, "image/") {
+		return mime
+	}
+	if m := mimeForName(name); strings.HasPrefix(m, "image/") {
+		return m
+	}
+	return "image/png"
+}
+
+func (s *runtimeBridgeState) saveImageToAlbumSync(path, name, mimeType string) bool {
+	err := dsnative.Call(context.Background(), "saveImageToAlbum", map[string]any{
+		"path": path,
+		"name": name,
+		"mime": normalizeImageMime(name, mimeType),
+	}, nil)
+	if err != nil {
+		nativeLogf("file", "saveImageToAlbum failed: %v", err)
+		return false
+	}
+	return true
+}
+
+func (s *runtimeBridgeState) saveTempImageToAlbum(path, name, mimeType, dir string) {
 	go func() {
-		mimeType := mimeForName(name)
-		if mimeType == "application/octet-stream" {
-			mimeType = "image/png"
-		}
-		err := dsnative.Call(context.Background(), "saveImageToAlbum", map[string]any{
-			"path": path,
-			"name": name,
-			"mime": mimeType,
-		}, nil)
-		if err != nil {
-			nativeLogf("file", "saveImageToAlbum plugin unavailable: %v", err)
+		if !s.saveImageToAlbumSync(path, name, mimeType) {
 			_, _ = mygo.Dialog.SaveCopy(path, name)
 		}
 		if dir != "" {
@@ -888,17 +922,17 @@ func (s *runtimeBridgeState) saveTempImageToAlbum(path, name, dir string) {
 	}()
 }
 
-func (s *runtimeBridgeState) FileSaveImageToAlbum(b64, name string) bool {
+func (s *runtimeBridgeState) FileSaveImageToAlbum(b64, name, mimeType string) bool {
 	safe := safeFileName(name, "image.png")
 	tempPath, err := decodeToTempFile(b64, safe)
 	if err != nil {
 		return false
 	}
-	s.saveTempImageToAlbum(tempPath, safe, filepath.Dir(tempPath))
-	return true
+	defer os.RemoveAll(filepath.Dir(tempPath))
+	return s.saveImageToAlbumSync(tempPath, safe, mimeType)
 }
 
-func (s *runtimeBridgeState) FileBeginAlbum(name string) bool {
+func (s *runtimeBridgeState) FileBeginAlbum(name, mimeType string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.albumFile != nil {
@@ -921,6 +955,7 @@ func (s *runtimeBridgeState) FileBeginAlbum(name string) bool {
 	}
 	s.albumFile = f
 	s.albumName = safe
+	s.albumMime = mimeType
 	s.albumDir = dir
 	return true
 }
@@ -943,9 +978,11 @@ func (s *runtimeBridgeState) FileEndAlbum() bool {
 	s.mu.Lock()
 	f := s.albumFile
 	name := s.albumName
+	mime := s.albumMime
 	dir := s.albumDir
 	s.albumFile = nil
 	s.albumName = ""
+	s.albumMime = ""
 	s.albumDir = ""
 	s.mu.Unlock()
 	if f == nil {
@@ -953,8 +990,12 @@ func (s *runtimeBridgeState) FileEndAlbum() bool {
 	}
 	path := f.Name()
 	_ = f.Close()
-	s.saveTempImageToAlbum(path, name, dir)
-	return true
+	defer func() {
+		if dir != "" {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+	return s.saveImageToAlbumSync(path, name, mime)
 }
 
 func (s *runtimeBridgeState) FileAbortAlbum() {
@@ -963,6 +1004,7 @@ func (s *runtimeBridgeState) FileAbortAlbum() {
 	dir := s.albumDir
 	s.albumFile = nil
 	s.albumName = ""
+	s.albumMime = ""
 	s.albumDir = ""
 	s.mu.Unlock()
 	if f != nil {
@@ -1303,8 +1345,46 @@ func cleanupCacheSubpath(path, subdir string) {
 	}
 }
 
+var knownMimeTypes = map[string]string{
+	".pdf":  "application/pdf",
+	".doc":  "application/msword",
+	".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	".xls":  "application/vnd.ms-excel",
+	".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+	".ppt":  "application/vnd.ms-powerpoint",
+	".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+	".epub": "application/epub+zip",
+	".mobi": "application/x-mobipocket-ebook",
+	".azw3": "application/vnd.amazon.ebook",
+	".fb2":  "application/x-fictionbook+xml",
+	".chm":  "application/vnd.ms-htmlhelp",
+	".zip":  "application/zip",
+	".7z":   "application/x-7z-compressed",
+	".rar":  "application/vnd.rar",
+	".apk":  "application/vnd.android.package-archive",
+	".txt":  "text/plain",
+	".log":  "text/plain",
+	".md":   "text/markdown",
+	".csv":  "text/csv",
+	".json": "application/json",
+	".xml":  "application/xml",
+	".html": "text/html",
+	".htm":  "text/html",
+	".png":  "image/png",
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".gif":  "image/gif",
+	".webp": "image/webp",
+	".bmp":  "image/bmp",
+	".heic": "image/heic",
+	".heif": "image/heif",
+}
+
 func mimeForName(name string) string {
 	ext := strings.ToLower(filepath.Ext(name))
+	if m, ok := knownMimeTypes[ext]; ok {
+		return m
+	}
 	if ext != "" {
 		if m := mime.TypeByExtension(ext); m != "" {
 			return strings.Split(m, ";")[0]
@@ -1650,12 +1730,35 @@ func (s *runtimeBridgeState) MediaPhotoData(id string) string {
 /* ---------- JSON 字符串返回辅助 ---------- */
 
 func installNativeBackHook() {
+	windowID := 0
+	if appWindow != nil {
+		// NativeHandle is the host's window id (the key in HostImpl.windows), not
+		// the Go-side Window.ID().
+		windowID = int(appWindow.NativeHandle())
+	}
+	args := map[string]any{}
+	if windowID > 0 {
+		args["windowId"] = windowID
+	}
 	for attempt := 0; attempt < 20; attempt++ {
-		if err := dsnative.Call(context.Background(), "installBack", map[string]any{}, nil); err == nil {
+		if err := dsnative.Call(context.Background(), "installBack", args, nil); err == nil {
 			return
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
+}
+
+func (s *runtimeBridgeState) AppSafeArea() map[string]any {
+	fallback := map[string]any{"top": 0.0, "left": 0.0, "right": 0.0, "bottom": 0.0}
+	var raw string
+	if err := dsnative.Call(context.Background(), "safeArea", map[string]any{}, &raw); err != nil {
+		return fallback
+	}
+	var out map[string]any
+	if json.Unmarshal([]byte(raw), &out) != nil || out == nil {
+		return fallback
+	}
+	return out
 }
 
 func setupNativePluginEvents() {
@@ -1676,6 +1779,20 @@ func setupNativePluginEvents() {
 		if json.Unmarshal(data, &css) == nil {
 			nativeLogf("ime", "ime height cssPx=%d", css)
 			emitNativeCall("__dsIme", css)
+		}
+	})
+	native.On("fullscreen", func(data []byte) {
+		var payload struct {
+			Landscape bool `json:"landscape"`
+		}
+		if json.Unmarshal(data, &payload) == nil {
+			mygo.SystemBars.SetHidden(payload.Landscape)
+		}
+	})
+	native.On("safeArea", func(data []byte) {
+		var payload map[string]any
+		if json.Unmarshal(data, &payload) == nil && payload != nil {
+			emitNativeCall("__dsSafeArea", payload)
 		}
 	})
 	native.On("modifiers", func(data []byte) {

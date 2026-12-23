@@ -49,6 +49,9 @@ import { startRelayHealthCheck } from '../services/relayHealth.js'
 import { checkUpdate, skippedVersion, skipVersion, type UpdateInfo } from '../services/update.js'
 import { startBalanceRefresh } from '../services/balanceRefresh.js'
 import { Toast } from '../components/base/Toast.js'
+import { ZoomableImage } from '../components/base/ZoomableImage.js'
+import { FilePreview } from '../components/preview/FilePreview.js'
+import { closeFilePreview, useFilePreview } from '../services/filePreview.js'
 import { showToast } from '../components/base/toastState.js'
 import { SessionErrorBoundary } from '../components/base/SessionErrorBoundary.js'
 import { onUploadNotice } from '../services/attachments.js'
@@ -65,7 +68,7 @@ import {
   closeMobileSider,
   openMobileSider,
   useMobileSider,
-  SIDER_WIDTH,
+  mobileSiderWidth,
   applySiderDrag,
   beginSiderDrag,
   bindSiderElements,
@@ -507,11 +510,12 @@ export const App = () => {
         beginSiderDrag()
       }
       // 使用 passive 触摸监听避免阻塞浏览器原生滚动合成；横滑位移直接走 transform
-      const offset = baseOpen ? SIDER_WIDTH + dx : dx
+      const width = mobileSiderWidth()
+      const offset = baseOpen ? width + dx : dx
       // 直接写 CSS 变量：不触发渲染，长上下文也不会掉帧
       applySiderDrag(offset)
       if (!baseOpen) {
-        const threshold = SIDER_WIDTH * SETTLE_RATIO
+        const threshold = width * SETTLE_RATIO
         if (!settleArmed && offset >= threshold) {
           settleArmed = true
           haptic()
@@ -527,10 +531,11 @@ export const App = () => {
       // 打开：offset 即向右拖动的距离；关闭：offset 是剩余拉出的宽度，
       // 换算成「朝动作方向拖动的距离」，开与关都用同一个 25% 阈值。
       const offset = currentSiderOffset()
-      const dragged = baseOpen ? SIDER_WIDTH - offset : offset
+      const width = mobileSiderWidth()
+      const dragged = baseOpen ? width - offset : offset
       const shouldOpen = baseOpen
-        ? dragged < SIDER_WIDTH * SETTLE_RATIO
-        : dragged >= SIDER_WIDTH * SETTLE_RATIO
+        ? dragged < width * SETTLE_RATIO
+        : dragged >= width * SETTLE_RATIO
       endSiderDrag(shouldOpen)
     }
 
@@ -866,6 +871,11 @@ export const App = () => {
       // 顺序必须按「视觉层级从高到低」：
       // 全屏图片预览 > 设置弹窗 > 侧边栏 > 搜索面板 > 组件内浮层（编辑器 / 附件预览 / 加号面板）。
       // 否则底层的加号面板会先把返回吃掉，导致设置界面关不掉。
+      if (useFilePreview.getState().source !== null) {
+        log.info('ui', '返回键：关闭文件预览')
+        closeFilePreview()
+        return true
+      }
       if (previewRef.current !== null) {
         setPreviewImage(null)
         return true
@@ -932,7 +942,25 @@ export const App = () => {
     if (!slot) {
       return
     }
-    const WIDTH = 235
+    // 使用布局宽度（不受 CSS zoom 缩放影响），并与 transform 的坐标单位一致。
+    const sidebarWidth = () => {
+      const width = parseFloat(getComputedStyle(slot).width)
+      if (Number.isFinite(width) && width > 1) {
+        return width
+      }
+      return Math.max(1, slot.offsetWidth || 235)
+    }
+    const layoutScale = () => {
+      const root = document.documentElement
+      if (!root.hasAttribute('data-desktop-mode')) {
+        return 1
+      }
+      const raw =
+        root.style.getPropertyValue('--ds-ui-scale') ||
+        getComputedStyle(root).getPropertyValue('--ds-ui-scale')
+      const value = Number.parseFloat(raw)
+      return Number.isFinite(value) && value > 0.1 ? value : 1
+    }
     const SLOP = 10
     const isCompact = () => document.documentElement.hasAttribute('data-compact-desktop')
     let phase: 'idle' | 'candidate' | 'dragging' = 'idle'
@@ -986,7 +1014,7 @@ export const App = () => {
         return
       }
       lastWidth = width
-      slot.style.transform = `translateX(${width - WIDTH}px)`
+      slot.style.transform = `translateX(${width - sidebarWidth()}px)`
       if (main) {
         main.style.transform = isCompact() ? 'translateX(0px)' : `translateX(${width / 2}px)`
       }
@@ -1019,8 +1047,9 @@ export const App = () => {
       })
     }
     const settle = (open: boolean) => {
-      const targetX = open ? 0 : -WIDTH
-      const mainX = open ? WIDTH / 2 : 0
+      const width = sidebarWidth()
+      const targetX = open ? 0 : -width
+      const mainX = open ? width / 2 : 0
       flushPaint()
       if (cleanupTimer) {
         window.clearTimeout(cleanupTimer)
@@ -1113,8 +1142,10 @@ export const App = () => {
       if (!touch) {
         return
       }
-      const dx = touch.clientX - startX
-      const dy = touch.clientY - startY
+      // touch.clientX 是视觉视口坐标；CSS zoom 下换算回布局坐标再驱动 transform。
+      const scale = layoutScale()
+      const dx = (touch.clientX - startX) / scale
+      const dy = (touch.clientY - startY) / scale
       if (phase === 'candidate') {
         if (Math.abs(dx) < SLOP) {
           return
@@ -1141,22 +1172,24 @@ export const App = () => {
         if (main) {
           main.style.transition = 'none'
         }
-        lastWidth = baseOpen ? WIDTH : 0
-        slot.style.transform = `translateX(${baseOpen ? 0 : -WIDTH}px)`
+        const width = sidebarWidth()
+        lastWidth = baseOpen ? width : 0
+        slot.style.transform = `translateX(${baseOpen ? 0 : -width}px)`
         if (main) {
           main.style.transform = isCompact()
             ? 'translateX(0px)'
-            : `translateX(${baseOpen ? WIDTH / 2 : 0}px)`
+            : `translateX(${baseOpen ? width / 2 : 0}px)`
         }
         phase = 'dragging'
       }
       if (phase === 'dragging') {
+        const total = sidebarWidth()
         const width = baseOpen
-          ? Math.min(WIDTH, Math.max(0, WIDTH + dx))
-          : Math.min(WIDTH, Math.max(0, dx))
+          ? Math.min(total, Math.max(0, total + dx))
+          : Math.min(total, Math.max(0, dx))
         schedulePaint(width)
         if (!baseOpen) {
-          const threshold = WIDTH * 0.3
+          const threshold = total * 0.3
           if (!settleArmed && width >= threshold) {
             settleArmed = true
             haptic()
@@ -1178,9 +1211,10 @@ export const App = () => {
       const touch = [...event.changedTouches].find((item) => item.identifier === touchId)
       if (touch) {
         // 拉出 30% 即展开，反向收起 30% 即收起，不再依赖可调阈值
-        const threshold = WIDTH * 0.3
+        const total = sidebarWidth()
+        const threshold = total * 0.3
         const shouldOpen = baseOpen
-          ? WIDTH - currentWidth < threshold
+          ? total - currentWidth < threshold
           : currentWidth >= threshold
         settle(shouldOpen)
       } else {
@@ -1452,7 +1486,11 @@ export const App = () => {
           data-ds-no-swipe=""
           onClick={() => setPreviewImage(null)}
         >
-          <img src={previewImage.url} alt={previewImage.name} data-ds-no-swipe="" />
+          <ZoomableImage
+            src={previewImage.url}
+            alt={previewImage.name}
+            onTap={() => setPreviewImage(null)}
+          />
           <button
             type="button"
             className={styles.previewDownload}
@@ -1469,6 +1507,7 @@ export const App = () => {
           </button>
         </div>
       ) : null}
+      <FilePreview />
       <Toast />
     </>
   )

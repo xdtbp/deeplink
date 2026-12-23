@@ -113,6 +113,15 @@ class DsNativePlugin : MyGoPlugin {
     private var imeListener: ViewTreeObserver.OnGlobalLayoutListener? = null
     private var lastImeCss = -1
 
+    /* ---------- edge-to-edge safe area ---------- */
+    private var mainWindowId = 0L
+    private val edgeWebViews: MutableSet<WebView> =
+        java.util.Collections.newSetFromMap(java.util.WeakHashMap<WebView, Boolean>())
+    private var edgeApplyPending = false
+    private var lastFullscreenLandscape: Boolean? = null
+    @Volatile
+    private var safeAreaJson = "{\"top\":0,\"left\":0,\"right\":0,\"bottom\":0}"
+
     @Volatile
     private var appLocale = "zh-CN"
 
@@ -134,6 +143,10 @@ class DsNativePlugin : MyGoPlugin {
         try {
             HostImpl.windows.values.filterIsInstance<WebWindow>().forEach { window ->
                 val web = window.web
+                if (edgeWebViews.contains(web)) {
+                    applyEdgeMargins(web)
+                    return@forEach
+                }
                 ViewCompat.setOnApplyWindowInsetsListener(web) { v, insets ->
                     if (!keyboardResize) {
                         val lp = v.layoutParams as? ViewGroup.MarginLayoutParams
@@ -161,6 +174,112 @@ class DsNativePlugin : MyGoPlugin {
             HostImpl.root?.let { ViewCompat.requestApplyInsets(it) }
         } catch (_: Exception) {
         }
+    }
+
+    private fun scheduleEdgeApply() {
+        if (edgeApplyPending) {
+            return
+        }
+        edgeApplyPending = true
+        main.post {
+            edgeApplyPending = false
+            applyEdgeToEdge()
+        }
+    }
+
+    private fun ensureEdgeWeb(web: WebView) {
+        if (!edgeWebViews.add(web)) {
+            return
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(web) { v, insets ->
+            try {
+                applyEdgeMargins(v as? WebView ?: web)
+            } catch (_: Exception) {
+            }
+            insets
+        }
+        web.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            val webView = v as? WebView ?: return@addOnLayoutChangeListener
+            if (!edgeWebViews.contains(webView)) {
+                return@addOnLayoutChangeListener
+            }
+            val lp = webView.layoutParams as? ViewGroup.MarginLayoutParams ?: return@addOnLayoutChangeListener
+            if (lp.leftMargin != 0 || lp.topMargin != 0 || lp.rightMargin != 0) {
+                scheduleEdgeApply()
+            }
+        }
+        try {
+            web.requestApplyInsets()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun applyEdgeMargins(web: WebView) {
+        val activity = PluginHost.activity ?: return
+        val bars = HostImpl.bars
+        val ime = HostImpl.ime
+        val lp = web.layoutParams as? ViewGroup.MarginLayoutParams
+        if (lp != null) {
+            val bottom = if (keyboardResize) maxOf(bars.bottom, ime.bottom) else bars.bottom
+            if (lp.leftMargin != 0 || lp.topMargin != 0 || lp.rightMargin != 0 || lp.bottomMargin != bottom) {
+                lp.setMargins(0, 0, 0, bottom)
+                web.layoutParams = lp
+            }
+        }
+        val density = activity.resources.displayMetrics.density.coerceAtLeast(0.1f)
+        fun css(px: Int): Double = Math.round((px / density) * 100.0) / 100.0
+        val json = JSONObject()
+            .put("top", css(bars.top))
+            .put("left", css(bars.left))
+            .put("right", css(bars.right))
+            .put("bottom", 0)
+            .toString()
+        if (json != safeAreaJson) {
+            safeAreaJson = json
+            try {
+                PluginHost.emit("dsnative", "safeArea", JSONObject(json))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun syncFullscreen(activity: Activity, force: Boolean = false) {
+        val landscape = activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        if (!force && lastFullscreenLandscape == landscape) {
+            return
+        }
+        lastFullscreenLandscape = landscape
+        try {
+            PluginHost.emit("dsnative", "fullscreen", JSONObject().put("landscape", landscape))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun applyEdgeToEdge() {
+        val activity = PluginHost.activity ?: return
+        if (Build.VERSION.SDK_INT >= 28) {
+            try {
+                val attrs = activity.window.attributes
+                val mode = if (Build.VERSION.SDK_INT >= 30) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+                if (attrs.layoutInDisplayCutoutMode != mode) {
+                    attrs.layoutInDisplayCutoutMode = mode
+                    activity.window.attributes = attrs
+                }
+            } catch (_: Exception) {
+            }
+        }
+        syncFullscreen(activity)
+        val id = mainWindowId
+        if (id == 0L) {
+            return
+        }
+        val window = HostImpl.windows[id] as? WebWindow ?: return
+        ensureEdgeWeb(window.web)
+        applyEdgeMargins(window.web)
     }
 
     private fun cacheDirsToClear(): List<File> {
@@ -374,13 +493,14 @@ class DsNativePlugin : MyGoPlugin {
             "installApk" -> installApk(args, reply)
             "canInstallApk" -> canInstallApk(reply)
             "openInstallSettings" -> openInstallSettings(reply)
-            "installBack" -> installBack(reply)
+            "installBack" -> installBack(args, reply)
             "legacyWebState" -> legacyWebState(reply)
             "legacyWebCleanup" -> io.execute { legacyWebCleanup(reply) }
             "capturePhoto" -> capturePhoto(args, reply)
             "pickFiles" -> pickFiles(args, reply)
             "pickImages" -> pickFiles(args, reply, imagesOnly = true)
             "pickerState" -> pickerState(reply)
+            "safeArea" -> reply.success(safeAreaJson)
             "setLocale" -> {
                 appLocale = args.optString("locale", "zh-CN").ifBlank { "zh-CN" }
                 reply.success(true)
@@ -453,6 +573,8 @@ class DsNativePlugin : MyGoPlugin {
                     lastImeCss = css
                     PluginHost.emit("dsnative", "imeHeight", css)
                 }
+                syncFullscreen(activity)
+                scheduleEdgeApply()
             } catch (_: Exception) {
             }
         }
@@ -486,6 +608,8 @@ class DsNativePlugin : MyGoPlugin {
                 )
             }
         }
+        syncFullscreen(activity, true)
+        applyEdgeToEdge()
     }
 
     private fun allowMixedContentForAppWindows() {
@@ -500,14 +624,19 @@ class DsNativePlugin : MyGoPlugin {
         }
     }
 
-    private fun installBack(reply: PluginReply) {
+    private fun installBack(args: JSONObject, reply: PluginReply) {
         val activity = PluginHost.activity
         if (activity == null) {
             reply.failure(PluginFailure("NoActivity", "activity not ready"))
             return
         }
+        val windowId = args.optInt("windowId", 0).toLong()
+        if (windowId > 0) {
+            mainWindowId = windowId
+        }
         installForActivity(activity)
         allowMixedContentForAppWindows()
+        applyEdgeToEdge()
         reply.success(null)
     }
 
@@ -1641,7 +1770,7 @@ class DsNativePlugin : MyGoPlugin {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, name)
                 put(MediaStore.Downloads.MIME_TYPE, mime)
-                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/deeplink")
             }
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("insert failed")
@@ -1650,8 +1779,10 @@ class DsNativePlugin : MyGoPlugin {
             } ?: throw IllegalStateException("open output failed")
         } else {
             @Suppress("DEPRECATION")
-            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            dir.mkdirs()
+            val dir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                "deeplink",
+            ).apply { mkdirs() }
             val target = File(dir, name)
             file.copyTo(target, overwrite = true)
             MediaScannerConnection.scanFile(ctx, arrayOf(target.absolutePath), arrayOf(mime), null)
@@ -1673,6 +1804,7 @@ class DsNativePlugin : MyGoPlugin {
                     io.execute {
                         try {
                             writeDownloadFile(file, name, mime)
+                            toastShare(tr("已保存到 下载/deeplink", "Saved to Downloads/deeplink"))
                             reply.success(null)
                         } catch (e: Exception) {
                             reply.failure(PluginFailure("Failed", e.message ?: tr("保存失败", "Save failed")))
@@ -1687,6 +1819,7 @@ class DsNativePlugin : MyGoPlugin {
         }
         try {
             writeDownloadFile(file, name, mime)
+            toastShare(tr("已保存到 下载/deeplink", "Saved to Downloads/deeplink"))
             reply.success(null)
         } catch (e: Exception) {
             reply.failure(PluginFailure("Failed", e.message ?: tr("保存失败", "Save failed")))

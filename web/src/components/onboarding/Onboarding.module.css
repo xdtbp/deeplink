@@ -7,7 +7,8 @@
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  padding: 24px;
+  padding: calc(24px + var(--ds-safe-top)) calc(24px + var(--ds-safe-right))
+    calc(24px + var(--ds-safe-bottom)) calc(24px + var(--ds-safe-left));
   background: var(--dsw-alias-bg-base);
 }
 
@@ -492,9 +493,9 @@
 .bottomBar {
   position: fixed;
   z-index: 1002;
-  right: 20px;
-  bottom: 24px;
-  left: 20px;
+  right: calc(20px + var(--ds-safe-right));
+  bottom: calc(24px + var(--ds-safe-bottom));
+  left: calc(20px + var(--ds-safe-left));
   display: flex;
   align-items: center;
   justify-content: space-between;

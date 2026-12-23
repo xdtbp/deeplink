@@ -78,8 +78,9 @@
   align-items: center;
   flex-shrink: 0;
   box-sizing: border-box;
-  height: 60px;
-  padding: 0 8px 0 14px;
+  height: calc(60px + var(--ds-safe-top));
+  padding: var(--ds-safe-top) calc(8px + var(--ds-safe-right)) 0
+    calc(14px + var(--ds-safe-left));
   border-bottom: 1px solid var(--dsw-alias-border-l2);
 }
 
@@ -101,7 +102,8 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 8px;
+  padding: 8px calc(8px + var(--ds-safe-right)) calc(8px + var(--ds-safe-bottom))
+    calc(8px + var(--ds-safe-left));
   scrollbar-color: var(--scroll-color) transparent;
 }
 

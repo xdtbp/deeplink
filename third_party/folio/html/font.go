@@ -1,0 +1,498 @@
+package html
+
+import (
+	"strings"
+	"sync"
+
+	"github.com/gen2brain/folio/font"
+)
+
+// The three kinds of face the base fourteen substitute for.
+const (
+	familySerif = iota
+	familySans
+	familyMono
+)
+
+// genericFamilies maps a family name onto one of the three kinds of face.
+var genericFamilies = map[string]int{
+	"serif":              familySerif,
+	"ui-serif":           familySerif,
+	"cursive":            familySerif,
+	"fantasy":            familySerif,
+	"times":              familySerif,
+	"times new roman":    familySerif,
+	"timesnewroman":      familySerif,
+	"georgia":            familySerif,
+	"garamond":           familySerif,
+	"palatino":           familySerif,
+	"palatino linotype":  familySerif,
+	"book antiqua":       familySerif,
+	"century schoolbook": familySerif,
+	"cambria":            familySerif,
+	"constantia":         familySerif,
+	"minion pro":         familySerif,
+	"charter":            familySerif,
+	"caslon":             familySerif,
+	"baskerville":        familySerif,
+	"bookman":            familySerif,
+	"new york":           familySerif,
+
+	"sans-serif":       familySans,
+	"sans serif":       familySans,
+	"ui-sans-serif":    familySans,
+	"system-ui":        familySans,
+	"-apple-system":    familySans,
+	"helvetica":        familySans,
+	"helvetica neue":   familySans,
+	"arial":            familySans,
+	"arial unicode ms": familySans,
+	"verdana":          familySans,
+	"tahoma":           familySans,
+	"calibri":          familySans,
+	"candara":          familySans,
+	"segoe ui":         familySans,
+	"trebuchet ms":     familySans,
+	"lucida sans":      familySans,
+	"lucida grande":    familySans,
+	"gill sans":        familySans,
+	"futura":           familySans,
+	"optima":           familySans,
+	"avenir":           familySans,
+	"roboto":           familySans,
+	"open sans":        familySans,
+
+	"monospace":        familyMono,
+	"ui-monospace":     familyMono,
+	"courier":          familyMono,
+	"courier new":      familyMono,
+	"consolas":         familyMono,
+	"menlo":            familyMono,
+	"monaco":           familyMono,
+	"andale mono":      familyMono,
+	"lucida console":   familyMono,
+	"dejavu sans mono": familyMono,
+	"liberation mono":  familyMono,
+}
+
+// base14 names the substitute for a kind of face at a weight and a slant.
+var base14 = [3][4]string{
+	familySerif: {"Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic"},
+	familySans:  {"Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"},
+	familyMono:  {"Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique"},
+}
+
+// face is a font program at a size.
+type face struct {
+	prog *font.Font
+	m    *faceMetrics
+	size float32
+	// track is the letter-spacing added after every character.
+	track float32
+	// bold and italic are the style asked for, for looking up a fallback.
+	bold, italic bool
+	// vertical is a face set down the line; orient turns a character there.
+	vertical bool
+	orient   Orientation
+}
+
+// faceMetrics is a program's em box and ASCII advances, computed once.
+type faceMetrics struct {
+	ascent, descent float32
+	ascii           [128]glyph
+	space           float32
+	upem            float32
+	once            sync.Once
+	prog            *font.Font
+	// mu guards glyphs, the cached look-ups above ASCII.
+	mu     sync.RWMutex
+	glyphs map[rune]glyph
+	// runMu guards runs, the cached shaped runs.
+	runMu sync.RWMutex
+	runs  map[shapeKey][]font.Glyph
+}
+
+// glyph is a glyph index and its advance in text space.
+type glyph struct {
+	gid int32
+	adv float32
+}
+
+var faceCache sync.Map
+
+func metricsOf(prog *font.Font) *faceMetrics {
+	if v, ok := faceCache.Load(prog); ok {
+		return v.(*faceMetrics)
+	}
+	m := &faceMetrics{prog: prog}
+	v, _ := faceCache.LoadOrStore(prog, m)
+	m = v.(*faceMetrics)
+	m.once.Do(m.fill)
+	return m
+}
+
+func (m *faceMetrics) fill() {
+	m.upem = float32(m.prog.UnitsPerEm)
+	if m.upem <= 0 {
+		m.upem = 1000
+	}
+	m.ascent, m.descent = m.prog.Ascent, m.prog.Descent
+	if m.ascent <= 0 {
+		m.ascent = 0.88
+	}
+	if m.descent >= 0 {
+		m.descent = -0.25
+	}
+	for r := range rune(128) {
+		m.ascii[r] = m.read(r)
+	}
+	m.space = m.ascii[' '].adv
+}
+
+// read looks a character up in the program, in text space of one unit an em.
+func (m *faceMetrics) read(r rune) glyph {
+	gid := m.prog.GIDForRune(r)
+	if gid <= 0 {
+		return glyph{gid: -1}
+	}
+	return glyph{gid: int32(gid), adv: m.prog.Advance(gid) / m.upem}
+}
+
+// glyph is the cached look-up of r.
+func (m *faceMetrics) glyph(r rune) glyph {
+	if r >= 0 && r < 128 {
+		return m.ascii[r]
+	}
+	m.mu.RLock()
+	g, ok := m.glyphs[r]
+	m.mu.RUnlock()
+	if ok {
+		return g
+	}
+	g = m.read(r)
+	m.mu.Lock()
+	if m.glyphs == nil {
+		m.glyphs = make(map[rune]glyph)
+	}
+	m.glyphs[r] = g
+	m.mu.Unlock()
+	return g
+}
+
+// has reports whether the program can draw a character at all.
+func (m *faceMetrics) has(r rune) bool { return m.glyph(r).gid > 0 }
+
+func (m *faceMetrics) advance(r rune) float32 {
+	if g := m.glyph(r); g.gid > 0 {
+		return g.adv
+	}
+	if wide(r) {
+		return 1
+	}
+	return m.space
+}
+
+// styleFace picks the face a style asks for: the book's own, then the machine's, then the base fourteen.
+func styleFace(s *Style, set *fontSet) face {
+	bold, italic := s.FontWeight >= 600, s.FontStyle != StyleNormal
+	prog := set.pick(s.FontFamily, bold, italic)
+	var m *faceMetrics
+	if prog != nil {
+		m = set.doc.metricsOf(prog)
+	} else {
+		prog = namedFont(s.FontFamily, bold, italic)
+	}
+	if prog == nil {
+		kind := familySerif
+		for _, name := range s.FontFamily {
+			if k, ok := genericFamilies[foldFamily(name)]; ok {
+				kind = k
+				break
+			}
+		}
+		slot := 0
+		if bold {
+			slot |= 1
+		}
+		if italic {
+			slot |= 2
+		}
+		prog = font.Standard(base14[kind][slot])
+	}
+	if m == nil {
+		m = metricsOf(prog)
+	}
+	return face{prog: prog, m: m, size: s.FontSize,
+		track: s.LetterSpacing, bold: bold, italic: italic,
+		vertical: s.Writing.Vertical(), orient: s.Orient}
+}
+
+// namedKey is the cache key of a resolved family list.
+type namedKey struct {
+	families     string
+	bold, italic bool
+}
+
+var (
+	namedMu    sync.Mutex
+	namedCache = map[namedKey]*font.Font{}
+)
+
+// maxNamed bounds the family lists namedCache remembers.
+const maxNamed = 4096
+
+// namedFont is the first family named that the machine has, or nil; generic families are left to the base fourteen.
+func namedFont(families []string, bold, italic bool) *font.Font {
+	if len(families) == 0 {
+		return nil
+	}
+	key := namedKey{strings.Join(families, ","), bold, italic}
+	namedMu.Lock()
+	f, ok := namedCache[key]
+	namedMu.Unlock()
+	if ok {
+		return f
+	}
+	var found *font.Font
+	for _, name := range families {
+		if _, generic := genericFamilies[foldFamily(name)]; generic {
+			break
+		}
+		if f := font.SystemFont(name, bold, italic); f != nil {
+			found = f
+			break
+		}
+	}
+	namedMu.Lock()
+	if len(namedCache) >= maxNamed {
+		clear(namedCache)
+	}
+	namedCache[key] = found
+	namedMu.Unlock()
+	return found
+}
+
+func foldFamily(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
+
+// fallbackFace is a face for a character f cannot draw.
+func fallbackFace(f face, r rune) face {
+	prog := font.Fallback(r, f.bold, f.italic)
+	if prog == nil {
+		return face{}
+	}
+	f.prog, f.m = prog, metricsOf(prog)
+	return f
+}
+
+// smallCapsFace is the face the lower case of a small caps run is drawn with.
+func smallCapsFace(f face) face {
+	f.size *= smallCapsScale
+	return f
+}
+
+// smallCapsScale is the size of a synthesised small capital relative to a capital.
+const smallCapsScale = 0.8
+
+// width is the advance of a run of text.
+func (f face) width(s string) float32 {
+	if gs, ok := f.shape(s, false); ok {
+		w := float32(0)
+		for _, g := range gs {
+			w += float32(g.XAdvance)
+		}
+		return w*f.prog.Matrix.A*f.size + float32(len(gs))*f.track
+	}
+	w, n := float32(0), 0
+	for _, r := range s {
+		w += f.m.advance(r)
+		n++
+	}
+	return w*f.size + float32(n)*f.track
+}
+
+// shape runs the text through the font's layout tables; plain text is measured a character at a time.
+func (f face) shape(s string, rtl bool) ([]font.Glyph, bool) {
+	if f.prog == nil || f.m == nil || f.vertical || !f.prog.Shaped() || !font.NeedsShaping(s) {
+		return nil, false
+	}
+	key := shapeKey{s: s, rtl: rtl}
+	f.m.runMu.RLock()
+	gs, ok := f.m.runs[key]
+	f.m.runMu.RUnlock()
+	if ok {
+		return gs, true
+	}
+	gs = f.prog.Shape([]rune(s), rtl)
+	f.m.runMu.Lock()
+	if f.m.runs == nil {
+		f.m.runs = map[shapeKey][]font.Glyph{}
+	}
+	if len(f.m.runs) >= maxShapedRuns {
+		clear(f.m.runs)
+	}
+	f.m.runs[key] = gs
+	f.m.runMu.Unlock()
+	return gs, true
+}
+
+// shapeKey is one run a face has shaped.
+type shapeKey struct {
+	s   string
+	rtl bool
+}
+
+// maxShapedRuns bounds the shaped runs a face caches.
+const maxShapedRuns = 1 << 14
+
+// advance is the advance of r along its line, the em for an upright character in vertical text.
+func (f face) advance(r rune) float32 {
+	if f.standsUp(r) {
+		return f.size + f.track
+	}
+	return f.m.advance(r)*f.size + f.track
+}
+
+// standsUp reports a character drawn upright in vertical text.
+func (f face) standsUp(r rune) bool {
+	if !f.vertical {
+		return false
+	}
+	switch f.orient {
+	case OrientUpright:
+		return true
+	case OrientSideways:
+		return false
+	}
+	return lbLookup(r)&lbIsUpright != 0
+}
+
+// gid is the glyph a character is drawn with, and -1 when the face has none.
+func (f face) gid(r rune) int { return int(f.m.glyph(r).gid) }
+
+// ascent and descent are the extent of the face either side of the baseline.
+func (f face) ascent() float32  { return f.m.ascent * f.size }
+func (f face) descent() float32 { return -f.m.descent * f.size }
+
+// xHeight, subOffset and superOffset come from the program, or a fraction of the em when it has none.
+func (f face) xHeight() float32 { return f.metric(f.prog.XHeight, 0.5) }
+
+func (f face) subOffset() float32 { return f.metric(f.prog.SubOffset, 0.1) }
+
+func (f face) superOffset() float32 { return f.metric(f.prog.SuperOffset, 0.35) }
+
+func (f face) metric(v, def float32) float32 {
+	if f.prog == nil || v <= 0 {
+		return def * f.size
+	}
+	return v * f.size
+}
+
+// fontSet are the faces the @font-face rules of a part's sheets declare.
+type fontSet struct {
+	doc   *Document
+	faces map[string][]FontFace
+}
+
+// newFontSet collects the faces the sheets declare; a family declared twice resolves to the last.
+func newFontSet(d *Document, sheets []*Stylesheet) *fontSet {
+	var set *fontSet
+	for _, s := range sheets {
+		for _, f := range s.Faces {
+			key := foldFamily(f.Family)
+			if key == "" {
+				continue
+			}
+			if set == nil {
+				set = &fontSet{doc: d, faces: map[string][]FontFace{}}
+			}
+			set.faces[key] = append(set.faces[key], f)
+		}
+	}
+	return set
+}
+
+// pick returns the book's face for the first named family it has, or nil.
+func (s *fontSet) pick(families []string, bold, italic bool) *font.Font {
+	if s == nil {
+		return nil
+	}
+	for _, name := range families {
+		if prog := s.find(name, bold, italic); prog != nil {
+			return prog
+		}
+	}
+	return nil
+}
+
+// find returns the book's face for a family at a weight and slant, or nil.
+func (s *fontSet) find(family string, bold, italic bool) *font.Font {
+	list := s.faces[foldFamily(family)]
+	if len(list) == 0 {
+		return nil
+	}
+	want := 400
+	if bold {
+		want = 700
+	}
+	best, score := -1, -1
+	for i, f := range list {
+		v := 1000 - abs(f.Weight-want)
+		if f.Italic == italic {
+			v += 500
+		}
+		if v > score {
+			best, score = i, v
+		}
+	}
+	for _, src := range list[best].Src {
+		if prog := s.doc.embeddedFont(src); prog != nil {
+			return prog
+		}
+	}
+	return nil
+}
+
+func abs(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// metricsOf is the metrics of a font the book brings, cached on the document.
+func (d *Document) metricsOf(prog *font.Font) *faceMetrics {
+	d.fontMu.Lock()
+	m, ok := d.metrics[prog]
+	if !ok {
+		m = &faceMetrics{prog: prog}
+		if d.metrics == nil {
+			d.metrics = map[*font.Font]*faceMetrics{}
+		}
+		d.metrics[prog] = m
+	}
+	d.fontMu.Unlock()
+	m.once.Do(m.fill)
+	return m
+}
+
+// embeddedFont parses a font program the book carries, once per path.
+func (d *Document) embeddedFont(path string) *font.Font {
+	d.fontMu.Lock()
+	if prog, ok := d.fonts[path]; ok {
+		d.fontMu.Unlock()
+		return prog
+	}
+	d.fontMu.Unlock()
+
+	var prog *font.Font
+	if b, err := d.Read(path); err == nil {
+		prog, _ = font.Parse(b)
+	}
+	d.fontMu.Lock()
+	if d.fonts == nil {
+		d.fonts = map[string]*font.Font{}
+	}
+	d.fonts[path] = prog
+	d.fontMu.Unlock()
+	return prog
+}

@@ -7,6 +7,7 @@ import { resolveStorageUrl } from '../../services/relayFiles.js'
 import { isImageAttachment } from '../../utils/fileType.js'
 import { fetchRemoteBlob } from '../../services/remoteFiles.js'
 import { downloadFileUrl } from '../../services/fileDownload.js'
+import { openFilePreview, previewModeForFile } from '../../services/filePreview.js'
 import { showToast } from '../base/toastState.js'
 import type { FileAttachment } from '../../services/chat/types.js'
 import { IconPhotoErrorFill20, IconRefreshOutline16 } from '../base/icons.js'
@@ -285,6 +286,7 @@ export const MessageFile = ({
     )
   }
 
+  const previewable = previewModeForFile(file.name, file.mimeType || fetchedMime) !== 'none'
   return (
     <FileCard
       name={file.name}
@@ -293,7 +295,23 @@ export const MessageFile = ({
       error={errorText}
       onRetry={retry ?? undefined}
       nodeRef={setNode}
-      onOpen={url && !upload ? () => void downloadMessageFile(file, url) : undefined}
+      onOpen={
+        url && !upload
+          ? () => {
+              if (previewable) {
+                openFilePreview({
+                  name: file.name,
+                  mime: file.mimeType || fetchedMime,
+                  url,
+                })
+                return
+              }
+              void downloadMessageFile(file, url)
+            }
+          : undefined
+      }
+      onDownload={url ? () => void downloadMessageFile(file, url) : undefined}
+      downloadLabel={t('downloadFile')}
     />
   )
 }

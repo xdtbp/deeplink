@@ -69,17 +69,20 @@ html:not([data-desktop-mode]) {
   }
 }
 
-/* 安全区：原生壳里系统栏/手势条由 MainActivity 内边距处理，
-   CSS 再吃 env() 就会双重让位——某些 ROM（vivo）在没配 viewport-fit=cover
-   时也返回非 0 的 safe-area，把输入框顶得离底边很远。 */
+/* 安全区：网页版用 env()；原生壳里底边仍由原生内边距处理，其余边由原生把
+   状态栏/挖孔 inset 写入 CSS 变量，避免某些 ROM 的 env() 双重让位。 */
 :root {
   --ds-safe-top: env(safe-area-inset-top, 0px);
   --ds-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --ds-safe-left: env(safe-area-inset-left, 0px);
+  --ds-safe-right: env(safe-area-inset-right, 0px);
 }
 
 html[data-ds-native] {
   --ds-safe-top: 0px;
   --ds-safe-bottom: 0px;
+  --ds-safe-left: 0px;
+  --ds-safe-right: 0px;
 }
 
 /* 禁止框选的界面区域：侧边栏、用量信息、设置界面；输入控件仍允许选择复制 */

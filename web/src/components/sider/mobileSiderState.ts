@@ -1,7 +1,14 @@
 import { create } from 'zustand'
 
-/** 抽屉宽度，与 `.mobile` 侧边栏宽度保持一致 */
+/** 抽屉基础宽度；实际宽度会加上左侧安全区，保持内容宽度不变 */
 export const SIDER_WIDTH = 300
+
+/** 当前抽屉实际宽度（基础宽度 + left 安全区） */
+export const mobileSiderWidth = (): number => {
+  const sider = drawerEl?.firstElementChild as HTMLElement | null
+  const width = sider ? parseFloat(getComputedStyle(sider).width) : Number.NaN
+  return Number.isFinite(width) && width > 1 ? width : SIDER_WIDTH
+}
 
 /** 松手判定阈值：拉出超过 18% 即展开，手感更轻 */
 export const SETTLE_RATIO = 0.18
@@ -101,8 +108,9 @@ const paint = (value: number, animate: boolean) => {
     if (drawerEl.style.willChange !== 'transform') {
       drawerEl.style.willChange = 'transform'
     }
+    const width = mobileSiderWidth()
     if (valueChanged || !drawerEl.style.transform) {
-      drawerEl.style.transform = `translateX(${value - SIDER_WIDTH}px)`
+      drawerEl.style.transform = `translateX(${value - width}px)`
     }
     if (lastPointerDragging !== !animate) {
       lastPointerDragging = !animate
@@ -114,7 +122,7 @@ const paint = (value: number, animate: boolean) => {
     }
     // 只有液体玻璃模式会读取进度变量，普通模式下跳过，避免每帧样式重算
     if (document.documentElement.hasAttribute('data-liquid-glass')) {
-      const progress = Math.min(1, Math.max(0, value / SIDER_WIDTH))
+      const progress = Math.min(1, Math.max(0, value / width))
       const rounded = Math.round(progress * 1000) / 1000
       if (rounded !== lastProgress) {
         lastProgress = rounded
@@ -171,7 +179,7 @@ export const openMobileSider = () => {
     active.blur()
   }
   useMobileSider.setState({ open: true, drag: null, dragging: false, closing: false })
-  paint(SIDER_WIDTH, true)
+  paint(mobileSiderWidth(), true)
 }
 
 /** 立即收起抽屉（不播动画）：界面引导切换场景时用，避免拖动整屏造成抽搐 */
@@ -189,7 +197,7 @@ export const snapMobileSiderClosed = () => {
   useMobileSider.setState({ open: false, drag: null, dragging: false, closing: false })
   if (drawerEl) {
     drawerEl.style.transition = 'none'
-    drawerEl.style.transform = `translateX(${-SIDER_WIDTH}px)`
+    drawerEl.style.transform = `translateX(${-mobileSiderWidth()}px)`
     drawerEl.style.willChange = ''
     drawerEl.style.setProperty('--sider-p', '0')
     delete drawerEl.dataset.dragging
@@ -244,7 +252,7 @@ export const beginSiderDrag = () => {
 
 /** 拖动中：只写两个元素的 transform，同一帧内合并多次事件 */
 export const applySiderDrag = (value: number) => {
-  const next = Math.min(SIDER_WIDTH, Math.max(0, value))
+  const next = Math.min(mobileSiderWidth(), Math.max(0, value))
   liveOffset = next
   pendingPaint = next
   if (!paintRaf) {

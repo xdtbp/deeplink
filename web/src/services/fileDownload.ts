@@ -6,8 +6,8 @@
 import { translate } from '../i18n/index.js'
 
 type SaveBridge = {
-  saveFile?: (base64: string, name: string, mime: string) => void
-  saveImageToAlbum?: (base64: string, name: string) => boolean
+  saveFile?: (base64: string, name: string, mime: string) => boolean
+  saveImageToAlbum?: (base64: string, name: string, mime?: string) => boolean
 }
 
 const bridge = (): SaveBridge | undefined =>
@@ -61,20 +61,37 @@ const anchorDownload = (blob: Blob, name: string) => {
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 
+const IMAGE_EXT: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/bmp': '.bmp',
+  'image/heic': '.heic',
+  'image/heif': '.heif',
+}
+
 export const saveBlob = async (blob: Blob, name: string, mime = ''): Promise<void> => {
-  const safeName = safeFileName(name)
+  let safeName = safeFileName(name)
   const api = bridge()
   const isImage =
     blob.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(safeName)
+  if (isImage && !/\.[a-z0-9]{1,8}$/i.test(safeName)) {
+    const ext = IMAGE_EXT[(blob.type || mime).toLowerCase().split(';')[0]] || '.png'
+    safeName += ext
+  }
+  const resolvedMime = mime || blob.type || ''
   // 图片统一直接存系统相册，不弹保存位置选择器
   if (api?.saveImageToAlbum && isImage) {
-    if (api.saveImageToAlbum(await blobToBase64(blob), safeName) === false) {
+    if (api.saveImageToAlbum(await blobToBase64(blob), safeName, resolvedMime) === false) {
       throw new Error(translate('imageSaveFailed'))
     }
     return
   }
   if (api?.saveFile) {
-    api.saveFile(await blobToBase64(blob), safeName, mime || blob.type || '')
+    if (api.saveFile(await blobToBase64(blob), safeName, resolvedMime) === false) {
+      throw new Error(translate('downloadFailed'))
+    }
     return
   }
   try {

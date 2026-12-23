@@ -933,8 +933,11 @@ html:not([data-desktop-mode]) {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: calc(16px + var(--ds-safe-top)) calc(16px + var(--ds-safe-right))
+    calc(16px + var(--ds-safe-bottom)) calc(16px + var(--ds-safe-left));
   background: rgba(0, 0, 0, 0.92);
+  touch-action: none;
+  overscroll-behavior: contain;
   animation: previewFade 0.16s ease;
 }
 
@@ -949,7 +952,7 @@ html:not([data-desktop-mode]) {
 .previewClose {
   position: absolute;
   top: calc(var(--ds-safe-top) + 12px);
-  right: 16px;
+  right: calc(var(--ds-safe-right) + 16px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -969,7 +972,7 @@ html:not([data-desktop-mode]) {
 
 .previewEdit {
   position: absolute;
-  right: 20px;
+  right: calc(var(--ds-safe-right) + 20px);
   bottom: calc(var(--ds-safe-bottom) + 24px);
   height: 48px;
   padding: 0 28px;

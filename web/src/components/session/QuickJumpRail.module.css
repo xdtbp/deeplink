@@ -1,7 +1,7 @@
 .rail {
   position: absolute;
   top: 50%;
-  right: 6px;
+  right: calc(6px + var(--ds-safe-right));
   z-index: 25;
   display: flex;
   align-items: center;

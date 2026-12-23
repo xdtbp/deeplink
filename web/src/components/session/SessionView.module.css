@@ -9,8 +9,9 @@
   display: flex;
   align-items: center;
   flex-shrink: 0;
-  height: 60px;
-  padding: 12px 18px 0;
+  height: calc(60px + var(--ds-safe-top));
+  padding: calc(12px + var(--ds-safe-top)) calc(18px + var(--ds-safe-right)) 0
+    calc(18px + var(--ds-safe-left));
   box-sizing: border-box;
   background: var(--dsw-alias-bg-base);
   user-select: none;
@@ -88,9 +89,9 @@ html:not([data-desktop-mode]) {
     width: var(
       --composer-visible-width,
       min(
-        calc(var(--message-list-max-width) - 64px),
+        calc(var(--message-list-max-width) - 64px - var(--ds-safe-left) - var(--ds-safe-right)),
         var(--composer-max-width, 916px),
-        calc(100% - 2 * var(--chat-page-margin))
+        calc(100% - 2 * var(--chat-page-margin) - var(--ds-safe-left) - var(--ds-safe-right))
       )
     );
   }

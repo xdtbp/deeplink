@@ -190,7 +190,9 @@ func nativeBridgeDispatch(method string, args []json.RawMessage) (any, error) {
 	case "ping":
 		return "pong", nil
 	case "app.version":
-		return "2.0.2", nil
+		return "2.0.3", nil
+	case "app.safeArea":
+		return runtimeBridge.AppSafeArea(), nil
 	case "app.setEventMode":
 		return setNativeEventMode(bridgeBool(args, 0)), nil
 	case "accounts.list":
@@ -337,8 +339,7 @@ func nativeBridgeDispatch(method string, args []json.RawMessage) (any, error) {
 		runtimeBridge.FileClearTempCache(bridgeStr(args, 0))
 		return true, nil
 	case "file.saveFile":
-		go runtimeBridge.FileSaveFile(bridgeStr(args, 0), bridgeStr(args, 1), bridgeStr(args, 2))
-		return true, nil
+		return runtimeBridge.FileSaveFile(bridgeStr(args, 0), bridgeStr(args, 1), bridgeStr(args, 2)), nil
 	case "app.renderShareImage":
 		return runtimeBridge.AppRenderShareImage(bridgeStr(args, 0), bridgeStr(args, 1)), nil
 	case "picker.capturePhoto":
@@ -362,9 +363,9 @@ func nativeBridgeDispatch(method string, args []json.RawMessage) (any, error) {
 		runtimeBridge.ShareAbort()
 		return true, nil
 	case "file.saveImageToAlbum":
-		return runtimeBridge.FileSaveImageToAlbum(bridgeStr(args, 0), bridgeStr(args, 1)), nil
+		return runtimeBridge.FileSaveImageToAlbum(bridgeStr(args, 0), bridgeStr(args, 1), bridgeStr(args, 2)), nil
 	case "file.beginAlbum":
-		return runtimeBridge.FileBeginAlbum(bridgeStr(args, 0)), nil
+		return runtimeBridge.FileBeginAlbum(bridgeStr(args, 0), bridgeStr(args, 1)), nil
 	case "file.appendAlbum":
 		return runtimeBridge.FileAppendAlbum(bridgeStr(args, 0)), nil
 	case "file.endAlbum":
@@ -609,6 +610,18 @@ func serveNativeBridge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case "/preview/open":
+		runtimeBridge.PreviewOpen(w, r)
+	case "/preview/page":
+		runtimeBridge.PreviewPage(w, r)
+	case "/preview/doc":
+		runtimeBridge.PreviewDoc(w, r)
+	case "/preview/asset":
+		runtimeBridge.PreviewAsset(w, r)
+	case "/preview/content":
+		runtimeBridge.PreviewContent(w, r)
+	case "/preview/close":
+		runtimeBridge.PreviewClose(w, r)
 	case "/bridge.js":
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		_, _ = io.WriteString(w, bridgeScript)
@@ -888,9 +901,10 @@ func main() {
 	_ = mygo.Protocol.HandleFunc("bridge", serveNativeBridge)
 	setupNativePluginEvents()
 	runtimeBridge.loadSettings()
+	previewCleanupOrphans()
 	migrateLegacyNativeData()
 	migrateLegacyAsrModels()
-	nativeLogf("app", "DeepLink Go bridge starting version=2.0.2")
+	nativeLogf("app", "DeepLink Go bridge starting version=2.0.3")
 	mygo.App.WhenReady(func() {
 		syncNativeLocale()
 		pageOpts := mygo.PageOptions{}

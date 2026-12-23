@@ -36,7 +36,7 @@ export const SessionView = memo(function SessionView({
   const pageStyle = {
     '--chat-page-margin': `${pageMargin}px`,
     '--composer-visible-width':
-      'min(calc(var(--message-list-max-width) - 64px), var(--composer-max-width, 916px), calc(100% - 2 * var(--chat-page-margin)))',
+      'min(calc(var(--message-list-max-width) - 64px - var(--ds-safe-left) - var(--ds-safe-right)), var(--composer-max-width, 916px), calc(100% - 2 * var(--chat-page-margin) - var(--ds-safe-left) - var(--ds-safe-right)))',
   } as CSSProperties
   const title = session.title || t('untitledChat')
   // 菜单只列当前分支的提问：MessageList 渲染的也是 getVisibleMessages，

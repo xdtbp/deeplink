@@ -1,7 +1,7 @@
 .sheet {
   position: fixed;
   right: 20px;
-  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(20px + var(--ds-safe-bottom));
   z-index: 900;
   width: 352px;
   max-width: calc(var(--ds-layout-width, 100vw) - 24px);
