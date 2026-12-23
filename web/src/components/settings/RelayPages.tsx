@@ -24,6 +24,7 @@ import {
 } from '../../services/interfaceTargets.js'
 import type { InterfaceRef, ServiceKind } from '../../services/relay.js'
 import {
+  downloadLocalAsrModel,
   LOCAL_ASR_MODELS,
   LOCAL_SPEECH_VALUE,
   localAsrStatus,
@@ -213,6 +214,15 @@ export const RelayEditPage = ({
   const [status, setStatus] = useState('')
   // 新增时先固定一个 id：保存与测试要写回同一条记录
   const idRef = useRef(server?.id ?? createId())
+  const aliveRef = useRef(true)
+  const closingRef = useRef(closing)
+  closingRef.current = closing
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+    }
+  }, [])
 
   const draft = (): RelayServer => ({
     id: idRef.current,
@@ -232,8 +242,10 @@ export const RelayEditPage = ({
       return
     }
     setBusy(true)
-    saveServer(target)
     const result = await testRelay(target)
+    if (!aliveRef.current || closingRef.current) {
+      return
+    }
     setBusy(false)
     setStatus(result.message)
   }
@@ -245,10 +257,13 @@ export const RelayEditPage = ({
       return
     }
     setBusy(true)
-    saveServer(target)
     const result = await testRelay(target)
+    if (!aliveRef.current || closingRef.current) {
+      return
+    }
     setBusy(false)
     if (result.ok) {
+      saveServer(target)
       showToast({ key: 'relaySaved' })
       onBack()
     } else {
@@ -259,7 +274,11 @@ export const RelayEditPage = ({
   return (
     <SubPage
       title={server ? t('relayEditTitle') : t('relayAddTitle')}
-      onBack={onBack}
+      onBack={() => {
+        if (!busy) {
+          onBack()
+        }
+      }}
       closing={closing}
       zIndex={zIndex}
       action={
@@ -387,7 +406,17 @@ export const RoutesPage = ({
 
   const selectLocalAsrModel = (modelId: string) => {
     setLocalAsrModel(modelId)
-    setAsrStatus(localAsrStatus(modelId))
+    const status = localAsrStatus(modelId)
+    setAsrStatus(status)
+    if (localAsrSupported() && !status.ready && !status.downloading) {
+      downloadLocalAsrModel(modelId)
+      setAsrStatus((prev) => ({
+        ...prev,
+        downloading: true,
+        progress: 0,
+        error: undefined,
+      }))
+    }
   }
 
   const updateRefs = (kind: ServiceKind, refs: InterfaceRef[]) => {
@@ -505,7 +534,7 @@ export const RoutesPage = ({
                   value={localAsrModel}
                   options={LOCAL_ASR_MODELS.map((model) => ({
                     value: model.id,
-                    label: model.label,
+                    label: t(model.labelKey),
                   }))}
                   onChange={selectLocalAsrModel}
                 />
@@ -519,9 +548,26 @@ export const RoutesPage = ({
                   : asrStatus.downloading
                     ? t('localAsrDownloading')
                     : asrStatus.error
-                      ? `${t('localAsrNotReady')}（${asrStatus.error}）`
+                      ? `${t('localAsrNotReady')}: ${asrStatus.error}`
                       : t('localAsrNotReady')}
             </div>
+            {localAsrSupported() && !asrStatus.ready && !asrStatus.downloading ? (
+              <button
+                type="button"
+                className={styles.localAsrDownload}
+                onClick={() => {
+                  downloadLocalAsrModel(localAsrModel)
+                  setAsrStatus((prev) => ({
+                    ...prev,
+                    downloading: true,
+                    progress: 0,
+                    error: undefined,
+                  }))
+                }}
+              >
+                {t('localAsrDownloadModel')}
+              </button>
+            ) : null}
             {localAsrSupported() && asrStatus.downloading ? (
               <div className={styles.localAsrProgress}>
                 <div className={styles.localAsrProgressTrack}>

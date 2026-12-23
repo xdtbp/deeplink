@@ -6,7 +6,7 @@ import {
   estimateStorage,
   type StorageUsage,
 } from '../../services/chat/db.js'
-import { useChatStore } from '../../services/chat/store.js'
+import { clearLocalChatMemory } from '../../services/chat/store.js'
 import {
   clearNativeTempCache,
   clearNativeWebCache,
@@ -228,8 +228,8 @@ export const StoragePage = ({
     confirmRef.current.kind = null
     setBusy('local')
     try {
+      clearLocalChatMemory()
       await clearLocalChatData()
-      useChatStore.setState({ sessions: [], sessionCache: {}, activeId: null })
       await loadDevice()
       showToast({ key: 'storageClearLocalDone' })
     } finally {

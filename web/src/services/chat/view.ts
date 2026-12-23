@@ -183,7 +183,9 @@ const joinTextBlocks = (
 }
 
 export const buildReplyView = (reply: AssistantMessage, streaming: boolean): ReplyView => {
-  const replyBlocks = Array.isArray(reply.blocks) ? reply.blocks : []
+  const replyBlocks = Array.isArray(reply.blocks)
+    ? reply.blocks.filter((block) => block && typeof block === 'object')
+    : []
   const results = new Map<string, WebSearchToolResultBlock | WebFetchToolResultBlock>()
   for (const block of replyBlocks) {
     if (block.type === 'web_search_tool_result' || block.type === 'web_fetch_tool_result') {
@@ -199,7 +201,7 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
   let pendingText: { index: number; text: string; citations?: TextCitation[] }[] = []
 
   // 来源编号按搜索结果、打开的网页在回复中出现的顺序，与正文引用无关
-  for (const block of reply.blocks) {
+  for (const block of replyBlocks) {
     if (block.type !== 'server_tool_use') {
       continue
     }
@@ -216,7 +218,7 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
     } else if (
       result?.type === 'web_fetch_tool_result' &&
       result.content.type === 'web_fetch_result' &&
-      block.kind === 'deep_search'
+      (block.kind === 'deep_search' || block.kind === 'read_link')
     ) {
       registry.add(result.content.url, result.content.content.title, result.content.published_at)
     }
@@ -234,6 +236,9 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
   }
 
   replyBlocks.forEach((block, index) => {
+    if (!block || typeof block !== 'object') {
+      return
+    }
     // 模板统一由 describeReply 展示，不能混入模型正文或工具步骤前的说明文字。
     if (block.type === 'text' && block.isTemplate) {
       return

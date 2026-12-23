@@ -1,3 +1,4 @@
+import { translate } from '../../i18n/index.js'
 import { API_ORIGIN, request } from './client.js'
 import { resolveAuth } from './auth.js'
 import { authForInterface, resolveServiceRefs } from '../interfaceTargets.js'
@@ -5,8 +6,8 @@ import { authForInterface, resolveServiceRefs } from '../interfaceTargets.js'
 /** 清理 OCR 逐页输出中的 ref / box 坐标标记，只保留识别出的文字 */
 const cleanOcrText = (text: string): string =>
   text
+    .replace(/<｜(?:ref|box)｜>\s*\[\[[^\]]*\]\]/g, '')
     .replace(/<｜\/?(ref|box)｜>/g, '')
-    .replace(/<｜box｜>\[\[[^\]]*\]\]/g, '')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
@@ -42,7 +43,7 @@ export const ocrImage = async (
   signal?: AbortSignal
 ): Promise<string> => {
   const auths = await ocrAuths(apiKey)
-  let lastError: unknown = new Error('没有可用的 OCR 接口')
+  let lastError: unknown = new Error(translate('noOcrInterface'))
   for (const auth of auths) {
     if (signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError')
@@ -62,7 +63,7 @@ export const ocrImage = async (
       try {
         body = JSON.parse(raw) as OcrResponse
       } catch {
-        throw new Error('OCR 返回格式无效')
+        throw new Error(translate('ocrInvalidResponse'))
       }
       if (body.error?.message) {
         throw new Error(body.error.message)

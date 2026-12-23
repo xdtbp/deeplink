@@ -269,6 +269,7 @@ const SettingsContent = () => {
         title={t('settings')}
         closable
         noSelect
+        backClose={false}
         className={styles.dialog}
         mainClassName={styles.dialogMain}
         mainProps={{
@@ -1182,7 +1183,9 @@ const ModelSetting = () => {
   if (!isLocal) {
     const options = serverModels?.dsChat
       ? [{ value: serverModels.dsChat.id, label: serverModels.dsChat.name }]
-      : (serverModels?.items ?? []).map((item) => ({ value: item.id, label: item.name }))
+      : (serverModels?.items ?? [])
+          .filter((item) => item.available !== false)
+          .map((item) => ({ value: item.id, label: item.name }))
     if (options.length === 0) {
       const status: Status = serverModels?.loading
         ? { key: 'settingsModelLoading' }

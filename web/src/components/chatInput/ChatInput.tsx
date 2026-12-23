@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -36,8 +37,8 @@ import {
 import { useIsMobile } from '../../app/viewport.js'
 import { getRootZoom, hasStandardZoom } from '../../utils/layoutViewport.js'
 import { useRelay } from '../../services/relay.js'
-import { isFlashLikeModel } from '../../services/relayModels.js'
-import { sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
+import { isFlashLikeModel, useRelayModels } from '../../services/relayModels.js'
+import { activeChatModel, sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
 import {
   addDraftFiles,
   EMPTY_DRAFT,
@@ -46,6 +47,7 @@ import {
   removeDraftAttachment,
   retryDraftAttachment,
   setDraftText,
+  syncDraftUploadsForActiveSource,
   useDrafts,
   type DraftAttachment,
 } from '../../services/chat/drafts.js'
@@ -54,6 +56,7 @@ import { IconButton } from '../base/IconButton.js'
 import { Tooltip } from '../base/Tooltip.js'
 import { ensureApiKey } from '../settings/settingsDialogState.js'
 import { useSources } from '../../services/client/sources.js'
+import { LOCAL_ACCOUNTS_EVENT } from '../../services/localAccounts.js'
 import { useGuide } from '../../services/guide.js'
 /** 发送前是否需要本地凭证：本地源要账号/API Key，中继 / DS 账号由中继侧鉴权 */
 const clientReady = () => useSources.getState().activeSource !== 'local' || ensureApiKey()
@@ -68,7 +71,14 @@ import {
 } from '../../services/photoCache.js'
 import { prepareUploadFile } from '../../services/imageCompress.js'
 import { ACCEPT, ACCEPTED_EXTS, useUploads } from '../../services/attachments.js'
-import { capturePhotoNative, hasNativeCamera, hasNativeFilePicker, pickFilesNative } from '../../services/nativePicker.js'
+import {
+  capturePhotoNative,
+  hasNativeCamera,
+  hasNativeFilePicker,
+  hasNativeGalleryPicker,
+  pickFilesNative,
+  pickImagesNative,
+} from '../../services/nativePicker.js'
 import { DraftAttachments } from './DraftAttachments.js'
 import { useVoiceInput } from './useVoiceInput.js'
 import { getComposerProximity, useComposerProximity } from '../../services/composerExpansion.js'
@@ -150,8 +160,35 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     (state) => sessionId !== null && Object.hasOwn(state.streaming, sessionId)
   )
   const thinking = useSettings((state) => state.thinking)
-  // 只有 Flash 系模型支持服务端工具（搜索 / 读链接），其它模型置灰并说明
-  const modelCannotSearch = !isFlashLikeModel(useSettings((state) => state.model))
+  const activeSource = useSources((state) => state.activeSource)
+  const settingModel = useSettings((state) => state.model)
+  const chatRelayId = useSettings((state) => state.chatRelayId)
+  const sourceModelSettings = useSettings((state) => state.sourceModels)
+  const sourceModelsState = useSources((state) => state.models)
+  const relayModelsState = useRelayModels((state) => state.byRelay)
+  const [localAccountsTick, setLocalAccountsTick] = useState(0)
+  useEffect(() => {
+    const sync = () => setLocalAccountsTick((value) => value + 1)
+    window.addEventListener(LOCAL_ACCOUNTS_EVENT, sync)
+    return () => window.removeEventListener(LOCAL_ACCOUNTS_EVENT, sync)
+  }, [])
+  useEffect(() => {
+    syncDraftUploadsForActiveSource()
+  }, [activeSource])
+  // 只有 Flash 系模型支持服务端工具（搜索 / 读链接），按当前源/账号实际模型判断
+  const modelForSearch = useMemo(
+    () => activeChatModel(),
+    [
+      activeSource,
+      settingModel,
+      chatRelayId,
+      sourceModelSettings,
+      sourceModelsState,
+      relayModelsState,
+      localAccountsTick,
+    ]
+  )
+  const modelCannotSearch = !isFlashLikeModel(modelForSearch)
   const importingHistory = useChatStore((state) => state.importingHistory)
   const isMobile = useIsMobile()
   const search = useSettings((state) => state.search)
@@ -177,6 +214,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
   const [inputMode, setInputMode] = useState<'text' | 'voice'>('text')
   // 关闭时先播收起动画再卸载
   const [panelClosing, setPanelClosing] = useState(false)
+  const panelClosingRef = useRef(false)
   const panelTimer = useRef<number | null>(null)
   const panelRaf = useRef(0)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -184,9 +222,10 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
   const panelVisibleRef = useRef(false)
   panelVisibleRef.current = showPanel
   const closePanel = useCallback(() => {
-    if (!panelVisibleRef.current) {
+    if (!panelVisibleRef.current || panelClosingRef.current) {
       return
     }
+    panelClosingRef.current = true
     const outer = panelRef.current
     const body = panelBodyRef.current
     if (outer) {
@@ -207,6 +246,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
       window.clearTimeout(panelTimer.current)
     }
     panelTimer.current = window.setTimeout(() => {
+      panelClosingRef.current = false
       const current = panelRef.current
       if (current) {
         current.style.transition = ''
@@ -334,8 +374,11 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     return () => window.clearTimeout(timer)
   }, [freshPhotos])
 
-  /** 最近照片在草稿里的文件名固定为 photo_<id>.jpg，用来判断是否已选中 */
+  /** 最近照片在草稿里的文件名以 photo_<id> 为基名；压缩改格式后会换扩展名 */
   const photoName = (id: string) => `photo_${id}.jpg`
+  const photoBaseName = (id: string) => `photo_${id}`
+  const isSamePhoto = (name: string, id: string) =>
+    name.replace(/\.[^.]+$/, '') === photoBaseName(id)
 
   /** 取相册原图并转成 File */
   const readRecentPhoto = async (id: string): Promise<File | null> => {
@@ -367,23 +410,45 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
    * 快捷相册支持多选：点一下即加入草稿并开始上传，再点一下取消并移除。
    * 选中态直接由草稿附件推导，删除缩略图后这里也会同步取消。
    */
+  const recentPhotoBusyRef = useRef<Set<string>>(new Set())
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
   const toggleRecentPhoto = async (id: string) => {
     if (useChatStore.getState().importingHistory || !clientReady()) {
       return
     }
     const current = getDraft(sessionId).attachments
-    const picked = current.find((item) => item.file.name === photoName(id))
+    const picked = current.find((item) => isSamePhoto(item.file.name, id))
     if (picked) {
       removeDraftAttachment(sessionId, picked.id)
       return
     }
-    const file = await readRecentPhoto(id)
+    if (recentPhotoBusyRef.current.has(id)) {
+      return
+    }
+    recentPhotoBusyRef.current.add(id)
+    let file: File | null = null
+    try {
+      file = await readRecentPhoto(id)
+    } finally {
+      recentPhotoBusyRef.current.delete(id)
+    }
+    if (!mountedRef.current || useChatStore.getState().importingHistory) {
+      return
+    }
     if (!file) {
       // 相册里存在已被删除的残留条目，缩略图还在但原图读不到
       showToast({ key: 'photoReadFailed' })
       return
     }
-    if (useChatStore.getState().importingHistory) {
+    // 等待读取期间可能已经被其他入口加入草稿，避免重复附件
+    if (getDraft(sessionId).attachments.some((item) => isSamePhoto(item.file.name, id))) {
       return
     }
     const error = addDraftFiles(sessionId, [file], useSettings.getState().apiKey ?? '')
@@ -419,17 +484,27 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     addFiles(files)
   }
 
-  const openNativePicker = async (mode: 'camera' | 'files') => {
+  const openNativePicker = async (mode: 'camera' | 'files' | 'gallery') => {
     if (pickerBusyRef.current) {
       return true
     }
-    if (mode === 'camera' ? !hasNativeCamera() : !hasNativeFilePicker()) {
+    const available =
+      mode === 'camera'
+        ? hasNativeCamera()
+        : mode === 'gallery'
+          ? hasNativeGalleryPicker()
+          : hasNativeFilePicker()
+    if (!available) {
       return false
     }
     pickerBusyRef.current = true
     try {
       const files =
-        mode === 'camera' ? await capturePhotoNative() : await pickFilesNative(ACCEPTED_EXTS)
+        mode === 'camera'
+          ? await capturePhotoNative()
+          : mode === 'gallery'
+            ? await pickImagesNative()
+            : await pickFilesNative(ACCEPTED_EXTS)
       if (files && files.length > 0) {
         acceptFiles(files)
       }
@@ -743,9 +818,9 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     [sessionId]
   )
   const removeFile = useCallback(
-    (id: string) => {
+    (id: string, keepPreview = false) => {
       if (!useChatStore.getState().importingHistory) {
-        removeDraftAttachment(sessionId, id)
+        removeDraftAttachment(sessionId, id, { keepPreview })
       }
     },
     [sessionId]
@@ -1546,6 +1621,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
         ) : null}
         <textarea
           ref={textareaRef}
+          data-ds-chat-input="true"
           autoFocus={autoFocusComposer}
           className={clsx(
             styles.textarea,
@@ -1681,6 +1757,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
                 element.style.opacity = ''
                 element.dataset.open = ''
               }
+              panelClosingRef.current = false
               setPanelClosing(false)
               setShowPanel(true)
             }}
@@ -1821,7 +1898,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
           {(tourActive ? TOUR_DEMO_PHOTOS : recentPhotos).length > 0 ? (
             <div className={clsx(styles.recentRow, rowShift && styles.recentRowShift)}>
               {(tourActive ? TOUR_DEMO_PHOTOS : recentPhotos).map((photo) => {
-                const selected = attachments.some((item) => item.file.name === photoName(photo.id))
+                const selected = attachments.some((item) => isSamePhoto(item.file.name, photo.id))
                 return (
                   <button
                     key={photo.id}
@@ -1870,6 +1947,10 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
               className={styles.attachAction}
               onClick={() => {
                 closePanel()
+                if (hasNativeGalleryPicker()) {
+                  void openNativePicker('gallery')
+                  return
+                }
                 galleryInputRef.current?.click()
               }}
             >

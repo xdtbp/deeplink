@@ -8,33 +8,39 @@
 type BackHandler = () => void
 
 const stack: { id: symbol; run: BackHandler }[] = []
+/** 锚定浮层（下拉菜单、气泡等）优先于所在弹窗/设置/侧边栏消费返回键 */
+const popoverStack: { id: symbol; run: BackHandler }[] = []
 
-/** 压入一个返回处理，返回注销函数（在 effect 清理里调用） */
-export const pushBackHandler = (run: BackHandler) => {
+const makePush = (target: { id: symbol; run: BackHandler }[]) => (run: BackHandler) => {
   const entry = { id: Symbol('back'), run }
-  stack.push(entry)
+  target.push(entry)
   return () => {
-    const index = stack.findIndex((item) => item.id === entry.id)
+    const index = target.findIndex((item) => item.id === entry.id)
     if (index >= 0) {
-      stack.splice(index, 1)
+      target.splice(index, 1)
     }
   }
 }
 
-/** 执行栈顶的返回处理；没有任何浮层时返回 false，交给原生退出 */
-export const runBackHandler = (): boolean => {
-  const top = stack.at(-1)
+/** 压入一个返回处理，返回注销函数（在 effect 清理里调用） */
+export const pushBackHandler = makePush(stack)
+
+/** 压入一个锚定浮层的返回处理，返回注销函数 */
+export const pushPopoverBackHandler = makePush(popoverStack)
+
+const runTop = (target: { id: symbol; run: BackHandler }[]): boolean => {
+  const top = target.at(-1)
   if (!top) {
     return false
   }
-  try {
-    top.run()
-  } finally {
-    // 关闭动作可能触发卸载并自行注销；这里兜底移除，避免重复消费
-    const index = stack.findIndex((item) => item.id === top.id)
-    if (index >= 0) {
-      stack.splice(index, 1)
-    }
-  }
+  top.run()
+  // 不在这里强行出栈：关闭动画期间处理函数仍需消费返回键，
+  // 等组件卸载/状态更新后的 effect 清理再注销，避免动画中途再按返回直接退出应用。
   return true
 }
+
+/** 执行锚定浮层栈顶的返回处理 */
+export const runPopoverBackHandler = (): boolean => runTop(popoverStack)
+
+/** 执行普通浮层栈顶的返回处理；没有任何浮层时返回 false，交给原生退出 */
+export const runBackHandler = (): boolean => runTop(stack)

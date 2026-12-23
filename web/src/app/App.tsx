@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { closeTopModal } from '../components/base/Modal.js'
 import clsx from 'clsx'
 import { useTranslate } from '../i18n/index.js'
 import { haptic } from '../services/haptics.js'
@@ -18,14 +19,16 @@ import { keyboardVisible } from '../services/keyboard.js'
 import { getLayoutViewportSize } from '../utils/layoutViewport.js'
 import {
   bindChatPersistence,
+  clearRemoteChatCache,
   continueReply,
   initChat,
+  pruneChatCacheForSource,
   retrySaveSessions,
   selectSession,
   useChatStore,
 } from '../services/chat/store.js'
 import { canContinueReply } from '../services/chat/reply.js'
-import { runBackHandler } from '../services/backStack.js'
+import { runBackHandler, runPopoverBackHandler } from '../services/backStack.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
 import { closeSearchPanel, useSearchPanel } from '../components/search/searchPanelState.js'
 import { SessionView } from '../components/session/SessionView.js'
@@ -72,7 +75,7 @@ import {
 } from '../components/sider/mobileSiderState.js'
 import { MobileSider, Sider } from '../components/sider/Sider.js'
 import { SYNC_DISABLED, syncServer, useRelay } from '../services/relay.js'
-import { useSources } from '../services/client/sources.js'
+import { resetSourcesForServerChange, useSources } from '../services/client/sources.js'
 import { isNativeDsSource } from '../services/client/dsWeb.js'
 import { LOCAL_ACCOUNTS_EVENT, syncAmbientLocalAuth } from '../services/localAccounts.js'
 import { AppGlassPartsSync } from '../components/developer/AppGlassPartsSync.js'
@@ -138,6 +141,8 @@ export const App = () => {
   const t = useTranslate()
   const isMobile = useIsMobile()
   const adaptivePageMargin = useAdaptiveChatPageMargin(isMobile)
+  const desktopMode = useSettings((state) => state.desktopMode)
+  const tabletUiScale = useSettings((state) => state.tabletUiScale)
   const [compactDesktop, setCompactDesktop] = useState(
     () => !isMobile && typeof window !== 'undefined' && window.innerWidth <= COMPACT_DESKTOP_MAX_WIDTH
   )
@@ -163,10 +168,8 @@ export const App = () => {
   // 移动端侧边栏以独立抽屉管理开合状态
   const siderCollapsed = useSettings((state) => state.siderCollapsed) && !isMobile
   const liquidGlass = useSettings((state) => state.liquidGlass)
-  const desktopMode = useSettings((state) => state.desktopMode)
   // 界面引导仅适配手机模式；平板模式直接隐藏并结束已开启的引导
   const tourActive = rawTourActive && !desktopMode
-  const tabletUiScale = useSettings((state) => state.tabletUiScale)
   const glassLabOpen = useGlassLab((state) => state.open)
   const settingsOpen = useSettingsDialog((state) => state.open)
   const shareSheetOpen = useShareSelection((state) => state.active || state.closing)
@@ -642,15 +645,14 @@ export const App = () => {
       return
     }
     prevSyncServerIdRef.current = syncServerId
-    useSources.setState({
-      ready: false,
-      bootstrap: null,
-      identity: null,
-      sessions: {},
-      models: {},
-      balance: {},
-    })
+    clearRemoteChatCache()
+    resetSourcesForServerChange()
   }, [syncServerId])
+
+  // 数据源切换 / 自动回退后，丢弃其他源的会话缓存与流，避免旧源内容串到新源
+  useEffect(() => {
+    pruneChatCacheForSource(activeSource)
+  }, [activeSource])
 
   // 中继连接性：启动检查一次，之后每 10 秒静默刷新状态
   useEffect(() => {
@@ -712,7 +714,7 @@ export const App = () => {
       return
     }
     const sources = useSources.getState()
-    if (sources.activeSource === 'local') {
+    if (sources.activeSource === 'local' || isNativeDsSource(sources.activeSource)) {
       return
     }
     useChatStore.setState({ activeId: null })
@@ -725,11 +727,20 @@ export const App = () => {
       if (document.visibilityState !== 'visible') {
         return
       }
-      if (!disclaimerAccepted || !syncServer()) {
+      if (!disclaimerAccepted) {
+        return
+      }
+      const active = useSources.getState().activeSource
+      // 本地 DS 账号不依赖中继：即使中继被禁用或离线也要前台刷新
+      if (isNativeDsSource(active)) {
+        void useSources.getState().refreshActive()
+        return
+      }
+      if (!syncServer()) {
         return
       }
       // 本地账号不回后台刷新中继账号数据
-      if (useSources.getState().activeSource === 'local') {
+      if (active === 'local') {
         return
       }
       void useSources.getState().refreshSources()
@@ -799,10 +810,16 @@ export const App = () => {
       if (document.visibilityState !== 'visible') {
         return
       }
+      if (useSources.getState().activeSource !== 'local') {
+        return
+      }
       const state = useChatStore.getState()
       const id = state.activeId
       const session = id === null ? undefined : state.sessionCache[id]
       if (id === null || !session) {
+        return
+      }
+      if ((session.source ?? 'local') !== 'local') {
         return
       }
       const last = [...session.messages].reverse().find((message) => message.role === 'assistant')
@@ -853,10 +870,19 @@ export const App = () => {
         setPreviewImage(null)
         return true
       }
+      // 锚定下拉菜单/气泡叠在当前层之上，先收起它们再处理弹窗或返回
+      if (runPopoverBackHandler()) {
+        return true
+      }
       // 「关于软件」叠在设置之上，先关它再关设置
       if (useSettingsDialog.getState().aboutOpen) {
         log.info('ui', '返回键：关闭关于')
         closeAbout()
+        return true
+      }
+      // 叠在设置/主界面之上的通用弹窗（转存、会话详情、余额、更新、确认等）
+      if (closeTopModal()) {
+        log.info('ui', '返回键：关闭弹窗')
         return true
       }
       if (useSettingsDialog.getState().open) {

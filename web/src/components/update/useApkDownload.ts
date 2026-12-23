@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useSyncExternalStore } from 'react'
 
 /** 应用内更新的各个阶段：由原生侧通过 window.__dsApkProgress 推进 */
 export type ApkPhase = 'idle' | 'downloading' | 'ready' | 'install' | 'permission' | 'error'
@@ -15,39 +15,78 @@ const bridge = (): ApkBridge | undefined => (window as unknown as { AndroidApp?:
 /** 当前外壳是否支持应用内下载安装；不支持时只能打开浏览器下载页 */
 export const canDownloadApk = (): boolean => typeof bridge()?.downloadApk === 'function'
 
+type ApkSnapshot = {
+  phase: ApkPhase
+  received: number
+  total: number
+}
+
+let snapshot: ApkSnapshot = { phase: 'idle', received: 0, total: 0 }
+const listeners = new Set<() => void>()
+
+const updateSnapshot = (patch: Partial<ApkSnapshot>) => {
+  snapshot = { ...snapshot, ...patch }
+  listeners.forEach((listener) => listener())
+}
+
+const subscribe = (listener: () => void) => {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+const getSnapshot = () => snapshot
+
+type ApkProgressHolder = {
+  __dsApkProgress?: (phase: ApkPhase, received: number, total: number) => void
+}
+
+const onApkProgress = (phase: ApkPhase, received: number, total: number) => {
+  updateSnapshot({
+    phase,
+    received: Number.isFinite(received) ? received : 0,
+    total: Number.isFinite(total) ? total : 0,
+  })
+}
+
+/** 回调挂到全局只安装一次；组件卸载后仍保留进度，重新打开界面能接着显示 */
+const ensureBridge = () => {
+  if (typeof window === 'undefined') {
+    return
+  }
+  ;(window as unknown as ApkProgressHolder).__dsApkProgress = onApkProgress
+}
+
+const inProgress = (phase: ApkPhase) =>
+  phase === 'downloading' || phase === 'ready' || phase === 'install' || phase === 'permission'
+
 /**
  * 应用内更新：调原生下载 APK 并调起系统安装器。
  * 进度由原生侧回调 `window.__dsApkProgress(phase, received, total)` 推进；
  * 授权「安装未知应用」后原生会自动续上，这里只负责给用户展示和补按钮。
  */
 export const useApkDownload = () => {
-  const [phase, setPhase] = useState<ApkPhase>('idle')
-  const [received, setReceived] = useState(0)
-  const [total, setTotal] = useState(0)
+  const { phase, received, total } = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 
   useEffect(() => {
-    const holder = window as unknown as {
-      __dsApkProgress?: (phase: ApkPhase, received: number, total: number) => void
-    }
-    holder.__dsApkProgress = (nextPhase, nextReceived, nextTotal) => {
-      setPhase(nextPhase)
-      setReceived(nextReceived)
-      setTotal(nextTotal)
-    }
-    return () => {
-      delete holder.__dsApkProgress
-    }
+    ensureBridge()
   }, [])
 
   /** 让原生开始下载；返回 false 表示没起来（界面显示失败并给浏览器兜底） */
   const start = useCallback((url: string, name: string): boolean => {
     if (!url) {
-      setPhase('error')
+      updateSnapshot({ phase: 'error', received: 0, total: 0 })
       return false
     }
+    if (inProgress(snapshot.phase)) {
+      return false
+    }
+    ensureBridge()
+    updateSnapshot({ phase: 'downloading', received: 0, total: 0 })
     const started = bridge()?.downloadApk?.(url, name) ?? false
     if (!started) {
-      setPhase('error')
+      updateSnapshot({ phase: 'error', received: 0, total: 0 })
     }
     return started
   }, [])

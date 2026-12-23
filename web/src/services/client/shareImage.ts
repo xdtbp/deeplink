@@ -1,3 +1,4 @@
+import { translate } from '../../i18n/index.js'
 import type { Message } from '../chat/types.js'
 
 const WIDTH = 960
@@ -22,11 +23,13 @@ const answerText = (message: Message): string => {
   if (message.role !== 'assistant') {
     return ''
   }
-  const blocks = Array.isArray(message.blocks) ? message.blocks : []
+  const blocks = Array.isArray(message.blocks)
+    ? message.blocks.filter((block) => block && typeof block === 'object')
+    : []
   return stripMarkdown(
     blocks
       .filter((block) => block.type === 'text')
-      .map((block) => block.text || '')
+      .map((block) => (typeof block.text === 'string' ? block.text : ''))
       .join('\n')
   )
 }
@@ -35,12 +38,15 @@ const thinkingSeconds = (message: Message): number | undefined => {
   if (message.role !== 'assistant') {
     return undefined
   }
-  const blocks = message.blocks.filter((block) => block.type === 'thinking')
-  if (blocks.length === 0) {
+  const blocks = Array.isArray(message.blocks)
+    ? message.blocks.filter((block) => block && typeof block === 'object')
+    : []
+  const thinking = blocks.filter((block) => block.type === 'thinking')
+  if (thinking.length === 0) {
     return undefined
   }
-  for (let index = blocks.length - 1; index >= 0; index -= 1) {
-    const block = blocks[index]
+  for (let index = thinking.length - 1; index >= 0; index -= 1) {
+    const block = thinking[index]
     if (block.elapsedSeconds) {
       return Math.max(1, Math.round(block.elapsedSeconds))
     }
@@ -140,7 +146,7 @@ export const renderShareImage = async ({
   const canvas = document.createElement('canvas')
   const ctx = canvas.getContext('2d')
   if (!ctx) {
-    throw new Error('无法创建画布')
+    throw new Error(translate('shareFailed'))
   }
   const ops: Op[] = []
   let y = 42
@@ -167,8 +173,8 @@ export const renderShareImage = async ({
 
     if (group.thought) {
       const text = group.thinkingSeconds
-        ? `已思考（用时 ${group.thinkingSeconds} 秒）`
-        : '已深度思考'
+        ? translate('shareThoughtDuration', { count: group.thinkingSeconds })
+        : translate('shareThoughtDeep')
       ops.push({ kind: 'chip', text, y })
       y += 52
     }
@@ -184,7 +190,11 @@ export const renderShareImage = async ({
     }
 
     if (group.results.length > 0) {
-      ops.push({ kind: 'chip', text: `参考了 ${group.results.length} 个网页`, y })
+      ops.push({
+        kind: 'chip',
+        text: translate('shareReferencesCount', { count: group.results.length }),
+        y,
+      })
       y += 54
       for (const result of group.results.slice(0, 8)) {
         ctx.font = '600 26px sans-serif'
@@ -214,7 +224,7 @@ export const renderShareImage = async ({
   canvas.height = Math.max(420, y + PADDING)
   const draw = canvas.getContext('2d')
   if (!draw) {
-    throw new Error('无法创建画布')
+    throw new Error(translate('shareFailed'))
   }
   draw.fillStyle = '#ffffff'
   draw.fillRect(0, 0, canvas.width, canvas.height)
@@ -282,7 +292,7 @@ export const renderShareImage = async ({
     // 页脚
     draw.fillStyle = '#b3b7bd'
     draw.font = '22px sans-serif'
-    draw.fillText('内容由 AI 生成，请仔细阅读', PADDING, op.y)
+    draw.fillText(translate('contentCaveat'), PADDING, op.y)
     draw.fillStyle = BRAND
     draw.font = '600 24px sans-serif'
     draw.fillText('deepseek', PADDING, op.y + 38)
@@ -292,7 +302,10 @@ export const renderShareImage = async ({
   }
 
   return new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('生成图片失败'))), 'image/png')
+    canvas.toBlob(
+      (blob) => (blob ? resolve(blob) : reject(new Error(translate('shareFailed')))),
+      'image/png'
+    )
   })
 }
 
@@ -305,7 +318,7 @@ export const shareGroupsFromSession = (
   let question = ''
   for (const message of messages) {
     if (message.role === 'user') {
-      question = stripMarkdown(message.content)
+      question = stripMarkdown(typeof message.content === 'string' ? message.content : String(message.content ?? ''))
       continue
     }
     if (!selected.has(message.id)) {
@@ -313,13 +326,15 @@ export const shareGroupsFromSession = (
       continue
     }
     const results: ShareSearchResult[] = []
-    const blocks = Array.isArray(message.blocks) ? message.blocks : []
+    const blocks = Array.isArray(message.blocks)
+      ? message.blocks.filter((block) => block && typeof block === 'object')
+      : []
     for (const block of blocks) {
       if (block.type !== 'web_search_tool_result' || !Array.isArray(block.content)) {
         continue
       }
       for (const entry of block.content) {
-        if (entry.type !== 'web_search_result') continue
+        if (!entry || entry.type !== 'web_search_result') continue
         if (!entry.url) continue
         results.push({
           title: entry.title,

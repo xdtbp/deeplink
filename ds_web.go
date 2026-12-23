@@ -19,6 +19,8 @@ import (
 const dsChatBase = "https://chat.deepseek.com"
 const dsClientUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 deeplink-app"
 
+var dsSearchHTTP = &http.Client{Timeout: 60 * time.Second}
+
 var dsUsageCache = struct {
 	mu sync.Mutex
 	m  map[string]struct {
@@ -56,12 +58,7 @@ func dsClientHeaders(token string) map[string]string {
 }
 
 func dsClientLocale() string {
-	// 默认跟随系统语言，WebUI 的语言设置通过 locale 参数覆盖
-	lang := strings.ToLower(time.Now().Location().String())
-	if strings.Contains(lang, "en") {
-		return "en_US"
-	}
-	return "zh_CN"
+	return appLocaleServerTag()
 }
 
 func dsRequestJSON(target, method string, headers map[string]string, body any) (map[string]any, error) {
@@ -92,7 +89,7 @@ func dsRequestJSON(target, method string, headers map[string]string, body any) (
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		text := strings.TrimSpace(string(raw))
 		if len(text) > 160 {
-			text = text[:160]
+			text = truncateRunes(text, 160)
 		}
 		return nil, &dsHTTPError{status: resp.StatusCode, body: text}
 	}
@@ -112,7 +109,7 @@ func dsUnwrapBiz(raw map[string]any) (map[string]any, error) {
 	if code := dsInt(raw["code"], 0); code != 0 {
 		msg := textVal(raw["msg"])
 		if msg == "" {
-			msg = fmt.Sprintf("DeepSeek 业务错误 %d", code)
+			msg = appText(fmt.Sprintf("DeepSeek 业务错误 %d", code), fmt.Sprintf("DeepSeek API error %d", code))
 		}
 		return nil, fmt.Errorf("%s", msg)
 	}
@@ -123,7 +120,7 @@ func dsUnwrapBiz(raw map[string]any) (map[string]any, error) {
 	if code := dsInt(data["biz_code"], 0); code != 0 {
 		msg := textVal(data["biz_msg"])
 		if msg == "" {
-			msg = fmt.Sprintf("DeepSeek 业务错误 %d", code)
+			msg = appText(fmt.Sprintf("DeepSeek 业务错误 %d", code), fmt.Sprintf("DeepSeek API error %d", code))
 		}
 		return nil, fmt.Errorf("%s", msg)
 	}
@@ -267,8 +264,8 @@ func dsText(value any, max int) string {
 	default:
 		text = fmt.Sprint(x)
 	}
-	if max > 0 && len(text) > max {
-		text = text[:max]
+	if max > 0 {
+		text = truncateRunes(text, max)
 	}
 	return text
 }
@@ -285,8 +282,8 @@ func dsRichText(value any, max int) string {
 				b.WriteString(textVal(part["text"]))
 			}
 			out := b.String()
-			if max > 0 && len(out) > max {
-				out = out[:max]
+			if max > 0 {
+				out = truncateRunes(out, max)
 			}
 			return out
 		}
@@ -327,19 +324,21 @@ func dsNumericID(value string) any {
 
 func dsAccountToken(accountID string) (string, string, error) {
 	accounts.mu.Lock()
-	list := accounts.load()
+	account := findAccount(accounts.load(), accountID)
+	var token, label string
+	if account != nil {
+		token = strings.TrimSpace(str(account["token"]))
+		label = strings.TrimSpace(str(account["name"]))
+	}
 	accounts.mu.Unlock()
-	account := findAccount(list, accountID)
 	if account == nil {
-		return "", "", fmt.Errorf("账号不存在")
+		return "", "", fmt.Errorf("%s", appText("账号不存在", "Account not found"))
 	}
-	token := strings.TrimSpace(str(account["token"]))
 	if token == "" {
-		return "", "", fmt.Errorf("DS 登录已失效")
+		return "", "", fmt.Errorf("%s", appText("DS 登录已失效", "DS sign-in has expired"))
 	}
-	label := str(account["name"])
-	if strings.TrimSpace(label) == "" {
-		return token, "DS 网页账号", nil
+	if label == "" {
+		return token, appText("DS 网页账号", "DS Web Account"), nil
 	}
 	return token, label, nil
 }
@@ -404,7 +403,7 @@ func (s *accountStore) DsList(accountID, cursor, requestID string) {
 			}
 		}
 		if normal == nil {
-			msg := "DS 列表读取失败"
+			msg := appText("DS 列表读取失败", "Failed to load DS chat list")
 			if normalErr != nil {
 				msg = normalErr.Error()
 			}
@@ -427,7 +426,7 @@ func (s *accountStore) DsList(accountID, cursor, requestID string) {
 				seen[id] = true
 				title := dsStr(session, "title")
 				if len(title) > 255 {
-					title = title[:255]
+					title = truncateRunes(title, 255)
 				}
 				items = append(items, map[string]any{
 					"id":              id,
@@ -494,12 +493,12 @@ func (s *accountStore) DsAction(accountID, sessionID, action, title string, pinn
 		switch action {
 		case "rename":
 			if strings.TrimSpace(title) == "" {
-				fail("标题不能为空")
+				fail(appText("标题不能为空", "Title cannot be empty"))
 				return
 			}
 			t := title
 			if len(t) > 200 {
-				t = t[:200]
+				t = truncateRunes(t, 200)
 			}
 			path = "/api/v0/chat_session/update_title"
 			payload = map[string]any{"chat_session_id": dsNumericID(sessionID), "title": t}
@@ -510,7 +509,7 @@ func (s *accountStore) DsAction(accountID, sessionID, action, title string, pinn
 			path = "/api/v0/chat_session/delete"
 			payload = map[string]any{"chat_session_id": dsNumericID(sessionID)}
 		default:
-			fail("未知操作")
+			fail(appText("未知操作", "Unknown action"))
 			return
 		}
 		raw, err := dsRequestJSON(dsChatBase+path, "POST", dsClientHeaders(token), payload)
@@ -521,7 +520,7 @@ func (s *accountStore) DsAction(accountID, sessionID, action, title string, pinn
 		if code := dsInt(raw["code"], 0); code != 0 {
 			msg := textVal(raw["msg"])
 			if msg == "" {
-				msg = fmt.Sprintf("官方操作失败 %d", code)
+				msg = appText(fmt.Sprintf("官方操作失败 %d", code), fmt.Sprintf("Official operation failed %d", code))
 			}
 			fail(msg)
 			return
@@ -533,7 +532,7 @@ func (s *accountStore) DsAction(accountID, sessionID, action, title string, pinn
 		if code := dsInt(data["biz_code"], 0); code != 0 {
 			msg := textVal(data["biz_msg"])
 			if msg == "" {
-				msg = fmt.Sprintf("官方操作失败 %d", code)
+				msg = appText(fmt.Sprintf("官方操作失败 %d", code), fmt.Sprintf("Official operation failed %d", code))
 			}
 			fail(msg)
 			return
@@ -578,7 +577,7 @@ func (s *accountStore) DsShare(accountID, sessionID, messageIDsJSON, requestID s
 		}
 		shareID := strings.TrimSpace(textVal(data["share_id"]))
 		if shareID == "" {
-			fail("官方没有返回分享 id")
+			fail(appText("官方没有返回分享 id", "Official response did not include a share id"))
 			return
 		}
 		emitLocalEvent("dsAction", map[string]any{
@@ -613,7 +612,12 @@ func (s *accountStore) DsFeedback(accountID, sessionID, messageID, kind, request
 			"message_id":      dsNumericID(messageID),
 			"feedback_type":   feedback,
 		}
-		if _, err := dsRequestJSON(dsChatBase+"/api/v0/chat/message_feedback", "POST", dsClientHeaders(token), body); err != nil {
+		raw, err := dsRequestJSON(dsChatBase+"/api/v0/chat/message_feedback", "POST", dsClientHeaders(token), body)
+		if err != nil {
+			fail(err.Error())
+			return
+		}
+		if _, err := dsUnwrapBiz(raw); err != nil {
 			fail(err.Error())
 			return
 		}
@@ -621,14 +625,26 @@ func (s *accountStore) DsFeedback(accountID, sessionID, messageID, kind, request
 	}()
 }
 
+func truncateRunes(s string, max int) string {
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
+}
+
 var dsNumberRegex = regexp.MustCompile(`[0-9][0-9,]*(?:\.[0-9]+)?`)
 
-func dsBreakdownTokens(breakdown map[string]any) int64 {
+func dsBreakdownTokens(breakdown map[string]any) (int64, bool) {
 	sections := asList(breakdown["sections"])
-	if sections == nil {
-		return 0
+	if len(sections) == 0 {
+		return 0, false
 	}
 	var sum int64
+	hasQuantity := false
 	for _, rawSection := range sections {
 		section := asMap(rawSection)
 		if section == nil {
@@ -643,13 +659,13 @@ func dsBreakdownTokens(breakdown map[string]any) int64 {
 			if match == "" {
 				continue
 			}
-			f, err := strconv.ParseFloat(strings.ReplaceAll(match, ",", ""), 64)
-			if err == nil {
+			if f, err := strconv.ParseFloat(strings.ReplaceAll(match, ",", ""), 64); err == nil {
 				sum += int64(f)
+				hasQuantity = true
 			}
 		}
 	}
-	return sum
+	return sum, hasQuantity
 }
 
 func dsStartOfTodaySeconds() float64 {
@@ -658,14 +674,16 @@ func dsStartOfTodaySeconds() float64 {
 	return float64(start.Unix())
 }
 
+var dsUsageInflight = map[string][]string{}
+
 func (s *accountStore) DsUsage(accountID, requestID string) {
 	go func() {
-		fail := func(msg string) {
+		failSingle := func(msg string) {
 			emitLocalEvent("dsUsage", map[string]any{"requestId": requestID, "ok": false, "error": msg})
 		}
 		token, _, err := dsAccountToken(accountID)
 		if err != nil {
-			fail(err.Error())
+			failSingle(err.Error())
 			return
 		}
 		dayStart := dsStartOfTodaySeconds()
@@ -681,7 +699,45 @@ func (s *accountStore) DsUsage(accountID, requestID string) {
 			emitLocalEvent("dsUsage", out)
 			return
 		}
+		if waiters, ok := dsUsageInflight[cacheKey]; ok {
+			dsUsageInflight[cacheKey] = append(waiters, requestID)
+			dsUsageCache.mu.Unlock()
+			return
+		}
+		dsUsageInflight[cacheKey] = []string{requestID}
 		dsUsageCache.mu.Unlock()
+
+		finish := func(out map[string]any, errMsg string) {
+			dsUsageCache.mu.Lock()
+			ids := dsUsageInflight[cacheKey]
+			delete(dsUsageInflight, cacheKey)
+			if errMsg == "" && out != nil {
+				cached := make(map[string]any, len(out))
+				for k, v := range out {
+					cached[k] = v
+				}
+				dsUsageCache.m[cacheKey] = struct {
+					at  int64
+					out map[string]any
+				}{time.Now().UnixMilli(), cached}
+			}
+			dsUsageCache.mu.Unlock()
+			for _, id := range ids {
+				if errMsg != "" {
+					emitLocalEvent("dsUsage", map[string]any{"requestId": id, "ok": false, "error": errMsg})
+					continue
+				}
+				payload := make(map[string]any, len(out))
+				for k, v := range out {
+					payload[k] = v
+				}
+				payload["requestId"] = id
+				emitLocalEvent("dsUsage", payload)
+			}
+		}
+		fail := func(msg string) {
+			finish(nil, msg)
+		}
 
 		sessionIDs := map[string]bool{}
 		order := []string{}
@@ -746,52 +802,70 @@ func (s *accountStore) DsUsage(accountID, requestID string) {
 		}
 		var totalTokens int64
 		rounds := 0
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 4)
 		for _, sessionID := range order {
-			target := dsChatBase + "/api/v0/chat/history_messages?chat_session_id=" + url.QueryEscape(sessionID) + "&cache_version=0"
-			raw, err := dsRequestJSON(target, "GET", dsClientHeaders(token), nil)
-			if err != nil {
-				continue
-			}
-			biz, err := dsUnwrapBiz(raw)
-			if err != nil {
-				continue
-			}
-			previous := 0.0
-			for _, rawMsg := range asList(biz["chat_messages"]) {
-				message := asMap(rawMsg)
-				if message == nil || !strings.EqualFold(dsStr(message, "role"), "ASSISTANT") {
-					continue
+			wg.Add(1)
+			go func(sessionID string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				var localTokens int64
+				localRounds := 0
+				target := dsChatBase + "/api/v0/chat/history_messages?chat_session_id=" + url.QueryEscape(sessionID) + "&cache_version=0"
+				raw, err := dsRequestJSON(target, "GET", dsClientHeaders(token), nil)
+				if err != nil {
+					return
 				}
-				at := dsRawSeconds(message["inserted_at"])
-				breakdown := asMap(message["usage_breakdown"])
-				breakdownTotal := int64(-1)
-				if breakdown != nil {
-					breakdownTotal = dsBreakdownTokens(breakdown)
+				biz, err := dsUnwrapBiz(raw)
+				if err != nil {
+					return
 				}
-				usage, hasUsage := dsFloat(message["accumulated_token_usage"])
-				if breakdownTotal >= 0 {
-					if at >= dayStart && breakdownTotal > 0 {
-						totalTokens += breakdownTotal
-						rounds++
+				previous := 0.0
+				for _, rawMsg := range asList(biz["chat_messages"]) {
+					message := asMap(rawMsg)
+					if message == nil || !strings.EqualFold(dsStr(message, "role"), "ASSISTANT") {
+						continue
 					}
-					if hasUsage && usage >= 0 {
-						previous = usage
+					at := dsRawSeconds(message["inserted_at"])
+					breakdown := asMap(message["usage_breakdown"])
+					breakdownTotal := int64(0)
+					hasBreakdown := false
+					if breakdown != nil {
+						breakdownTotal, hasBreakdown = dsBreakdownTokens(breakdown)
 					}
-					continue
+					usage, hasUsage := dsFloat(message["accumulated_token_usage"])
+					if hasBreakdown {
+						if at >= dayStart && breakdownTotal > 0 {
+							localTokens += breakdownTotal
+							localRounds++
+						}
+						if hasUsage && usage >= 0 {
+							previous = usage
+						}
+						continue
+					}
+					if !hasUsage || usage < 0 {
+						continue
+					}
+					delta := usage - previous
+					if at >= dayStart && delta > 0 {
+						localTokens += int64(delta)
+						localRounds++
+					}
+					previous = usage
 				}
-				if !hasUsage || usage < 0 {
-					continue
+				if localTokens != 0 || localRounds != 0 {
+					mu.Lock()
+					totalTokens += localTokens
+					rounds += localRounds
+					mu.Unlock()
 				}
-				delta := usage - previous
-				if at >= dayStart && delta > 0 {
-					totalTokens += int64(delta)
-					rounds++
-				}
-				previous = usage
-			}
+			}(sessionID)
 		}
+		wg.Wait()
 		out := map[string]any{
-			"requestId":   requestID,
 			"ok":          true,
 			"dayStart":    int64(dayStart) * 1000,
 			"totalTokens": totalTokens,
@@ -799,25 +873,22 @@ func (s *accountStore) DsUsage(accountID, requestID string) {
 			"rounds":      rounds,
 			"fetchedAt":   time.Now().UnixMilli(),
 		}
-		dsUsageCache.mu.Lock()
-		cached := make(map[string]any, len(out))
-		for k, v := range out {
-			cached[k] = v
-		}
-		dsUsageCache.m[cacheKey] = struct {
-			at  int64
-			out map[string]any
-		}{time.Now().UnixMilli(), cached}
-		dsUsageCache.mu.Unlock()
-		emitLocalEvent("dsUsage", out)
+		finish(out, "")
 	}()
 }
 
-var dsCloseReasonText = map[string]string{
-	"error":         "搜索失败",
-	"timeout":       "搜索超时",
-	"invalid_query": "搜索词无效",
-	"rate_limit":    "搜索过于频繁，请稍后再试",
+func dsCloseReasonText(reason string) string {
+	switch reason {
+	case "error":
+		return appText("搜索失败", "Search failed")
+	case "timeout":
+		return appText("搜索超时", "Search timed out")
+	case "invalid_query":
+		return appText("搜索词无效", "Invalid query")
+	case "rate_limit":
+		return appText("搜索过于频繁，请稍后再试", "Too many searches. Please try again later")
+	}
+	return ""
 }
 
 func (s *accountStore) DsSearch(accountID, query, beforeSeqID, requestID string) {
@@ -852,7 +923,7 @@ func (s *accountStore) DsSearch(accountID, query, beforeSeqID, requestID string)
 		for k, v := range h {
 			req.Header.Set(k, v)
 		}
-		resp, err := bridgeHTTP.Do(req)
+		resp, err := dsSearchHTTP.Do(req)
 		if err != nil {
 			fail(err.Error())
 			return
@@ -862,9 +933,9 @@ func (s *accountStore) DsSearch(accountID, query, beforeSeqID, requestID string)
 			rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 			msg := strings.TrimSpace(string(rawErr))
 			if msg == "" {
-				msg = fmt.Sprintf("搜索请求失败 HTTP %d", resp.StatusCode)
+				msg = appText(fmt.Sprintf("搜索请求失败 HTTP %d", resp.StatusCode), fmt.Sprintf("Search request failed HTTP %d", resp.StatusCode))
 			} else if len(msg) > 160 {
-				msg = msg[:160]
+				msg = truncateRunes(msg, 160)
 			}
 			fail(msg)
 			return
@@ -906,7 +977,7 @@ func (s *accountStore) DsSearch(accountID, query, beforeSeqID, requestID string)
 					}
 					name := dsRichText(file["file_name"], 2000)
 					if strings.TrimSpace(name) == "" {
-						name = "附件"
+						name = appText("附件", "Attachment")
 					}
 					files = append(files, map[string]any{"id": dsStr(file, "id"), "name": name})
 				}
@@ -972,8 +1043,12 @@ func (s *accountStore) DsSearch(accountID, query, beforeSeqID, requestID string)
 				dispatch()
 			}
 		}
+		if err := scanner.Err(); err != nil && !closed {
+			fail(appText("搜索连接中断：", "Search connection interrupted: ") + err.Error())
+			return
+		}
 		dispatch()
-		if msg, ok := dsCloseReasonText[closeReason]; ok {
+		if msg := dsCloseReasonText(closeReason); msg != "" {
 			fail(msg)
 			return
 		}
@@ -1028,7 +1103,7 @@ func dsPublishedAt(value any) any {
 		return time.UnixMilli(ms).UTC().Format("2006-01-02T15:04:05Z")
 	}
 	if len(text) > 60 {
-		text = text[:60]
+		text = truncateRunes(text, 60)
 	}
 	if strings.TrimSpace(text) == "" {
 		return nil
@@ -1060,7 +1135,7 @@ func dsSearchResults(fragment map[string]any, image bool) []map[string]any {
 			continue
 		}
 		if len(urlStr) > 600 {
-			urlStr = urlStr[:600]
+			urlStr = truncateRunes(urlStr, 600)
 		}
 		title := dsText(result["title"], 160)
 		snippet := dsText(result["snippet"], 240)
@@ -1244,7 +1319,7 @@ func dsBuildAssistant(item map[string]any, index int) map[string]any {
 				title = urlStr
 			}
 			if len(title) > 160 {
-				title = title[:160]
+				title = truncateRunes(title, 160)
 			}
 			appendBlock(map[string]any{
 				"type":   "server_tool_use",
@@ -1343,11 +1418,16 @@ func dsBuildAssistant(item map[string]any, index int) map[string]any {
 		"remoteMessageId": officialID,
 	}
 	feedbackRaw := dsFeedbackRaw(item)
-	lowerFB := strings.ToLower(feedbackRaw)
-	if strings.Contains(lowerFB, "good") || strings.Contains(lowerFB, "like") {
+	lowerFB := strings.ToLower(strings.TrimSpace(feedbackRaw))
+	switch {
+	case lowerFB == "good" || lowerFB == "like" || lowerFB == "up" || lowerFB == "positive":
 		message["feedback"] = "like"
-	} else if strings.Contains(lowerFB, "bad") || strings.Contains(lowerFB, "dislike") {
+	case lowerFB == "bad" || lowerFB == "dislike" || lowerFB == "down" || lowerFB == "negative":
 		message["feedback"] = "dislike"
+	case strings.Contains(lowerFB, "dislike") || strings.Contains(lowerFB, "bad"):
+		message["feedback"] = "dislike"
+	case strings.Contains(lowerFB, "like") || strings.Contains(lowerFB, "good"):
+		message["feedback"] = "like"
 	}
 	if ub := asMap(item["usage_breakdown"]); ub != nil {
 		message["usageBreakdown"] = ub
@@ -1443,10 +1523,10 @@ func dsBuildMessages(list []any, session map[string]any) []any {
 						}
 						fileName := dsStr(entry, "file_name")
 						if fileName == "" {
-							fileName = "附件"
+							fileName = appText("附件", "Attachment")
 						}
 						if len(fileName) > 160 {
-							fileName = fileName[:160]
+							fileName = truncateRunes(fileName, 160)
 						}
 						mime := dsStr(entry, "mime_type")
 						isImage := dsBool(entry, "is_image", false) ||
@@ -1626,17 +1706,17 @@ func (s *accountStore) DsDetail(accountID, sessionID, requestID string) {
 				if first := asMap(messages[0]); first != nil {
 					c := dsStr(first, "content")
 					if len(c) > 60 {
-						c = c[:60]
+						c = truncateRunes(c, 60)
 					}
 					title = c
 				}
 			}
 			if strings.TrimSpace(title) == "" {
-				title = "官方会话"
+				title = appText("官方会话", "Official chat")
 			}
 		}
 		if len(title) > 255 {
-			title = title[:255]
+			title = truncateRunes(title, 255)
 		}
 		detail := map[string]any{
 			"session": map[string]any{

@@ -124,5 +124,5 @@ export const OFFICIAL_MODELS = new Set(['deepseek-flash', 'deepseek-v4-pro'])
  */
 export const isFlashLikeModel = (model: string): boolean => {
   const id = model.trim().toLowerCase()
-  return !id || id === DEFAULT_RELAY_MODEL || (!id.includes('pro') && id.startsWith('deepseek'))
+  return !id || id === DEFAULT_RELAY_MODEL || !id.includes('pro')
 }

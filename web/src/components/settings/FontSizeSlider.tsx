@@ -1,7 +1,7 @@
 import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { FONT_SCALE_STEPS } from '../../services/settings.js'
-import { getLayoutRect, getRootZoom, hasStandardZoom } from '../../utils/layoutViewport.js'
+import { getLayoutRect, getRootZoom } from '../../utils/layoutViewport.js'
 import styles from './Settings.module.css'
 
 const LAST = FONT_SCALE_STEPS.length - 1
@@ -11,10 +11,7 @@ const trackPercent = (ratio: number) =>
 
 const layoutClientX = (clientX: number): number => {
   const zoom = getRootZoom()
-  if (zoom !== 1 && !hasStandardZoom()) {
-    return clientX / zoom
-  }
-  return clientX
+  return zoom !== 1 ? clientX / zoom : clientX
 }
 
 /**

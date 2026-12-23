@@ -41,7 +41,13 @@ var dshAuth = &dshAuthStore{}
 const dshPlatform = "https://platform.deepseek.com"
 const dshClientVersion = "1.1.1"
 const dshUserAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
-const dshSuccessHTML = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>登录成功</title><body style="margin:0;display:flex;align-items:center;justify-content:center;height:100vh;font:16px/1.6 -apple-system,sans-serif;background:#f7f7f7;color:#1a1a1a"><div style="text-align:center"><div style="font-size:44px">&#10003;</div><p>登录成功，请返回 DeepSeek Chat</p><p style="color:#8a8a8a;font-size:14px">可以关闭此页面</p></div></body></html>`
+
+func dshSuccessHTML() string {
+	if appIsEnglish() {
+		return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Signed in</title><body style="margin:0;display:flex;align-items:center;justify-content:center;height:100vh;font:16px/1.6 -apple-system,sans-serif;background:#f7f7f7;color:#1a1a1a"><div style="text-align:center"><div style="font-size:44px">&#10003;</div><p>Signed in. Please return to DeepLink</p><p style="color:#8a8a8a;font-size:14px">You can close this page</p></div></body></html>`
+	}
+	return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>登录成功</title><body style="margin:0;display:flex;align-items:center;justify-content:center;height:100vh;font:16px/1.6 -apple-system,sans-serif;background:#f7f7f7;color:#1a1a1a"><div style="text-align:center"><div style="font-size:44px">&#10003;</div><p>登录成功，请返回 DeepLink</p><p style="color:#8a8a8a;font-size:14px">可以关闭此页面</p></div></body></html>`
+}
 
 func (s *dshAuthStore) path() string {
 	dir, err := mygo.App.Path(mygo.PathUserData)
@@ -61,17 +67,27 @@ func (s *dshAuthStore) load() dshAuthState {
 func (s *dshAuthStore) loadLocked() dshAuthState {
 	var st dshAuthState
 	raw, err := os.ReadFile(s.path())
-	if err == nil {
-		_ = json.Unmarshal(raw, &st)
+	if err == nil && len(raw) > 0 {
+		if err := json.Unmarshal(raw, &st); err != nil {
+			backupCorruptFile(s.path(), raw)
+			return dshAuthState{}
+		}
 	}
 	return st
 }
 
-func (s *dshAuthStore) save(st dshAuthState) {
+func (s *dshAuthStore) save(st dshAuthState) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	raw, _ := json.Marshal(st)
-	_ = os.WriteFile(s.path(), raw, 0o600)
+	return s.saveLocked(st)
+}
+
+func (s *dshAuthStore) saveLocked(st dshAuthState) error {
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return atomicWriteFile(s.path(), raw, 0o600)
 }
 
 func (s *dshAuthStore) Cached() string {
@@ -91,7 +107,9 @@ func (s *dshAuthStore) Token() string {
 
 func (s *dshAuthStore) SignOut() {
 	s.cancelRunning()
-	s.save(dshAuthState{})
+	if err := s.save(dshAuthState{}); err != nil {
+		nativeLogf("auth", "clear dsh auth failed: %v", err)
+	}
 	emitAuth(map[string]any{"status": "signed-out"})
 }
 
@@ -120,19 +138,19 @@ func dshErrorPayload(stage string, err error) map[string]any {
 		raw = err.Error()
 	}
 	lower := strings.ToLower(raw)
-	message := "登录失败，请重试"
+	message := appText("登录失败，请重试", "Sign-in failed. Please try again")
 	switch {
 	case err == nil && strings.Contains(stage, "timeout"):
-		message = "登录已超时，请重试"
+		message = appText("登录已超时，请重试", "Sign-in timed out. Please try again")
 	case err == nil:
-		message = "已取消登录"
+		message = appText("已取消登录", "Sign-in cancelled")
 	case strings.Contains(lower, "resolve host") || strings.Contains(lower, "connect"):
-		message = "网络不可用，请检查网络后重试"
+		message = appText("网络不可用，请检查网络后重试", "Network unavailable. Check your connection and try again")
 	case strings.Contains(lower, "timeout"):
-		message = "请求超时，请重试"
+		message = appText("请求超时，请重试", "Request timed out. Please try again")
 	}
 	if len(raw) > 200 {
-		raw = raw[:200]
+		raw = truncateRunes(raw, 200)
 	}
 	return map[string]any{"status": "error", "stage": stage, "message": message, "detail": raw}
 }
@@ -150,7 +168,9 @@ func (s *dshAuthStore) deviceID(st dshAuthState) string {
 	id := newAccountID("device")
 	id = strings.TrimPrefix(id, "device:")
 	st.Device = id
-	s.save(st)
+	if err := s.save(st); err != nil {
+		nativeLogf("auth", "save device id failed: %v", err)
+	}
 	return id
 }
 
@@ -195,7 +215,7 @@ func dshRequestOnce(method, target string, body map[string]any, token string) (m
 	req.Header.Set("x-client-bundle-id", "")
 	req.Header.Set("x-client-platform", "web")
 	req.Header.Set("x-client-version", dshClientVersion)
-	req.Header.Set("x-client-locale", "zh_CN")
+	req.Header.Set("x-client-locale", appLocaleServerTag())
 	_, offset := time.Now().Zone()
 	req.Header.Set("x-client-timezone-offset", fmt.Sprintf("%d", offset))
 	req.Header.Set("Origin", dshPlatform)
@@ -215,7 +235,7 @@ func dshRequestOnce(method, target string, body map[string]any, token string) (m
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		text := string(raw)
 		if len(text) > 160 {
-			text = text[:160]
+			text = truncateRunes(text, 160)
 		}
 		return nil, fmt.Errorf("HTTP %d %s", resp.StatusCode, text)
 	}
@@ -240,14 +260,29 @@ func dshRequestOnce(method, target string, body map[string]any, token string) (m
 	return biz, nil
 }
 
-func (s *dshAuthStore) loadAccount(token string, exchangeUser map[string]any) map[string]any {
+type dshAccountData struct {
+	name       string
+	avatar     string
+	email      string
+	balance    []any
+	bonus      []any
+	hasProfile bool
+	hasSummary bool
+}
+
+func (s *dshAuthStore) fetchAccount(token string, exchangeUser map[string]any) dshAccountData {
 	profile, err := dshRequest("GET", dshPlatform+"/auth-api/v0/users/current", nil, token)
-	if err != nil {
+	hasProfile := err == nil && len(profile) > 0
+	if !hasProfile {
 		profile = exchangeUser
+		hasProfile = len(exchangeUser) > 0
 	}
 	summary, err := dshRequest("GET", dshPlatform+"/api/v0/users/get_user_summary", nil, token)
-	if err != nil {
-		summary = nil
+	hasSummary := false
+	if err == nil && summary != nil {
+		_, hasNormal := summary["normal_wallets"]
+		_, hasBonus := summary["bonus_wallets"]
+		hasSummary = hasNormal || hasBonus
 	}
 	identity := asMap(profile["id_profile"])
 	name := textVal(identity["name"])
@@ -256,24 +291,71 @@ func (s *dshAuthStore) loadAccount(token string, exchangeUser map[string]any) ma
 	if email == "" {
 		email = textVal(profile["mobile"])
 	}
-	balance := []any{}
-	bonus := []any{}
-	if summary != nil {
+	var balance, bonus []any
+	if hasSummary {
 		balance = walletsJSON(asList(summary["normal_wallets"]))
 		bonus = walletsJSON(asList(summary["bonus_wallets"]))
 	}
-	cur := s.load()
-	cur.Token = token
-	cur.Name = name
-	cur.Avatar = avatar
-	cur.Email = email
-	cur.Balance = balance
-	cur.Bonus = bonus
-	s.save(cur)
-	return map[string]any{
-		"status": "signed-in", "name": name, "avatar": avatar,
-		"email": email, "balance": balance, "bonus": bonus,
+	return dshAccountData{
+		name:       name,
+		avatar:     avatar,
+		email:      email,
+		balance:    balance,
+		bonus:      bonus,
+		hasProfile: hasProfile,
+		hasSummary: hasSummary,
 	}
+}
+
+func mergeAccountData(cur dshAuthState, token string, data dshAccountData) dshAuthState {
+	if cur.Token != token {
+		cur = dshAuthState{Device: cur.Device}
+	}
+	cur.Token = token
+	if data.hasProfile {
+		if data.name != "" {
+			cur.Name = data.name
+		}
+		if data.avatar != "" {
+			cur.Avatar = data.avatar
+		}
+		if data.email != "" {
+			cur.Email = data.email
+		}
+	}
+	if data.hasSummary {
+		cur.Balance = data.balance
+		cur.Bonus = data.bonus
+	}
+	return cur
+}
+
+func accountPayload(st dshAuthState) map[string]any {
+	return map[string]any{
+		"status": "signed-in", "name": st.Name, "avatar": st.Avatar,
+		"email": st.Email, "balance": st.Balance, "bonus": st.Bonus,
+	}
+}
+
+func (s *dshAuthStore) loadAccount(token string, exchangeUser map[string]any) map[string]any {
+	data := s.fetchAccount(token, exchangeUser)
+	s.mu.Lock()
+	cur := s.loadLocked()
+	if cur.Token != token {
+		s.mu.Unlock()
+		if cur.Token == "" {
+			return map[string]any{"status": "signed-out"}
+		}
+		return accountPayload(cur)
+	}
+	cur = mergeAccountData(cur, token, data)
+	if err := s.saveLocked(cur); err != nil {
+		nativeLogf("auth", "save dsh account cache failed: %v", err)
+		s.mu.Unlock()
+		return map[string]any{"status": "error", "message": appText("保存登录状态失败", "Failed to save sign-in state")}
+	}
+	s.mu.Unlock()
+	return accountPayload(cur)
 }
 
 func (s *dshAuthStore) RefreshAsync() {
@@ -306,9 +388,10 @@ func (s *dshAuthStore) SignInAsync(pendingAdd bool) {
 			s.mu.Lock()
 			if s.seq == attempt {
 				s.pending = false
+				s.cancel = nil
 				emitAuth(dshErrorPayload(stage, err))
 				if pendingAdd {
-					emitDshLogin(map[string]any{"ok": false, "error": "登录失败，请重试"})
+					emitDshLogin(map[string]any{"ok": false, "error": appText("登录失败，请重试", "Sign-in failed. Please try again")})
 				}
 			}
 			s.mu.Unlock()
@@ -332,7 +415,7 @@ func (s *dshAuthStore) SignInAsync(pendingAdd bool) {
 			"code_challenge_method": "S256",
 			"state":                 state,
 			"redirect_uri":          redirectURI,
-			"locale":                "zh_CN",
+			"locale":                appLocaleServerTag(),
 			"login_source":          "web",
 		}, "")
 		if err != nil {
@@ -342,6 +425,12 @@ func (s *dshAuthStore) SignInAsync(pendingAdd bool) {
 		authorizeURL := textVal(initData["authorize_url"])
 		if authorizeURL == "" {
 			fail("signin", fmt.Errorf("missing authorize_url"))
+			return
+		}
+		s.mu.Lock()
+		stale := s.seq != attempt
+		s.mu.Unlock()
+		if stale {
 			return
 		}
 		emitAuth(map[string]any{"status": "authorizing"})
@@ -364,7 +453,7 @@ func (s *dshAuthStore) SignInAsync(pendingAdd bool) {
 				return
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = io.WriteString(w, dshSuccessHTML)
+			_, _ = io.WriteString(w, dshSuccessHTML())
 			select {
 			case codeCh <- q.Get("code"):
 			default:
@@ -379,19 +468,35 @@ func (s *dshAuthStore) SignInAsync(pendingAdd bool) {
 		case <-cancel:
 			s.mu.Lock()
 			if s.seq == attempt {
+				s.pending = false
+				s.cancel = nil
 				emitAuth(dshErrorPayload("cancelled", nil))
+				if pendingAdd {
+					emitDshLogin(map[string]any{"ok": false, "error": appText("已取消登录", "Sign-in cancelled")})
+				}
 			}
 			s.mu.Unlock()
 			return
 		case <-time.After(5 * time.Minute):
 			s.mu.Lock()
 			if s.seq == attempt {
+				s.pending = false
+				s.cancel = nil
 				emitAuth(dshErrorPayload("login timeout", nil))
+				if pendingAdd {
+					emitDshLogin(map[string]any{"ok": false, "error": appText("登录超时", "Sign-in timed out")})
+				}
 			}
 			s.mu.Unlock()
 			return
 		}
 
+		s.mu.Lock()
+		stale = s.seq != attempt
+		s.mu.Unlock()
+		if stale {
+			return
+		}
 		st := s.load()
 		deviceID := s.deviceID(st)
 		exchanged, err := dshRequest("POST", dshPlatform+"/auth-api/v0/dsh/auth_exchange", map[string]any{
@@ -412,13 +517,21 @@ func (s *dshAuthStore) SignInAsync(pendingAdd bool) {
 			return
 		}
 		s.mu.Lock()
-		st = s.loadLocked()
-		st.Token = token
+		stale = s.seq != attempt
 		s.mu.Unlock()
-		account := s.loadAccount(token, asMap(exchanged["user"]))
+		if stale {
+			return
+		}
+		accountData := s.fetchAccount(token, asMap(exchanged["user"]))
 		s.mu.Lock()
 		if s.seq != attempt {
 			s.mu.Unlock()
+			return
+		}
+		cur := mergeAccountData(s.loadLocked(), token, accountData)
+		if err := s.saveLocked(cur); err != nil {
+			s.mu.Unlock()
+			fail("save", err)
 			return
 		}
 		shouldAdd := s.pending
@@ -426,6 +539,7 @@ func (s *dshAuthStore) SignInAsync(pendingAdd bool) {
 			s.pending = false
 		}
 		s.mu.Unlock()
+		account := accountPayload(cur)
 		emitAuth(account)
 		if shouldAdd {
 			raw := accounts.AddDsh(textVal(account["name"]), token, textVal(account["avatar"]), textVal(account["email"]))
@@ -433,7 +547,7 @@ func (s *dshAuthStore) SignInAsync(pendingAdd bool) {
 			if json.Unmarshal([]byte(raw), &parsed) == nil {
 				emitDshLogin(parsed)
 			} else {
-				emitDshLogin(map[string]any{"ok": false, "error": "账号保存失败"})
+				emitDshLogin(map[string]any{"ok": false, "error": appText("账号保存失败", "Failed to save account")})
 			}
 		}
 	}()

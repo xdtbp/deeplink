@@ -7,6 +7,20 @@
 const MARKER = 'chat-demo:legacy-web-migrated-v1'
 const BRIDGE_BASE = location.protocol === 'https:' ? 'https://bridge.localhost' : 'http://bridge.localhost'
 const OVERLAY_ID = 'ds-legacy-migration-overlay'
+
+const isEnglishUi = (): boolean => {
+  try {
+    const saved = localStorage.getItem('chat-demo:locale')
+    if (saved) {
+      return saved.toLowerCase().startsWith('en')
+    }
+  } catch {
+    // 忽略读取失败
+  }
+  return typeof navigator !== 'undefined' && /^en/i.test(navigator.language || '')
+}
+
+const migText = (zh: string, en: string): string => (isEnglishUi() ? en : zh)
 const MIN_OVERLAY_MS = 360
 
 type LegacyFileBridge = {
@@ -94,8 +108,8 @@ const showOverlay = (): boolean => {
     `<div id="${OVERLAY_ID}" role="status" aria-live="polite">` +
     '<div class="ds-mig-card">' +
     '<div class="ds-mig-spinner" aria-hidden="true"><i></i></div>' +
-    '<div class="ds-mig-title">正在迁移旧版本数据…</div>' +
-    '<div class="ds-mig-hint" id="ds-mig-hint">正在整理历史会话与附件，请稍候</div>' +
+    '<div class="ds-mig-title">' + migText('正在迁移旧版本数据…', 'Migrating legacy data…') + '</div>' +
+    '<div class="ds-mig-hint" id="ds-mig-hint">' + migText('正在整理历史会话与附件，请稍候', 'Organizing chats and attachments. Please wait') + '</div>' +
     '<div class="ds-mig-progress">' +
     '<div class="ds-mig-bar" aria-hidden="true"><b id="ds-mig-fill"></b></div>' +
     '<span class="ds-mig-percent" id="ds-mig-percent">0%</span>' +
@@ -425,7 +439,7 @@ export const runLegacyWebMigration = async (): Promise<void> => {
       if (info.state === 'running' || info.state === 'idle') {
         return
       }
-      setOverlayHint('正在导入历史会话与附件…')
+      setOverlayHint(migText('正在导入历史会话与附件…', 'Importing chats and attachments…'))
       setOverlayProgress(82)
       let manifest: LegacyManifest | null = null
       const manifestText = await fetchBundleText('manifest.json')
@@ -436,11 +450,11 @@ export const runLegacyWebMigration = async (): Promise<void> => {
           manifest = null
         }
       }
-      // 原生启动阶段偶发失败（没有写出 manifest）：不写标记，下次启动再试
-      if (info.state === 'error' && !manifest) {
+      // 原生导出失败或超时：保留旧数据包，下次启动重试，不能清理原数据
+      if (info.state === 'error' || info.error || !manifest || manifest.error) {
         return
       }
-      if (manifest?.hasData) {
+      if (manifest.hasData) {
         await importLocalStorage()
         setOverlayProgress(86)
         await importIndexedDb((ratio) => setOverlayProgress(86 + ratio * 12))
@@ -464,11 +478,6 @@ export const runLegacyWebMigration = async (): Promise<void> => {
     }
   } catch (error) {
     console.warn('旧版本数据迁移失败', error)
-    try {
-      markDone(legacyBridge())
-    } catch {
-      // 忽略
-    }
     clearOverlay()
   }
 }

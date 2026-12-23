@@ -32,10 +32,7 @@ func httpJSON(method, target string, headers map[string]string, body []byte) (ma
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		text := strings.TrimSpace(string(raw))
-		if len(text) > 120 {
-			text = text[:120]
-		}
+		text := truncateRunes(strings.TrimSpace(string(raw)), 120)
 		return nil, fmt.Errorf("HTTP %d %s", resp.StatusCode, text)
 	}
 	var out map[string]any
@@ -107,9 +104,9 @@ func appendWalletFields(list []any, label string, fields *[]map[string]any, part
 		}
 		balance := moneyText(textVal(wallet["balance"]))
 		*fields = append(*fields, map[string]any{
-			"label": label + "（" + currency + "）",
+			"label": label + appText("（", " (") + currency + appText("）", ")"),
 			"value": balance,
-			"unit":  "元",
+			"unit":  appText("元", "CNY"),
 		})
 		*parts = append(*parts, amountText(currency, balance))
 	}
@@ -158,14 +155,14 @@ func apiBalance(account map[string]any) map[string]any {
 			topped = "0"
 		}
 		fields = append(fields,
-			map[string]any{"label": currency + " 可用余额", "value": total, "unit": "元"},
-			map[string]any{"label": currency + " 充值 / 赠送", "value": topped + " / " + granted, "unit": "元"},
+			map[string]any{"label": appText(currency+" 可用余额", currency+" available balance"), "value": total, "unit": appText("元", "CNY")},
+			map[string]any{"label": appText(currency+" 充值 / 赠送", currency+" topped up / granted"), "value": topped + " / " + granted, "unit": appText("元", "CNY")},
 		)
 		parts = append(parts, amountText(currency, total))
 	}
 	summary := strings.Join(parts, " · ")
 	if summary == "" {
-		summary = "余额未知"
+		summary = appText("余额未知", "Balance unavailable")
 	}
 	return map[string]any{"ok": true, "summary": summary, "fields": fields}
 }
@@ -181,7 +178,7 @@ func platformJSON(path, token string) (map[string]any, error) {
 		"x-client-bundle-id":       "",
 		"x-client-platform":        "web",
 		"x-client-version":         "1.1.1",
-		"x-client-locale":          "zh_CN",
+		"x-client-locale":          appLocaleServerTag(),
 		"x-client-timezone-offset": "-480",
 		"Origin":                   admin,
 		"Referer":                  admin + "/",
@@ -193,7 +190,7 @@ func platformJSON(path, token string) (map[string]any, error) {
 	if code := int(numVal(data["code"])); code != 0 {
 		msg := textVal(data["msg"])
 		if msg == "" {
-			msg = fmt.Sprintf("平台错误 %d", code)
+			msg = appText(fmt.Sprintf("平台错误 %d", code), fmt.Sprintf("Platform error %d", code))
 		}
 		return nil, fmt.Errorf("%s", msg)
 	}
@@ -204,7 +201,7 @@ func platformJSON(path, token string) (map[string]any, error) {
 	if code := int(numVal(body["biz_code"])); code != 0 {
 		msg := textVal(body["biz_msg"])
 		if msg == "" {
-			msg = fmt.Sprintf("业务错误 %d", code)
+			msg = appText(fmt.Sprintf("业务错误 %d", code), fmt.Sprintf("Business error %d", code))
 		}
 		return nil, fmt.Errorf("%s", msg)
 	}
@@ -249,15 +246,15 @@ func cachedDshBalance(account map[string]any) map[string]any {
 	bonus := toList(account["cachedBonus"])
 	fields := []map[string]any{}
 	parts := []string{}
-	appendWalletFields(cached, "账户余额", &fields, &parts)
-	appendWalletFields(bonus, "赠送余额", &fields, &parts)
+	appendWalletFields(cached, appText("账户余额", "Account balance"), &fields, &parts)
+	appendWalletFields(bonus, appText("赠送余额", "Bonus balance"), &fields, &parts)
 	summary := strings.Join(parts, " · ")
 	if summary == "" {
-		summary = "余额未知"
+		summary = appText("余额未知", "Balance unavailable")
 	}
 	return map[string]any{
 		"ok": true, "summary": summary, "fields": fields,
-		"note": "官方余额暂不可用，显示上次缓存", "cached": true,
+		"note": appText("官方余额暂不可用，显示上次缓存", "Official balance is unavailable; showing cached data"), "cached": true,
 	}
 }
 
@@ -284,7 +281,7 @@ func walletsJSON(list []any) []any {
 func dshBalance(account map[string]any) map[string]any {
 	token := str(account["token"])
 	if token == "" {
-		return map[string]any{"ok": false, "error": "DSH 登录已失效"}
+		return map[string]any{"ok": false, "error": appText("DSH 登录已失效", "DSH sign-in has expired")}
 	}
 	lastError := ""
 	profile, err := platformJSON("/auth-api/v0/users/current", token)
@@ -300,12 +297,12 @@ func dshBalance(account map[string]any) map[string]any {
 	if summary == nil {
 		if cached := cachedDshBalance(account); cached != nil {
 			if lastError != "" {
-				cached["note"] = "官方余额暂不可用，显示上次缓存：" + lastError
+				cached["note"] = appText("官方余额暂不可用，显示上次缓存：", "Official balance is unavailable; showing cached data: ") + lastError
 			}
 			return cached
 		}
 		if lastError == "" {
-			lastError = "DSH 余额接口不可用"
+			lastError = appText("DSH 余额接口不可用", "DSH balance API is unavailable")
 		}
 		return map[string]any{"ok": false, "error": lastError}
 	}
@@ -316,21 +313,21 @@ func dshBalance(account map[string]any) map[string]any {
 	bonus := asList(summary["bonus_wallets"])
 	fields := []map[string]any{}
 	parts := []string{}
-	appendWalletFields(normal, "账户余额", &fields, &parts)
-	appendWalletFields(bonus, "赠送余额", &fields, &parts)
+	appendWalletFields(normal, appText("账户余额", "Account balance"), &fields, &parts)
+	appendWalletFields(bonus, appText("赠送余额", "Bonus balance"), &fields, &parts)
 	if len(fields) == 0 {
 		if cached := cachedDshBalance(account); cached != nil {
 			if lastError != "" {
-				cached["note"] = "官方余额暂不可用，显示上次缓存：" + lastError
+				cached["note"] = appText("官方余额暂不可用，显示上次缓存：", "Official balance is unavailable; showing cached data: ") + lastError
 			}
 			return cached
 		}
-		return map[string]any{"ok": false, "error": "官方未返回余额数据"}
+		return map[string]any{"ok": false, "error": appText("官方未返回余额数据", "Official balance data was not returned")}
 	}
 	accounts.updateCachedDshBalance(str(account["id"]), walletsJSON(normal), walletsJSON(bonus), name, avatar)
 	summaryText := strings.Join(parts, " · ")
 	if summaryText == "" {
-		summaryText = "余额未知"
+		summaryText = appText("余额未知", "Balance unavailable")
 	}
 	return map[string]any{
 		"ok": true, "name": name, "avatar": avatar, "summary": summaryText,
@@ -346,7 +343,7 @@ func (s *accountStore) RefreshBalanceAsync(id string) {
 		account := findAccount(list, id)
 		if account == nil {
 			s.mu.Unlock()
-			emitNativeCall("__dsLocalAccountBalance", map[string]any{"id": id, "ok": false, "error": "账号不存在"})
+			emitNativeCall("__dsLocalAccountBalance", map[string]any{"id": id, "ok": false, "error": appText("账号不存在", "Account not found")})
 			return
 		}
 		copyAccount := map[string]any{}
@@ -369,7 +366,7 @@ func (s *accountStore) RefreshBalanceAsync(id string) {
 			s.mu.Unlock()
 			payload = dshBalance(copyAccount)
 		default:
-			payload = map[string]any{"ok": false, "error": "DS 网页账号暂不提供余额查询"}
+			payload = map[string]any{"ok": false, "error": appText("DS 网页账号暂不提供余额查询", "DS web accounts do not support balance checks")}
 		}
 		payload["id"] = id
 		payload["fetchedAt"] = time.Now().UnixMilli()
@@ -393,7 +390,9 @@ func (s *accountStore) updateCachedDshBalance(id string, normal, bonus []any, na
 	if avatar != "" {
 		account["avatar"] = avatar
 	}
-	s.save(list)
+	if err := s.save(list); err != nil {
+		nativeLogf("accounts", "save dsh balance cache failed: %v", err)
+	}
 }
 
 func (s *accountStore) RefreshDsProfileAsync(accountID string, force bool) {
@@ -409,8 +408,30 @@ func (s *accountStore) RefreshDsProfileAsync(accountID string, force bool) {
 			emitNativeCall("__dsDsProfile", map[string]any{"ok": false, "id": accountID, "error": err.Error()})
 			return
 		}
-		biz := asMap(asMap(jsonObj["data"])["biz_data"])
+		if code := int(numVal(jsonObj["code"])); code != 0 {
+			msg := textVal(jsonObj["msg"])
+			if msg == "" {
+				msg = appText("获取账号资料失败", "Failed to load account profile")
+			}
+			emitNativeCall("__dsDsProfile", map[string]any{"ok": false, "id": accountID, "error": msg})
+			return
+		}
+		data := asMap(jsonObj["data"])
+		if data == nil {
+			emitNativeCall("__dsDsProfile", map[string]any{"ok": false, "id": accountID, "error": appText("获取账号资料失败", "Failed to load account profile")})
+			return
+		}
+		if bizCode := int(numVal(data["biz_code"])); bizCode != 0 {
+			msg := textVal(data["biz_msg"])
+			if msg == "" {
+				msg = appText("获取账号资料失败", "Failed to load account profile")
+			}
+			emitNativeCall("__dsDsProfile", map[string]any{"ok": false, "id": accountID, "error": msg})
+			return
+		}
+		biz := asMap(data["biz_data"])
 		if biz == nil {
+			emitNativeCall("__dsDsProfile", map[string]any{"ok": false, "id": accountID, "error": appText("获取账号资料失败", "Failed to load account profile")})
 			return
 		}
 		profile := asMap(biz["id_profile"])
@@ -441,7 +462,9 @@ func (s *accountStore) RefreshDsProfileAsync(accountID string, force bool) {
 				changed = true
 			}
 			if changed {
-				s.save(list)
+				if err := s.save(list); err != nil {
+					nativeLogf("accounts", "save ds profile failed: %v", err)
+				}
 			}
 			accountCopy := map[string]any{}
 			for k, v := range account {

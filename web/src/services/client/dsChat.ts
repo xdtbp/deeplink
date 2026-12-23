@@ -1,3 +1,4 @@
+import { translate } from '../../i18n/index.js'
 import { nativeDsAccountId } from './dsWeb.js'
 
 /** 本地 DS 网页聊天：隐藏 WebView 引擎执行 PoW + SSE，这里配对事件。 */
@@ -123,7 +124,7 @@ const installSinks = () => {
     finish(payload.requestId)
   }
   holder.__dsChatError = (payload) => {
-    fail(payload.requestId, payload.message || '发送失败')
+    fail(payload.requestId, payload.message || translate('dsChatSendFailed'))
   }
   const uploadHolder = window as unknown as {
     __dsChatUploaded?: (payload: { requestId: string; fileId: string }) => void
@@ -142,7 +143,7 @@ const installSinks = () => {
     if (waiter) {
       uploadWaiters.delete(payload.requestId)
       window.clearTimeout(waiter.timer)
-      waiter.reject(new Error(payload.message || '附件上传失败'))
+      waiter.reject(new Error(payload.message || translate('dsChatUploadFailed')))
     }
   }
   const downloadHolder = window as unknown as {
@@ -166,7 +167,7 @@ const installSinks = () => {
     if (waiter) {
       downloadWaiters.delete(payload.requestId)
       window.clearTimeout(waiter.timer)
-      waiter.reject(new Error(payload.message || '附件下载失败'))
+      waiter.reject(new Error(payload.message || translate('dsChatDownloadFailed')))
     }
   }
 }
@@ -196,15 +197,15 @@ export const streamDsWebChat = ({
 }): Promise<void> => {
   const api = bridge()
   if (!api?.start) {
-    return Promise.reject(new Error('DS 网页发送需要原生环境'))
+    return Promise.reject(new Error(translate('dsChatNativeSendRequired')))
   }
   const requestId = `ds-chat:${++seq}`
   return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => fail(requestId, 'DS 网页发送超时'), 5 * 60_000)
+    const timer = window.setTimeout(() => fail(requestId, translate('dsChatSendTimeout')), 5 * 60_000)
     waiters.set(requestId, { handlers, resolve, reject, timer })
     const onAbort = () => {
       api.stop?.(requestId)
-      fail(requestId, '已停止')
+      fail(requestId, translate('dsChatStopped'))
     }
     if (signal.aborted) {
       onAbort()
@@ -230,7 +231,7 @@ const blobToBase64 = (blob: Blob): Promise<string> =>
       const text = String(reader.result || '')
       resolve(text.slice(text.indexOf(',') + 1))
     }
-    reader.onerror = () => reject(new Error('读取附件失败'))
+    reader.onerror = () => reject(new Error(translate('dsChatReadAttachmentFailed')))
     reader.readAsDataURL(blob)
   })
 
@@ -238,14 +239,14 @@ const blobToBase64 = (blob: Blob): Promise<string> =>
 export const downloadDsWebUrl = async (url: string): Promise<Blob> => {
   const api = bridge()
   if (!api?.download) {
-    throw new Error('附件下载需要原生环境')
+    throw new Error(translate('dsChatNativeDownloadRequired'))
   }
   const requestId = `ds-download:${++seq}`
   const { base64, mime } = await new Promise<{ base64: string; mime: string }>(
     (resolve, reject) => {
       const timer = window.setTimeout(() => {
         downloadWaiters.delete(requestId)
-        reject(new Error('附件下载超时'))
+        reject(new Error(translate('dsChatDownloadTimeout')))
       }, 90_000)
       downloadWaiters.set(requestId, { resolve, reject, timer })
       api.download?.(url, requestId)
@@ -264,20 +265,53 @@ export const uploadDsWebFile = async (
   source: string,
   blob: Blob,
   name: string,
-  mime: string
+  mime: string,
+  signal?: AbortSignal
 ): Promise<string> => {
   const api = bridge()
   if (!api?.upload) {
-    throw new Error('DS 网页附件上传需要原生环境')
+    throw new Error(translate('dsChatNativeUploadRequired'))
+  }
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError')
   }
   const base64 = await blobToBase64(blob)
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError')
+  }
   const requestId = `ds-upload:${++seq}`
   return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      window.clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    }
     const timer = window.setTimeout(() => {
+      cleanup()
       uploadWaiters.delete(requestId)
-      reject(new Error('附件上传超时'))
+      reject(new Error(translate('dsChatUploadTimeout')))
     }, 120_000)
-    uploadWaiters.set(requestId, { resolve, reject, timer })
+    const onAbort = () => {
+      cleanup()
+      uploadWaiters.delete(requestId)
+      try {
+        api.stop?.(requestId)
+      } catch {
+        // ignore
+      }
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    uploadWaiters.set(requestId, {
+      resolve: (id) => {
+        cleanup()
+        resolve(id)
+      },
+      reject: (error) => {
+        cleanup()
+        reject(error)
+      },
+      timer,
+    })
     api.upload?.(nativeDsAccountId(source), base64, name, mime || blob.type, requestId)
   })
 }
@@ -307,15 +341,15 @@ export const editDsWebChat = ({
 }): Promise<void> => {
   const api = bridge()
   if (!api?.edit) {
-    return Promise.reject(new Error('DS 网页编辑需要原生环境'))
+    return Promise.reject(new Error(translate('dsChatNativeEditRequired')))
   }
   const requestId = `ds-edit:${++seq}`
   return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => fail(requestId, 'DS 网页编辑超时'), 5 * 60_000)
+    const timer = window.setTimeout(() => fail(requestId, translate('dsChatEditTimeout')), 5 * 60_000)
     waiters.set(requestId, { handlers, resolve, reject, timer })
     const onAbort = () => {
       api.stop?.(requestId)
-      fail(requestId, '已停止')
+      fail(requestId, translate('dsChatStopped'))
     }
     if (signal.aborted) {
       onAbort()
@@ -355,15 +389,15 @@ export const regenerateDsWebChat = ({
 }): Promise<void> => {
   const api = bridge()
   if (!api?.regenerate) {
-    return Promise.reject(new Error('DS 网页重新生成需要原生环境'))
+    return Promise.reject(new Error(translate('dsChatNativeRegenerateRequired')))
   }
   const requestId = `ds-regen:${++seq}`
   return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => fail(requestId, 'DS 网页重新生成超时'), 5 * 60_000)
+    const timer = window.setTimeout(() => fail(requestId, translate('dsChatRegenerateTimeout')), 5 * 60_000)
     waiters.set(requestId, { handlers, resolve, reject, timer })
     const onAbort = () => {
       api.stop?.(requestId)
-      fail(requestId, '已停止')
+      fail(requestId, translate('dsChatStopped'))
     }
     if (signal.aborted) {
       onAbort()

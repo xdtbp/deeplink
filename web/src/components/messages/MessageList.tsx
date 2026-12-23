@@ -23,15 +23,23 @@ import type { Message } from '../../services/chat/types.js'
  * 会话共用可重试的附件上传失败入口，覆盖当前提问与历史消息中的附件。
  * 点击后按失败的回答重新补传附件并请求。
  */
-const getUploadRetryId = (messages: Message[], streaming: boolean) => {
-  const last = messages.at(-1)
-  return !streaming &&
-    last?.role === 'assistant' &&
-    last.status === 'error' &&
-    last.error?.kind === 'upload' &&
-    last.error.retryable
-    ? last.id
-    : null
+const getUploadRetryMap = (messages: Message[], streaming: boolean) => {
+  const map = new Map<string, string>()
+  if (streaming) {
+    return map
+  }
+  for (const message of messages) {
+    if (
+      message.role === 'assistant' &&
+      message.status === 'error' &&
+      message.error?.kind === 'upload' &&
+      message.error.retryable &&
+      message.parentId
+    ) {
+      map.set(message.parentId, message.id)
+    }
+  }
+  return map
 }
 import styles from './MessageList.module.css'
 import { getLayoutRect } from '../../utils/layoutViewport.js'
@@ -609,7 +617,7 @@ export const MessageList = ({
     }
   }
   const turnTokens = turnTokensRef.current.map
-  const uploadRetryId = getUploadRetryId(messages, streaming)
+  const uploadRetryMap = getUploadRetryMap(messages, streaming)
   return (
     <ScrollToBottomContext.Provider value={scrollToBottom}>
       <div className={styles.container}>
@@ -627,7 +635,7 @@ export const MessageList = ({
                   message={message}
                   readOnly={readOnly}
                   canEdit={!readOnly || isDsSource(session.source ?? '')}
-                  retryUploadId={uploadRetryId}
+                  retryUploadId={uploadRetryMap.get(message.id) ?? null}
                   isFirst={index === 0}
                   isLast={index === lastIndex || index === lastIndex - 1}
                   busy={streaming}

@@ -1,9 +1,13 @@
+import { translate } from '../i18n/index.js'
 import {
   addApiAccount,
   addDsAccount,
   addDshAccount,
   listLocalAccounts,
   notifyLocalAccountsChanged,
+  setLocalAccountDefaultModel,
+  setLocalAccountEnabled,
+  setLocalAccountModels,
 } from './localAccounts.js'
 
 type TokenAccount = {
@@ -71,19 +75,33 @@ export const importLocalTokenBundle = (
         ? parsed.accounts
         : null
     if (!rawList) {
-      return { ok: false, imported: 0, error: '文件内容不是有效的令牌数据' }
+      return { ok: false, imported: 0, error: translate('tokenBundleInvalid') }
     }
     let imported = 0
     const existing = listLocalAccounts()
-    const seenDsh = new Set(
-      existing.filter((account) => account.type === 'dsh' && account.token).map((account) => account.token)
+    const byDsh = new Map(
+      existing.filter((account) => account.type === 'dsh' && account.token).map((account) => [account.token, account])
     )
-    const seenDs = new Set(
-      existing.filter((account) => account.type === 'ds' && account.token).map((account) => account.token)
+    const byDs = new Map(
+      existing.filter((account) => account.type === 'ds' && account.token).map((account) => [account.token, account])
     )
-    const seenApi = new Set(
-      existing.filter((account) => account.type === 'api' && account.key).map((account) => account.key)
+    const byApi = new Map(
+      existing.filter((account) => account.type === 'api' && account.key).map((account) => [account.key, account])
     )
+    const applyMeta = (accountId: string, item: Record<string, unknown>) => {
+      const rawModels = Array.isArray(item.models)
+        ? item.models.filter((model): model is string => typeof model === 'string' && model.trim() !== '')
+        : null
+      if (rawModels && rawModels.length > 0) {
+        setLocalAccountModels(accountId, rawModels)
+      }
+      if (typeof item.defaultModel === 'string' && item.defaultModel.trim() !== '') {
+        setLocalAccountDefaultModel(accountId, item.defaultModel.trim())
+      }
+      if (typeof item.enabled === 'boolean') {
+        setLocalAccountEnabled(accountId, item.enabled)
+      }
+    }
     for (const item of rawList) {
       if (!isRecord(item)) {
         continue
@@ -94,37 +112,55 @@ export const importLocalTokenBundle = (
       const email = typeof item.email === 'string' ? item.email : ''
       if (type === 'dsh') {
         const token = typeof item.token === 'string' ? item.token.trim() : ''
-        if (!token || seenDsh.has(token)) {
+        if (!token) {
           continue
         }
-        const result = addDshAccount(name || 'DSH 账号', token, avatar, email)
-        if (result.ok) {
-          seenDsh.add(token)
+        const existingAccount = byDsh.get(token)
+        if (existingAccount) {
+          applyMeta(existingAccount.id, item)
+          continue
+        }
+        const result = addDshAccount(name || translate('defaultDshAccountName'), token, avatar, email)
+        if (result.ok && result.account) {
+          byDsh.set(token, result.account)
+          applyMeta(result.account.id, item)
           imported += 1
         }
       } else if (type === 'ds') {
         const token = typeof item.token === 'string' ? item.token.trim() : ''
         const uid = typeof item.uid === 'string' ? item.uid.trim() : ''
-        if (!token || seenDs.has(token)) {
+        if (!token) {
           continue
         }
-        const result = addDsAccount(name || 'DS 网页账号', token, avatar, uid, true)
-        if (result.ok) {
-          seenDs.add(token)
+        const existingAccount = byDs.get(token)
+        if (existingAccount) {
+          applyMeta(existingAccount.id, item)
+          continue
+        }
+        const result = addDsAccount(name || translate('defaultDsAccountName'), token, avatar, uid, true)
+        if (result.ok && result.account) {
+          byDs.set(token, result.account)
+          applyMeta(result.account.id, item)
           imported += 1
         }
       } else if (type === 'api') {
         const key = typeof item.key === 'string' ? item.key.trim() : ''
-        if (!key || seenApi.has(key)) {
+        if (!key) {
+          continue
+        }
+        const existingAccount = byApi.get(key)
+        if (existingAccount) {
+          applyMeta(existingAccount.id, item)
           continue
         }
         const baseUrl =
           typeof item.baseUrl === 'string' && item.baseUrl.trim()
             ? item.baseUrl.trim()
             : 'https://api.deepseek.com'
-        const result = addApiAccount(name || '官方 API', key, baseUrl)
-        if (result.ok) {
-          seenApi.add(key)
+        const result = addApiAccount(name || translate('defaultApiAccountName'), key, baseUrl)
+        if (result.ok && result.account) {
+          byApi.set(key, result.account)
+          applyMeta(result.account.id, item)
           imported += 1
         }
       }

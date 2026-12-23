@@ -46,6 +46,7 @@ export const useHistoryImport = () => {
           startProgress('reading')
         } else {
           finishProgress()
+          setStatus((current) => (current && current.key === 'importReading' ? null : current))
         }
       },
     })

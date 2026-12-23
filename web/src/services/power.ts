@@ -7,7 +7,30 @@ type PowerBridge = { begin?: () => void; end?: () => void }
 
 const bridge = () => (window as unknown as { AndroidPower?: PowerBridge }).AndroidPower
 
+let activeStreams = 0
+let pageHideBound = false
+
+const bindPageHide = () => {
+  if (pageHideBound || typeof window === 'undefined') {
+    return
+  }
+  pageHideBound = true
+  window.addEventListener('pagehide', () => {
+    activeStreams = 0
+    try {
+      bridge()?.end?.()
+    } catch {
+      // ignore
+    }
+  })
+}
+
 export const beginStreamKeepAlive = () => {
+  bindPageHide()
+  activeStreams += 1
+  if (activeStreams !== 1) {
+    return
+  }
   try {
     bridge()?.begin?.()
   } catch {
@@ -16,6 +39,13 @@ export const beginStreamKeepAlive = () => {
 }
 
 export const endStreamKeepAlive = () => {
+  if (activeStreams <= 0) {
+    return
+  }
+  activeStreams -= 1
+  if (activeStreams !== 0) {
+    return
+  }
   try {
     bridge()?.end?.()
   } catch {

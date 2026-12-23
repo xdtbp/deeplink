@@ -17,8 +17,6 @@ type MathHtmlResult =
   /** 流式已结束仍无法渲染：把原文摊开，并标记为源码 */
   | { renderMode: 'raw'; text: string }
 
-const noop = () => {}
-
 /**
  * KaTeX 渲染公式，三种结果：
  * - katex：渲染成功
@@ -29,16 +27,56 @@ const noop = () => {}
  */
 const useMathHtml = (input: string, isInline: boolean): MathHtmlResult => {
   const streaming = useContext(MathStreamingContext)
-  // 上一次成功渲染的 innerHTML，流式中途暂时不完整时用它兜底
-  const lastHtmlRef = useRef<string | null>(null)
-  const katexRef = useRef(ensureKatex())
+  // 上一次成功渲染的 HTML 及对应输入；只在流式增长且同为行内/块级时兜底
+  const lastHtmlRef = useRef<{ html: string; input: string; inline: boolean } | null>(null)
+  const katexRef = useRef<Katex | Promise<Katex> | null>(null)
+  if (katexRef.current === null) {
+    katexRef.current = ensureKatex()
+  }
   const [katex, setKatex] = useState<Katex | null>(
     katexRef.current instanceof Promise ? null : katexRef.current
   )
 
   useEffect(() => {
-    if (katexRef.current instanceof Promise) {
-      katexRef.current.then(setKatex, noop)
+    let cancelled = false
+    let timer = 0
+    let attempts = 0
+    const load = () => {
+      const current = ensureKatex()
+      if (!(current instanceof Promise)) {
+        setKatex(current)
+        return
+      }
+      current.then(
+        (loaded) => {
+          if (!cancelled) {
+            setKatex(loaded)
+          }
+        },
+        () => {
+          // 加载失败（如网络波动）：延迟重试，联网时立即重试
+          if (cancelled || attempts >= 6) {
+            return
+          }
+          attempts += 1
+          timer = window.setTimeout(load, Math.min(30_000, 3_000 * attempts))
+        }
+      )
+    }
+    load()
+    const onOnline = () => {
+      if (cancelled) {
+        return
+      }
+      window.clearTimeout(timer)
+      attempts = 0
+      load()
+    }
+    window.addEventListener('online', onOnline)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+      window.removeEventListener('online', onOnline)
     }
   }, [])
 
@@ -52,11 +90,20 @@ const useMathHtml = (input: string, isInline: boolean): MathHtmlResult => {
       const html = katex
         .renderToString(input, { throwOnError: true, strict: false, displayMode: !isInline })
         .slice(prefix.length, -suffix.length)
-      lastHtmlRef.current = html
+      lastHtmlRef.current = { html, input, inline: isInline }
       return { renderMode: 'katex', html }
     } catch {
-      if (lastHtmlRef.current !== null) {
-        return { renderMode: 'katex', html: lastHtmlRef.current }
+      const last = lastHtmlRef.current
+      if (
+        streaming &&
+        last !== null &&
+        last.inline === isInline &&
+        input.startsWith(last.input)
+      ) {
+        return { renderMode: 'katex', html: last.html }
+      }
+      if (!streaming) {
+        lastHtmlRef.current = null
       }
       return streaming ? { renderMode: 'pending' } : { renderMode: 'raw', text: input }
     }

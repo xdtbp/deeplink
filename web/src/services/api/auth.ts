@@ -1,3 +1,4 @@
+import { translate } from '../../i18n/index.js'
 import { useAccount } from '../account.js'
 import { useSettings } from '../settings.js'
 import { ensureRelayToken, isKindDisabled, normalizeUrl, relayFor, relayKey, type ApiKind } from '../relay.js'
@@ -70,7 +71,7 @@ export const resolveAuth = async (
   }
   // 用户把这路接口关掉了：直接拒绝，不要偷偷回落到别的通道
   if (isKindDisabled(kind)) {
-    throw new Error('此接口已被禁用')
+    throw new Error(translate('interfaceDisabled'))
   }
   const relay = relayFor(kind)
   if (relay) {

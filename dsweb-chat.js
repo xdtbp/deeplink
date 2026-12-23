@@ -4,12 +4,21 @@
   if (window.__dsWebChat) return
 
   var controllers = {}
+  var uploads = {}
   var wasmPromise = null
+
+  function L(zh, en) {
+    try {
+      return String(window.__dsClientLocale || 'zh-CN').toLowerCase().indexOf('en') === 0 ? en : zh
+    } catch (e) {
+      return zh
+    }
+  }
 
   function clientHeaders(token) {
     var locale = 'zh_CN'
     try {
-      var raw = String(navigator.language || 'zh-CN').replace('-', '_')
+      var raw = String(window.__dsClientLocale || navigator.language || 'zh-CN').replace('-', '_')
       if (raw) locale = raw
     } catch (e) {}
     var offset = 28800
@@ -45,7 +54,7 @@
         if (hit) return 'https://fe-static.deepseek.com/chat/' + hit[0]
       } catch (e) {}
     }
-    throw new Error('没有找到 PoW WASM')
+    throw new Error(L('没有找到 PoW WASM', 'PoW WASM not found'))
   }
 
   async function compileWasm() {
@@ -61,7 +70,7 @@
 
   async function solve(challenge) {
     if (!challenge || challenge.algorithm !== 'DeepSeekHashV1') {
-      throw new Error('不支持的 PoW 算法')
+      throw new Error(L('不支持的 PoW 算法', 'Unsupported PoW algorithm'))
     }
     var module = await compileWasm()
     var instance = await WebAssembly.instantiate(module, {})
@@ -85,7 +94,7 @@
     } finally {
       ex.__wbindgen_add_to_stack_pointer(16)
     }
-    if (!status || !isFinite(answer) || answer <= 0) throw new Error('PoW 求解失败')
+    if (!status || !isFinite(answer) || answer <= 0) throw new Error(L('PoW 求解失败', 'PoW solve failed'))
     var payload = {
       algorithm: challenge.algorithm,
       challenge: challenge.challenge,
@@ -97,16 +106,17 @@
     return btoa(unescape(encodeURIComponent(JSON.stringify(payload))))
   }
 
-  async function createPow(token, targetPath) {
+  async function createPow(token, targetPath, signal) {
     var res = await fetch('/api/v0/chat/create_pow_challenge', {
       method: 'POST',
       headers: headers(token),
-      body: JSON.stringify({ target_path: targetPath })
+      body: JSON.stringify({ target_path: targetPath }),
+      signal: signal
     })
     var json = await res.json().catch(function () { return null })
     var challenge = json && json.data && json.data.biz_data && json.data.biz_data.challenge
     if (!challenge) {
-      throw new Error((json && json.data && json.data.biz_msg) || (json && json.msg) || '获取 PoW 挑战失败')
+      throw new Error((json && json.data && json.data.biz_msg) || (json && json.msg) || L('获取 PoW 挑战失败', 'Failed to get PoW challenge'))
     }
     return solve(challenge)
   }
@@ -119,7 +129,7 @@
     })
     var json = await res.json().catch(function () { return null })
     var id = json && json.data && json.data.biz_data && json.data.biz_data.chat_session && json.data.biz_data.chat_session.id
-    if (!id) throw new Error((json && json.data && json.data.biz_msg) || (json && json.msg) || '创建会话失败')
+    if (!id) throw new Error((json && json.data && json.data.biz_msg) || (json && json.msg) || L('创建会话失败', 'Failed to create chat'))
     return id
   }
 
@@ -229,9 +239,23 @@
         ? state.fragments.length - 1
         : Number(payload.p.split('/')[2])
       var target = ensureFragment(state, index)
-      if (payload.o === 'APPEND') target.content += String(payload.v == null ? '' : payload.v)
-      else if (payload.v !== undefined) target.content = String(payload.v)
-      if (payload.v && isSpeakable(target.type)) state.delta(target.type, String(payload.v))
+      if (payload.o === 'APPEND') {
+        var appendText = String(payload.v == null ? '' : payload.v)
+        target.content += appendText
+        if (appendText && isSpeakable(target.type)) state.delta(target.type, appendText)
+      } else if (payload.v !== undefined) {
+        var prevContent = target.content
+        var nextContent = String(payload.v)
+        target.content = nextContent
+        if (isSpeakable(target.type)) {
+          if (prevContent === '') {
+            if (nextContent) state.delta(target.type, nextContent)
+          } else if (nextContent.length > prevContent.length && nextContent.indexOf(prevContent) === 0) {
+            var suffix = nextContent.slice(prevContent.length)
+            if (suffix) state.delta(target.type, suffix)
+          }
+        }
+      }
       return
     }
     if (
@@ -298,7 +322,7 @@
       if (regenerating) {
         var chatMessageId = payload.chatMessageId
         if (chatMessageId == null || chatMessageId === '') {
-          throw new Error('没有可重新生成的回答')
+          throw new Error(L('没有可重新生成的回答', 'No answer available to regenerate'))
         }
         // 官方网页实际使用 child_message_id 指向要替换的旧回答，不是 chat_message_id
         body = {
@@ -310,7 +334,7 @@
         }
       } else if (editing) {
         if (payload.chatMessageId == null || payload.chatMessageId === '') {
-          throw new Error('没有可修改的消息')
+          throw new Error(L('没有可修改的消息', 'No message available to edit'))
         }
         body = {
           chat_session_id: sessionId,
@@ -347,11 +371,11 @@
         body: JSON.stringify(body),
         signal: controller.signal
       })
-      if (!res.ok) throw new Error('发送失败 HTTP ' + res.status)
+      if (!res.ok) throw new Error(L('发送失败', 'Send failed') + ' HTTP ' + res.status)
       var type = res.headers.get('content-type') || ''
       if (type.indexOf('text/event-stream') < 0) {
         var data = await res.json().catch(function () { return null })
-        throw new Error((data && data.data && data.data.biz_msg) || (data && data.msg) || '网页接口返回非流式错误')
+        throw new Error((data && data.data && data.data.biz_msg) || (data && data.msg) || L('网页接口返回非流式错误', 'Web API returned a non-stream error'))
       }
       var toolsSeen = {}
       receivedCount = 0
@@ -399,9 +423,9 @@
           var dataObj
           try { dataObj = JSON.parse(raw) } catch (e) { continue }
           if ((event === 'hint' || event === 'toast') && dataObj && dataObj.type === 'error') {
-            var reason = String(dataObj.content || dataObj.message || '网页接口返回错误')
+            var reason = String(dataObj.content || dataObj.message || L('网页接口返回错误', 'Web API returned an error'))
             throw new Error(/regeneration limit|regenerate limit|too frequent|too many|重新生成.{0,6}(上限|限制|频繁)|次数.{0,4}(上限|用完)|(编辑|重新生成).{0,4}频繁/i.test(reason)
-              ? '官方重新生成过于频繁，请稍后再试'
+              ? L('官方重新生成过于频繁，请稍后再试', 'Official regenerate requests are too frequent. Please try again later')
               : reason)
           }
           if (event === 'ready') {
@@ -426,7 +450,7 @@
         await new Promise(function (r) { setTimeout(r, 1500) })
         continue
       }
-      throw new Error('官方没有返回内容，请重试')
+      throw new Error(L('官方没有返回内容，请重试', 'The service returned no content. Please try again'))
       }
       if (timer) { clearTimeout(timer); flush() }
       if (state.usageBreakdown) {
@@ -435,7 +459,7 @@
       AndroidDsChat.onDone(requestId, state.usage || 0)
     } catch (e) {
       if (timer) { clearTimeout(timer); flush() }
-      AndroidDsChat.onError(requestId, controller.signal.aborted ? '已停止' : (e && e.message) || '发送失败')
+      AndroidDsChat.onError(requestId, controller.signal.aborted ? L('已停止', 'Stopped') : (e && e.message) || L('发送失败', 'Send failed'))
     } finally {
       delete controllers[requestId]
     }
@@ -451,8 +475,11 @@
   async function uploadOne(payload) {
     var requestId = payload.requestId
     var token = payload.token
+    var uploadController = new AbortController()
+    uploads[requestId] = uploadController
     try {
-      var pow = await createPow(token, '/api/v0/file/upload_file')
+      var pow = await createPow(token, '/api/v0/file/upload_file', uploadController.signal)
+      if (uploadController.signal.aborted) throw new DOMException('Aborted', 'AbortError')
       var form = new FormData()
       var blob = base64ToBlob(payload.base64, payload.mime)
       form.append('file', blob, payload.name || 'file')
@@ -462,16 +489,20 @@
       var res = await fetch('/api/v0/file/upload_file', {
         method: 'POST',
         headers: uploadHeaders,
-        body: form
+        body: form,
+        signal: uploadController.signal
       })
       var json = await res.json().catch(function () { return null })
       var id = json && json.data && json.data.biz_data && json.data.biz_data.id
-      if (!id) throw new Error((json && json.data && json.data.biz_msg) || (json && json.msg) || '附件上传失败')
+      if (!id) throw new Error((json && json.data && json.data.biz_msg) || (json && json.msg) || L('附件上传失败', 'Attachment upload failed'))
       // 等官方解析完成（250ms 轮询，缩短首字前等待）
       for (var i = 0; i < 60; i++) {
+        if (uploadController.signal.aborted) throw new DOMException('Aborted', 'AbortError')
         await new Promise(function (r) { setTimeout(r, 250) })
+        if (uploadController.signal.aborted) throw new DOMException('Aborted', 'AbortError')
         var fetchedRes = await fetch('/api/v0/file/fetch_files?file_ids=' + encodeURIComponent(id), {
-          headers: headers(token)
+          headers: headers(token),
+          signal: uploadController.signal
         })
         var fetched = await fetchedRes.json().catch(function () { return null })
         var file = fetched && fetched.data && fetched.data.biz_data && fetched.data.biz_data.files && fetched.data.biz_data.files[0]
@@ -479,11 +510,13 @@
           AndroidDsChat.onUploaded(requestId, id)
           return
         }
-        if (file && file.status === 'FAILED') throw new Error('附件解析失败')
+        if (file && file.status === 'FAILED') throw new Error(L('附件解析失败', 'Failed to parse attachment'))
       }
       AndroidDsChat.onUploaded(requestId, id)
     } catch (e) {
-      AndroidDsChat.onUploadError(requestId, (e && e.message) || '附件上传失败')
+      AndroidDsChat.onUploadError(requestId, (e && e.message) || L('附件上传失败', 'Attachment upload failed'))
+    } finally {
+      if (uploads[requestId] === uploadController) delete uploads[requestId]
     }
   }
 
@@ -517,6 +550,11 @@
   }
 
   window.__dsWebChatStop = function (requestId) {
+    var upload = uploads[requestId]
+    if (upload) {
+      try { upload.abort() } catch (e) {}
+      delete uploads[requestId]
+    }
     var entry = controllers[requestId]
     if (!entry) return
     entry.stopped = true

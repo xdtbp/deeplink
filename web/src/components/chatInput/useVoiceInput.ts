@@ -40,11 +40,13 @@ export const useVoiceInput = (onText: (text: string) => void) => {
   const recordingRef = useRef<Recording | null>(null)
   const controllerRef = useRef<AbortController | null>(null)
   const operationRef = useRef(0)
+  const finishingRef = useRef<number | null>(null)
   const onTextRef = useRef(onText)
   onTextRef.current = onText
 
   const cancelOperation = useCallback(() => {
     operationRef.current++
+    finishingRef.current = null
     recordingRef.current?.cancel()
     recordingRef.current = null
     controllerRef.current?.abort()
@@ -57,13 +59,20 @@ export const useVoiceInput = (onText: (text: string) => void) => {
   }, [cancelOperation])
 
   const finish = useCallback(async () => {
+    const operation = operationRef.current
     const recording = recordingRef.current
     if (!recording) {
-      // 仍在等待麦克风授权时也允许取消；迟到的录音对象会立即释放。
-      cancel()
+      // 录音到时限自动结束后松手会再次触发 finish；此时转写已在收尾，不能当取消处理。
+      if (finishingRef.current !== operation) {
+        // 仍在等待麦克风授权时也允许取消；迟到的录音对象会立即释放。
+        cancel()
+      }
       return
     }
-    const operation = operationRef.current
+    if (finishingRef.current === operation) {
+      return
+    }
+    finishingRef.current = operation
     recordingRef.current = null
     let controller: AbortController | null = null
     try {
@@ -73,7 +82,11 @@ export const useVoiceInput = (onText: (text: string) => void) => {
       } finally {
         recording.cancel()
       }
-      if (operationRef.current !== operation || !audio) {
+      if (operationRef.current !== operation) {
+        return
+      }
+      if (!audio || audio.size === 0) {
+        showToast({ key: 'voiceInputEmpty' })
         return
       }
       controller = new AbortController()
@@ -91,9 +104,12 @@ export const useVoiceInput = (onText: (text: string) => void) => {
     } catch (error) {
       if (operationRef.current === operation && !controller?.signal.aborted) {
         const detail = error instanceof Error ? error.message : ''
-        showToast(detail.includes('本地语音') ? detail : { key: 'voiceInputFailed' })
+        showToast(detail.includes('本地语音') || /local speech/i.test(detail) ? detail : { key: 'voiceInputFailed' })
       }
     } finally {
+      if (finishingRef.current === operation) {
+        finishingRef.current = null
+      }
       if (operationRef.current === operation) {
         controllerRef.current = null
         setStatus('idle')
@@ -107,6 +123,7 @@ export const useVoiceInput = (onText: (text: string) => void) => {
       return
     }
     const operation = ++operationRef.current
+    finishingRef.current = null
     setStatus('recording')
     const onLimit = () => {
       if (operationRef.current === operation) {

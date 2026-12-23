@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
-import { useTranslate } from '../../i18n/index.js'
+import { translate, useTranslate } from '../../i18n/index.js'
 import type { Message } from '../../services/chat/types.js'
 import { useDismiss } from '../base/anchored.js'
 import { scrollToMessage } from '../messages/scrollControl.js'
@@ -19,7 +19,7 @@ const userText = (message: Message): string => {
   if (text) {
     return text
   }
-  return message.files.length > 0 ? '[图片/文件]' : ''
+  return message.files.length > 0 ? translate('fileOnlyPreview') : ''
 }
 
 /**

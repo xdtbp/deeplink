@@ -68,6 +68,10 @@ export const VoiceButton = ({
         return
       }
       event.preventDefault()
+      if (status === 'transcribing') {
+        onCancel()
+        return
+      }
       try {
         event.currentTarget.setPointerCapture(event.pointerId)
       } catch {
@@ -96,7 +100,8 @@ export const VoiceButton = ({
       const wasCancel = cancelArmedRef.current
       startYRef.current = null
       setCancelArmed(false)
-      if (wasActive) {
+      // 录音到时限自动结束并进入转写后，松手不应再触发结束/取消
+      if (wasActive && status === 'recording') {
         if (wasCancel) {
           onCancel()
         } else {

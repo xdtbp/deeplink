@@ -3,6 +3,8 @@
  * 网页环境退回浏览器下载（支持 File System Access 时也弹保存框）。
  */
 
+import { translate } from '../i18n/index.js'
+
 type SaveBridge = {
   saveFile?: (base64: string, name: string, mime: string) => void
   saveImageToAlbum?: (base64: string, name: string) => boolean
@@ -22,7 +24,7 @@ const blobToBase64 = (blob: Blob): Promise<string> =>
       const comma = dataUrl.indexOf(',')
       resolve(comma >= 0 ? dataUrl.slice(comma + 1) : '')
     }
-    reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'))
+    reader.onerror = () => reject(reader.error ?? new Error(translate('fileReadFailed')))
     reader.readAsDataURL(blob)
   })
 
@@ -67,7 +69,7 @@ export const saveBlob = async (blob: Blob, name: string, mime = ''): Promise<voi
   // 图片统一直接存系统相册，不弹保存位置选择器
   if (api?.saveImageToAlbum && isImage) {
     if (api.saveImageToAlbum(await blobToBase64(blob), safeName) === false) {
-      throw new Error('保存图片失败')
+      throw new Error(translate('imageSaveFailed'))
     }
     return
   }

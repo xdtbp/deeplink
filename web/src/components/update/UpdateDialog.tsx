@@ -1,4 +1,3 @@
-import { useEffect, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import type { UpdateInfo, UpdateSource } from '../../services/update.js'
 import { Button } from '../base/Button.js'
@@ -24,14 +23,8 @@ export const UpdateDialog = ({
   const t = useTranslate()
   const inApp = canDownloadApk() && Boolean(info.apkUrl)
   const { phase, percent, total, start, retryInstall, openSettings } = useApkDownload()
-  // 点过「立即更新」后按钮先收起来，等阶段回到 idle 再放出来
-  const [started, setStarted] = useState(false)
   const busy = phase === 'downloading' || phase === 'ready' || phase === 'install'
-  useEffect(() => {
-    if (started && phase === 'idle') {
-      setStarted(false)
-    }
-  }, [started, phase])
+
   const go = (source?: UpdateSource) => {
     const url = (source && info.links.find((item) => item.source === source)?.url) || info.url
     window.open(url, '_blank', 'noreferrer')
@@ -56,6 +49,7 @@ export const UpdateDialog = ({
     <Modal
       title={t('updateFoundTitle')}
       closable={!busy}
+      dismissible={!busy}
       className={styles.dialog}
       onClose={onClose}
       footer={
@@ -80,7 +74,6 @@ export const UpdateDialog = ({
                 size="m"
                 block
                 onClick={() => {
-                  setStarted(true)
                   start(info.apkUrl, info.apkName)
                 }}
               >

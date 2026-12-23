@@ -1,13 +1,12 @@
 import clsx from 'clsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
-import { absoluteUrl, clientErrorMessage, hasClientServer } from '../../services/client/api.js'
+import { absoluteUrl, clientErrorMessage, fetchJobResult, hasClientServer } from '../../services/client/api.js'
 import {
   answerJobInputs,
   cancelJob,
   createPromptGuard,
   createTransferJob,
-  jobDownload,
   watchJob,
 } from '../../services/client/jobs.js'
 import { useSources } from '../../services/client/sources.js'
@@ -20,6 +19,7 @@ import {
 } from '../../services/client/deviceCopy.js'
 import { pushLocalSessionsToRelay } from '../../services/client/pushSession.js'
 import { showToast } from '../base/toastState.js'
+import { saveBlob } from '../../services/fileDownload.js'
 import type {
   JobEvent,
   JobInfo,
@@ -185,19 +185,24 @@ const TransferContent = ({ transfer }: { transfer: TransferRequestState }) => {
   const [confirmCancel, setConfirmCancel] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const stopRef = useRef<(() => void) | null>(null)
+  const aliveRef = useRef(true)
+  const abortRef = useRef<AbortController | null>(null)
   /** prompt 循环兜底：与「拉取全部」共用同一套签名与宽限（见 jobs.createPromptGuard） */
   const promptGuard = useRef(createPromptGuard())
   const stopGuardRef = useRef(false)
   const [serviceStalled, setServiceStalled] = useState(false)
 
-  // 组件卸载（关闭弹窗 / 换会话）时一定要停轮询，否则会一直请求
-  useEffect(
-    () => () => {
+  // 组件卸载（关闭弹窗 / 换会话）时一定要停轮询、中止复制，关闭后不再弹完成提示
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
       stopRef.current?.()
       stopRef.current = null
-    },
-    []
-  )
+      abortRef.current?.abort()
+      abortRef.current = null
+    }
+  }, [])
 
   // 本地账号启动时不拉账号列表；打开复制向导时再补一次（目标与能力矩阵都来自 bootstrap）
   useEffect(() => {
@@ -371,25 +376,46 @@ const TransferContent = ({ transfer }: { transfer: TransferRequestState }) => {
     if (target === '__device__') {
       setStarting(true)
       setStartError('')
+      const controller = new AbortController()
+      abortRef.current = controller
       try {
-        const outcome = await copyRemoteSessionsToDevice(transfer.source, transfer.sessionIds)
+        const outcome = await copyRemoteSessionsToDevice(transfer.source, transfer.sessionIds, {
+          signal: controller.signal,
+        })
+        if (!aliveRef.current || controller.signal.aborted) {
+          return
+        }
         if (outcome.created + outcome.updated === 0) {
           throw new Error(t('transferCopyDeviceFailed'))
         }
         showCopyDone(outcome)
         handleClose()
       } catch (error) {
-        setStartError(clientErrorMessage(error))
+        if (aliveRef.current && !controller.signal.aborted) {
+          setStartError(clientErrorMessage(error))
+        }
       } finally {
-        setStarting(false)
+        if (abortRef.current === controller) {
+          abortRef.current = null
+        }
+        if (aliveRef.current) {
+          setStarting(false)
+        }
       }
       return
     }
     if (target === '__relay__') {
       setStarting(true)
       setStartError('')
+      const controller = new AbortController()
+      abortRef.current = controller
       try {
-        const outcome = await pushLocalSessionsToRelay(transfer.source, transfer.sessionIds)
+        const outcome = await pushLocalSessionsToRelay(transfer.source, transfer.sessionIds, {
+          signal: controller.signal,
+        })
+        if (!aliveRef.current || controller.signal.aborted) {
+          return
+        }
         if (outcome.created + outcome.updated === 0) {
           throw new Error(t('transferCopyDeviceFailed'))
         }
@@ -397,9 +423,16 @@ const TransferContent = ({ transfer }: { transfer: TransferRequestState }) => {
         void useSources.getState().refreshSessions('relay', { force: true })
         handleClose()
       } catch (error) {
-        setStartError(clientErrorMessage(error))
+        if (aliveRef.current && !controller.signal.aborted) {
+          setStartError(clientErrorMessage(error))
+        }
       } finally {
-        setStarting(false)
+        if (abortRef.current === controller) {
+          abortRef.current = null
+        }
+        if (aliveRef.current) {
+          setStarting(false)
+        }
       }
       return
     }
@@ -415,6 +448,8 @@ const TransferContent = ({ transfer }: { transfer: TransferRequestState }) => {
     setServiceStalled(false)
     promptGuard.current.reset()
     stopGuardRef.current = false
+    const controller = new AbortController()
+    abortRef.current = controller
     try {
       const response = await createTransferJob({
         from: { source: transfer.source, sessionIds: transfer.sessionIds },
@@ -425,13 +460,25 @@ const TransferContent = ({ transfer }: { transfer: TransferRequestState }) => {
             : undefined,
         policy: { onConflict: 'ask', includeAttachments: true, preserveTimestamps: true },
       })
+      if (!aliveRef.current || controller.signal.aborted) {
+        // 创建请求返回时弹窗已关闭：把刚建的任务取消掉，绝不继续轮询或弹完成提示
+        void cancelJob(response.job.id).catch(() => undefined)
+        return
+      }
       setJob(response.job)
       setEvents(response.job.events ?? [])
       startWatch(response.job.id)
     } catch (error) {
-      setStartError(clientErrorMessage(error))
+      if (aliveRef.current && !controller.signal.aborted) {
+        setStartError(clientErrorMessage(error))
+      }
     } finally {
-      setStarting(false)
+      if (abortRef.current === controller) {
+        abortRef.current = null
+      }
+      if (aliveRef.current) {
+        setStarting(false)
+      }
     }
   }
 
@@ -496,8 +543,18 @@ const TransferContent = ({ transfer }: { transfer: TransferRequestState }) => {
     closeTransfer()
   }
 
-  const openDownload = (url: string) => {
-    window.open(url, '_blank', 'noreferrer')
+  const openDownload = async () => {
+    if (!job) {
+      return
+    }
+    try {
+      const explicitUrl = typeof result?.downloadUrl === 'string' ? result.downloadUrl : ''
+      const { blob, name } = await fetchJobResult(job.id, explicitUrl)
+      await saveBlob(blob, name, blob.type || 'application/octet-stream')
+    } catch (error) {
+      console.warn('transfer download failed', error)
+      showToast({ key: 'downloadFailed', type: 'error' })
+    }
   }
 
   const status = job?.status
@@ -543,7 +600,7 @@ const TransferContent = ({ transfer }: { transfer: TransferRequestState }) => {
     if (typeof serverUrl === 'string' && serverUrl) {
       return absoluteUrl(serverUrl)
     }
-    return job.actions?.download ? jobDownload(job.id) : ''
+    return job.actions?.download ? job.id : ''
   })()
   const recentEvents = events.slice(-6)
   const errorMessage = (() => {
@@ -640,7 +697,7 @@ const TransferContent = ({ transfer }: { transfer: TransferRequestState }) => {
   ) : job ? (
     <>
       {downloadUrl ? (
-        <Button variant="outlined" size="m" onClick={() => openDownload(downloadUrl)}>
+        <Button variant="outlined" size="m" onClick={() => void openDownload()}>
           {t('transferDownloadResult')}
         </Button>
       ) : null}

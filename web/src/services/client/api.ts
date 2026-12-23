@@ -1,3 +1,4 @@
+import { translate } from '../../i18n/index.js'
 import { normalizeUrl, relayKey, syncServer, type RelayServer } from '../relay.js'
 import { useSettings } from '../settings.js'
 import type { ApiEnvelope, ClientErrorAction, ClientErrorBody } from './types.js'
@@ -41,10 +42,10 @@ export const hasClientServer = (): boolean => Boolean(clientServer())
 export const requireClientServer = (): RelayServer => {
   const server = clientServer()
   if (!server) {
-    throw new ClientApiError({ code: 'no_server', message: '尚未配置中继服务器', retryable: false })
+    throw new ClientApiError({ code: 'no_server', message: translate('clientNoServer'), retryable: false })
   }
   if (!relayKey(server)) {
-    throw new ClientApiError({ code: 'no_server_key', message: '请先填写中继密钥', retryable: false })
+    throw new ClientApiError({ code: 'no_server_key', message: translate('clientNoServerKey'), retryable: false })
   }
   return server
 }
@@ -92,7 +93,7 @@ const parseEnvelope = <T>(raw: string): ApiEnvelope<T> => {
   try {
     return JSON.parse(raw) as ApiEnvelope<T>
   } catch {
-    throw new ClientApiError({ code: 'bad_response', message: '服务器返回了无效数据' })
+    throw new ClientApiError({ code: 'bad_response', message: translate('clientBadResponse') })
   }
 }
 
@@ -121,18 +122,18 @@ export const clientRequest = async <T>(path: string, options: RequestOptions = {
       })
     } catch (error) {
       if (controller.signal.aborted && !options.signal?.aborted) {
-        throw new ClientApiError({ code: 'timeout', message: '请求超时，请检查中继连接', retryable: true })
+        throw new ClientApiError({ code: 'timeout', message: translate('clientTimeout'), retryable: true })
       }
       throw new ClientApiError({
         code: 'network',
-        message: '无法连接中继服务器，请检查地址与网络',
+        message: translate('clientConnectFailed'),
         retryable: true,
       })
     }
     const text = await response.text()
     if (!text) {
       if (response.ok) {
-        throw new ClientApiError({ code: 'bad_response', message: '服务器返回了空响应' })
+        throw new ClientApiError({ code: 'bad_response', message: translate('clientEmptyResponse') })
       }
       throw new ClientApiError(
         { code: `http_${response.status}`, message: `HTTP ${response.status}` },
@@ -171,6 +172,45 @@ export const clientFetch = async (path: string, options: RequestOptions = {}): P
 export const jobDownloadUrl = (jobId: string): string => {
   const server = clientServer()
   return absoluteUrl(`/api/v1/client/jobs/${encodeURIComponent(jobId)}/download`, server)
+}
+
+const filenameFromDisposition = (value: string): string => {
+  const star = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(value)
+  if (star) {
+    try {
+      return decodeURIComponent(star[1].trim().replace(/^"|"$/g, ''))
+    } catch {
+      // fall through to plain filename
+    }
+  }
+  const plain = /filename\s*=\s*"?([^";]+)"?/i.exec(value)
+  return plain ? plain[1].trim() : ''
+}
+
+/** 带鉴权下载任务结果，返回二进制与建议文件名 */
+export const fetchJobResult = async (
+  jobId: string,
+  explicitUrl = ''
+): Promise<{ blob: Blob; name: string }> => {
+  const server = requireClientServer()
+  const url = explicitUrl
+    ? absoluteUrl(explicitUrl, server)
+    : absoluteUrl(`/api/v1/client/jobs/${encodeURIComponent(jobId)}/download`, server)
+  const base = normalizeUrl(server.url)
+  const response = url.startsWith(base)
+    ? await clientFetch(url.slice(base.length) || '/')
+    : await fetch(url)
+  if (!response.ok) {
+    throw new ClientApiError(
+      { code: `http_${response.status}`, message: `HTTP ${response.status}` },
+      response.status
+    )
+  }
+  const headerName = filenameFromDisposition(response.headers.get('content-disposition') || '')
+  return {
+    blob: await response.blob(),
+    name: headerName || `deeplink-job-${jobId}.zip`,
+  }
 }
 
 /** 头像地址补全：服务端返回签名相对 URL */

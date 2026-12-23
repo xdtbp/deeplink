@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Component, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import qrcode from 'qrcode-generator'
 import logo from '../../assets/deepseek-logo.png'
 import { useTranslate } from '../../i18n/index.js'
@@ -10,10 +10,31 @@ import styles from './ShareRenderPage.module.css'
 type Bridge = {
   getPayload?: () => string
   ready?: (height: number) => void
+  fail?: () => void
 }
 
 const bridge = (): Bridge | undefined =>
   (window as unknown as { AndroidShare?: Bridge }).AndroidShare
+
+class ShareRenderBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  override componentDidCatch() {
+    try {
+      bridge()?.fail?.()
+    } catch {
+      // 忽略回调失败
+    }
+  }
+
+  override render() {
+    return this.state.failed ? null : this.props.children
+  }
+}
 
 /** 隐藏 WebView 专用：只渲染用户气泡、思考摘要、回答 Markdown、搜索卡片与页脚二维码 */
 export const ShareRenderPage = () => {
@@ -46,7 +67,12 @@ export const ShareRenderPage = () => {
         })),
       })
     } catch {
-      setPayload({ title: '', url: '', groups: [] })
+      try {
+        bridge()?.fail?.()
+      } catch {
+        // 忽略回调失败
+      }
+      setPayload(null)
     }
   }, [])
 
@@ -113,6 +139,7 @@ export const ShareRenderPage = () => {
   }
 
   return (
+    <ShareRenderBoundary>
     <div ref={pageRef} className={styles.page}>
       <div className={styles.brand}>
         <img className={styles.logo} src={logo} alt="deepseek" />
@@ -158,8 +185,8 @@ export const ShareRenderPage = () => {
             {group.thought ? (
               <div className={styles.thought}>
                 {group.thinkingSeconds
-                  ? `已思考（用时 ${group.thinkingSeconds} 秒）`
-                  : '已深度思考'}
+                  ? t('shareThoughtDuration', { count: String(group.thinkingSeconds) })
+                  : t('shareThoughtDeep')}
                 <span>›</span>
               </div>
             ) : null}
@@ -185,12 +212,13 @@ export const ShareRenderPage = () => {
       })}
       <footer className={styles.footer}>
         <div className={styles.footerText}>
-          <div className={styles.footerTitle}>扫码继续聊</div>
-          <div className={styles.footerSub}>回答由 AI 生成，仅供参考</div>
+          <div className={styles.footerTitle}>{t('shareScanContinue')}</div>
+          <div className={styles.footerSub}>{t('shareAiDisclaimer')}</div>
           <div className={styles.footerUrl}>{payload.url}</div>
         </div>
         {qr ? <img className={styles.qr} src={qr} alt="" /> : null}
       </footer>
     </div>
+    </ShareRenderBoundary>
   )
 }

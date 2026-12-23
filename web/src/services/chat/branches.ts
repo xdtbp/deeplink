@@ -126,6 +126,46 @@ export const appendBranch = (
   }
 }
 
+/** 让指定消息出现在当前可见路径上：逐级切换到包含它的父子分支。 */
+export const revealMessage = (original: Session, messageId: string): Session => {
+  const session = normalizeSession(original)
+  const byId = new Map(session.messages.map((message) => [message.id, message]))
+  const target = byId.get(messageId)
+  if (!target) {
+    return original
+  }
+  const chain: Message[] = []
+  const seen = new Set<string>()
+  let current: Message | undefined = target
+  while (current && !seen.has(current.id)) {
+    seen.add(current.id)
+    chain.unshift(current)
+    current = current.parentId ? byId.get(current.parentId) : undefined
+  }
+  const root = chain[0]
+  const nextChild = new Map<string, string>()
+  for (let index = 0; index < chain.length - 1; index += 1) {
+    nextChild.set(chain[index].id, chain[index + 1].id)
+  }
+  let changed = session.rootMessageId !== root.id
+  const messages = session.messages.map((message) => {
+    const child = nextChild.get(message.id)
+    if (child && message.selectedChildId !== child) {
+      changed = true
+      return { ...message, selectedChildId: child }
+    }
+    return message
+  })
+  if (!changed) {
+    return original
+  }
+  return {
+    ...session,
+    rootMessageId: root.id,
+    messages,
+  }
+}
+
 /** 仅允许切换当前路径上某一节点的兄弟版本，恢复该版本已选中的后续分支。 */
 export const selectVersion = (original: Session, messageId: string): Session => {
   const session = normalizeSession(original)

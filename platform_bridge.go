@@ -32,6 +32,7 @@ type runtimeBridgeState struct {
 	newlineEnabled           bool
 	newlineFocused           bool
 	pendingShare             []map[string]any
+	pendingShareText         []map[string]any
 	importState              string
 	saveFile                 *os.File
 	saveFileName             string
@@ -43,6 +44,8 @@ type runtimeBridgeState struct {
 	updateDownloading        bool
 	updateApk                string
 	updateAwaitingPermission bool
+	updateInstallPending     bool
+	updateForeground         bool
 	legacyDir                string
 	keepAwakeRelease         func()
 	voiceCancel              context.CancelFunc
@@ -50,7 +53,43 @@ type runtimeBridgeState struct {
 	voiceBusy                bool
 }
 
-var runtimeBridge = &runtimeBridgeState{importState: `{"state":"idle"}`, keyboardResize: true}
+var runtimeBridge = &runtimeBridgeState{importState: `{"state":"idle"}`, keyboardResize: true, updateForeground: true}
+
+func appLocaleCode() string {
+	runtimeBridge.mu.Lock()
+	value := strings.TrimSpace(runtimeBridge.locale)
+	runtimeBridge.mu.Unlock()
+	return value
+}
+
+func appIsEnglish() bool {
+	return strings.HasPrefix(strings.ToLower(appLocaleCode()), "en")
+}
+
+func appLocaleTag() string {
+	if appIsEnglish() {
+		return "en-US"
+	}
+	return "zh-CN"
+}
+
+func appLocaleServerTag() string {
+	if appIsEnglish() {
+		return "en_US"
+	}
+	return "zh_CN"
+}
+
+func appText(zh, en string) string {
+	if appIsEnglish() {
+		return en
+	}
+	return zh
+}
+
+func syncNativeLocale() {
+	_ = dsnative.Call(context.Background(), "setLocale", map[string]any{"locale": appLocaleTag()}, nil)
+}
 
 var unsafeNameRe = regexp.MustCompile(`[\\/:*?"<>|]`)
 
@@ -69,7 +108,9 @@ func cacheDataDir() string {
 		_ = os.MkdirAll(dir, 0o755)
 		return dir
 	}
-	return userDataDir()
+	dir := filepath.Join(os.TempDir(), "deeplink-mygo-cache")
+	_ = os.MkdirAll(dir, 0o755)
+	return dir
 }
 
 func runtimeTempDir() string {
@@ -183,7 +224,7 @@ func (s *runtimeBridgeState) loadSettings() {
 	s.mu.Unlock()
 }
 
-func (s *runtimeBridgeState) saveSettingsLocked() {
+func (s *runtimeBridgeState) saveSettingsLocked() error {
 	cfg := bridgeSettingsFile{
 		Locale:         s.locale,
 		WebviewDebug:   s.webviewDebug,
@@ -191,9 +232,9 @@ func (s *runtimeBridgeState) saveSettingsLocked() {
 	}
 	raw, err := json.Marshal(cfg)
 	if err != nil {
-		return
+		return err
 	}
-	_ = os.WriteFile(runtimeSettingsPath(), raw, 0o600)
+	return atomicWriteFile(runtimeSettingsPath(), raw, 0o600)
 }
 
 func (s *runtimeBridgeState) WebviewDebugEnabledValue() bool {
@@ -208,6 +249,7 @@ func (s *runtimeBridgeState) AppSetLocale(locale string) bool {
 	s.saveSettingsLocked()
 	s.mu.Unlock()
 	go dsEngine.updateLocaleIfRunning()
+	go syncNativeLocale()
 	return true
 }
 
@@ -216,7 +258,14 @@ func (s *runtimeBridgeState) AppSetKeyboardResize(enabled bool) bool {
 	s.keyboardResize = enabled
 	s.saveSettingsLocked()
 	s.mu.Unlock()
+	go syncNativeKeyboardResize()
 	return true
+}
+
+func syncNativeKeyboardResize() {
+	_ = dsnative.Call(context.Background(), "setKeyboardResize", map[string]any{
+		"enabled": runtimeBridge.AppKeyboardResizeEnabled(),
+	}, nil)
 }
 
 func (s *runtimeBridgeState) AppKeyboardResizeEnabled() bool {
@@ -328,6 +377,17 @@ func permName(name string) permissionflow.Permission {
 }
 
 func (s *runtimeBridgeState) AppPermissionState(name string) string {
+	if name == "media" {
+		var out struct {
+			Status string `json:"status"`
+		}
+		if err := dsnative.Call(context.Background(), "photoPermissionState", map[string]any{}, &out); err == nil {
+			if out.Status == "" {
+				return "denied"
+			}
+			return out.Status
+		}
+	}
 	p := permName(name)
 	if p == "" {
 		return "granted"
@@ -343,6 +403,16 @@ func (s *runtimeBridgeState) AppPermissionState(name string) string {
 }
 
 func (s *runtimeBridgeState) AppRequestPermission(name string) {
+	if name == "media" {
+		go func() {
+			var out struct {
+				Status string `json:"status"`
+			}
+			err := dsnative.Call(context.Background(), "requestPhotoPermission", map[string]any{}, &out)
+			emitNativeCall("__dsPermission", name, err == nil && out.Status == "granted")
+		}()
+		return
+	}
 	p := permName(name)
 	if p == "" {
 		emitNativeCall("__dsPermission", name, true)
@@ -408,11 +478,15 @@ func (s *runtimeBridgeState) AppDownloadApk(rawURL, name string) bool {
 			return
 		}
 		total := resp.ContentLength
+		const maxApkBytes = 512 << 20
 		buf := make([]byte, 64*1024)
 		var done int64
-		lastPercent := int64(-1)
+		var readErr error
+		lastPercent := int64(-2)
+		lastUnknownBytes := int64(0)
 		for {
-			n, readErr := resp.Body.Read(buf)
+			n, err := resp.Body.Read(buf)
+			readErr = err
 			if n > 0 {
 				if _, werr := out.Write(buf[:n]); werr != nil {
 					_ = out.Close()
@@ -421,21 +495,44 @@ func (s *runtimeBridgeState) AppDownloadApk(rawURL, name string) bool {
 					return
 				}
 				done += int64(n)
-				percent := int64(-1)
-				if total > 0 {
-					percent = done * 100 / total
+				if done > maxApkBytes {
+					_ = out.Close()
+					_ = os.Remove(target)
+					fail()
+					return
 				}
-				if percent != lastPercent {
-					lastPercent = percent
-					emitNativeCall("__dsApkProgress", "downloading", done, total)
+				if total > 0 {
+					percent := done * 100 / total
+					if percent != lastPercent {
+						lastPercent = percent
+						emitNativeCall("__dsApkProgress", "downloading", done, total)
+					}
+				} else if done-lastUnknownBytes >= 1<<20 {
+					lastUnknownBytes = done
+					emitNativeCall("__dsApkProgress", "downloading", done, 0)
 				}
 			}
-			if readErr != nil {
+			if err != nil {
 				break
 			}
 		}
-		_ = out.Close()
-		if done <= 0 {
+		closeErr := out.Close()
+		if closeErr != nil || readErr != io.EOF || done <= 0 || (total > 0 && done != total) {
+			_ = os.Remove(target)
+			fail()
+			return
+		}
+		magic := make([]byte, 4)
+		if f, err := os.Open(target); err != nil {
+			_ = os.Remove(target)
+			fail()
+			return
+		} else {
+			_, _ = io.ReadFull(f, magic)
+			_ = f.Close()
+		}
+		if string(magic) != "PK" {
+			nativeLogf("update", "download is not an APK path=%s", target)
 			_ = os.Remove(target)
 			fail()
 			return
@@ -443,9 +540,15 @@ func (s *runtimeBridgeState) AppDownloadApk(rawURL, name string) bool {
 		s.mu.Lock()
 		s.updateApk = target
 		s.updateDownloading = false
+		fg := s.updateForeground
+		if !fg {
+			s.updateInstallPending = true
+		}
 		s.mu.Unlock()
 		emitNativeCall("__dsApkProgress", "ready", done, done)
-		s.installUpdateApk()
+		if fg {
+			s.installUpdateApk()
+		}
 	}()
 	return true
 }
@@ -491,6 +594,7 @@ func (s *runtimeBridgeState) installUpdateApk() bool {
 	}
 	s.mu.Lock()
 	s.updateAwaitingPermission = false
+	s.updateInstallPending = false
 	s.mu.Unlock()
 	if err := dsnative.Call(context.Background(), "installApk", map[string]any{"path": apk}, nil); err != nil {
 		nativeLogf("update", "installApk failed path=%s err=%v", apk, err)
@@ -510,13 +614,19 @@ func (s *runtimeBridgeState) installUpdateApk() bool {
 
 func (s *runtimeBridgeState) handleUpdateResume() {
 	s.mu.Lock()
-	awaiting := s.updateAwaitingPermission
+	awaiting := s.updateAwaitingPermission || s.updateInstallPending
 	apk := s.updateApk
-	s.mu.Unlock()
 	if !awaiting || apk == "" {
+		s.mu.Unlock()
 		return
 	}
+	s.updateInstallPending = false
+	s.mu.Unlock()
 	if !s.CanInstallApk() {
+		s.mu.Lock()
+		s.updateAwaitingPermission = true
+		s.mu.Unlock()
+		emitNativeCall("__dsApkProgress", "permission", 0, 0)
 		return
 	}
 	s.mu.Lock()
@@ -588,24 +698,42 @@ func (s *runtimeBridgeState) PowerEnd() bool {
 
 /* ---------- File & Storage ---------- */
 
+func nativeWebViewCacheSize() int64 {
+	var out struct {
+		Bytes int64 `json:"bytes"`
+	}
+	if err := dsnative.Call(context.Background(), "webViewCacheSize", map[string]any{}, &out); err != nil {
+		return 0
+	}
+	if out.Bytes < 0 {
+		return 0
+	}
+	return out.Bytes
+}
+
 func (s *runtimeBridgeState) FileStorageInfo(requestID string) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				emitJSCall("__dsStorageInfo", map[string]any{"requestId": requestID, "ok": false, "error": "统计失败"})
+				emitJSCall("__dsStorageInfo", map[string]any{"requestId": requestID, "ok": false, "error": appText("统计失败", "Failed to calculate storage usage")})
 			}
 		}()
 		dataDir := userDataDir()
 		cacheDir := cacheDataDir()
 		userBytes := walkSize(dataDir)
-		cacheBytes := walkSize(cacheDir)
+		appCacheBytes := walkSize(cacheDir)
+		for _, p := range hostCacheCopyDirs() {
+			appCacheBytes += walkSize(p)
+		}
+		webviewBytes := nativeWebViewCacheSize()
+		cacheBytes := appCacheBytes + webviewBytes
 		tempBytes := walkSize(filepath.Join(dataDir, "tmp"))
 		asrBytes := walkSize(filepath.Join(dataDir, "asr"))
 		emitJSCall("__dsStorageInfo", map[string]any{
 			"requestId": requestID,
 			"ok":        true,
 			"total":     userBytes + cacheBytes,
-			"webview":   cacheBytes,
+			"webview":   webviewBytes,
 			"cache":     cacheBytes,
 			"tempCache": tempBytes,
 			"asr":       asrBytes,
@@ -616,21 +744,30 @@ func (s *runtimeBridgeState) FileStorageInfo(requestID string) {
 func (s *runtimeBridgeState) FileClearWebCache(requestID string) {
 	go func() {
 		dir := cacheDataDir()
-		before := walkSize(dir)
-		var freed int64
+		hostCopies := hostCacheCopyDirs()
+		sizeAll := func() int64 {
+			total := walkSize(dir)
+			for _, p := range hostCopies {
+				total += walkSize(p)
+			}
+			return total + nativeWebViewCacheSize()
+		}
+		before := sizeAll()
+		_ = dsnative.Call(context.Background(), "clearWebCache", map[string]any{}, nil)
 		for attempt := 0; attempt < 4; attempt++ {
-			freed += clearDirChildren(dir)
+			clearDirChildren(dir)
+			for _, p := range hostCopies {
+				clearDirChildren(p)
+			}
 			time.Sleep(120 * time.Millisecond)
-			if walkSize(dir) == 0 && freed > 0 {
+			if sizeAll() == 0 {
 				break
 			}
 		}
-		after := walkSize(dir)
-		if before > 0 && freed > before {
-			freed = before - after
-			if freed < 0 {
-				freed = 0
-			}
+		after := sizeAll()
+		freed := before - after
+		if freed < 0 {
+			freed = 0
 		}
 		emitJSCall("__dsWebCacheCleared", map[string]any{
 			"requestId": requestID,
@@ -641,14 +778,56 @@ func (s *runtimeBridgeState) FileClearWebCache(requestID string) {
 	}()
 }
 
+func newestModTime(root string) time.Time {
+	var newest time.Time
+	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info == nil {
+			return nil
+		}
+		if info.ModTime().After(newest) {
+			newest = info.ModTime()
+		}
+		return nil
+	})
+	return newest
+}
+
 func (s *runtimeBridgeState) FileClearTempCache(requestID string) {
 	go func() {
 		dir := runtimeTempDir()
-		freed := clearDirChildren(dir)
-		after := walkSize(dir)
-		if freed > after {
-			freed -= after
+		cutoff := time.Now().Add(-30 * time.Minute)
+		var freed int64
+		entries, _ := os.ReadDir(dir)
+		for _, entry := range entries {
+			full := filepath.Join(dir, entry.Name())
+			if newestModTime(full).After(cutoff) {
+				continue
+			}
+			freed += walkSize(full)
+			_ = os.RemoveAll(full)
 		}
+		// 旧更新包永久清理（当前下载/待安装的包保留）
+		s.mu.Lock()
+		downloading := s.updateDownloading
+		keepApk := filepath.Clean(s.updateApk)
+		s.mu.Unlock()
+		if !downloading {
+			updateDir := filepath.Join(userDataDir(), "update")
+			if files, err := os.ReadDir(updateDir); err == nil {
+				for _, entry := range files {
+					if entry.IsDir() {
+						continue
+					}
+					full := filepath.Join(updateDir, entry.Name())
+					if keepApk != "" && filepath.Clean(full) == keepApk {
+						continue
+					}
+					freed += walkSize(full)
+					_ = os.Remove(full)
+				}
+			}
+		}
+		after := walkSize(dir)
 		emitJSCall("__dsTempCacheCleared", map[string]any{
 			"requestId": requestID,
 			"ok":        true,
@@ -815,6 +994,17 @@ func (s *runtimeBridgeState) PickerPickFiles(accepts string, multiple bool) bool
 	return true
 }
 
+func (s *runtimeBridgeState) PickerPickImages(multiple bool) bool {
+	err := dsnative.Call(context.Background(), "pickImages", map[string]any{
+		"multiple": multiple,
+	}, nil)
+	if err != nil {
+		nativeLogf("picker", "pickImages failed: %v", err)
+		return false
+	}
+	return true
+}
+
 func (s *runtimeBridgeState) PickerState() string {
 	var out struct {
 		State string           `json:"state"`
@@ -910,6 +1100,7 @@ func (s *runtimeBridgeState) ShareEnd(requestID string) bool {
 		}, nil)
 		if err != nil {
 			nativeLogf("share", "renderShareImage failed: %v", err)
+			emitNativeCall("__dsShareImageDone", false)
 		}
 		_ = os.RemoveAll(dir)
 	}()
@@ -944,6 +1135,10 @@ func (s *runtimeBridgeState) FileOpenFile(b64, name, mimeType string) {
 		}, nil); err != nil {
 			_ = mygo.Shell.OpenPath(path)
 		}
+		dir := filepath.Dir(path)
+		time.AfterFunc(30*time.Minute, func() {
+			_ = os.RemoveAll(dir)
+		})
 	}()
 }
 
@@ -951,11 +1146,11 @@ func (s *runtimeBridgeState) FilePickArchive() {
 	go func() {
 		s.setImportState(map[string]any{"state": "copying"})
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Title:   "选择历史归档",
+			Title:   appText("选择历史归档", "Choose history archive"),
 			Filters: []mygo.FileFilter{{Name: "ZIP", Extensions: []string{"zip"}}},
 		})
 		if err != nil {
-			s.setImportState(map[string]any{"state": "error", "message": "读取文件失败"})
+			s.setImportState(map[string]any{"state": "error", "message": appText("读取文件失败", "Failed to read file")})
 			return
 		}
 		if len(paths) == 0 {
@@ -963,9 +1158,10 @@ func (s *runtimeBridgeState) FilePickArchive() {
 			return
 		}
 		src := paths[0]
+		defer cleanupCacheSubpath(src, "picked")
 		target := filepath.Join(userDataDir(), "import.zip")
 		if err := copyFile(src, target); err != nil {
-			s.setImportState(map[string]any{"state": "error", "message": "读取文件失败"})
+			s.setImportState(map[string]any{"state": "error", "message": appText("读取文件失败", "Failed to read file")})
 			return
 		}
 		s.setImportState(map[string]any{"state": "ready", "name": filepath.Base(src)})
@@ -1077,6 +1273,36 @@ func (s *runtimeBridgeState) FileAbort() {
 
 /* ---------- 系统分享接收 ---------- */
 
+func hostCacheCopyDirs() []string {
+	parent := filepath.Clean(filepath.Dir(cacheDataDir()))
+	base := strings.ToLower(filepath.Base(parent))
+	if base != "cache" && base != ".cache" {
+		return nil
+	}
+	return []string{filepath.Join(parent, "shared"), filepath.Join(parent, "picked")}
+}
+
+func cleanupCacheSubpath(path, subdir string) {
+	clean := filepath.Clean(path)
+	// MyGo 宿主把 picked/shared 放在 app cacheDir 根下，而 PathCache 是 cacheDir/<AppName>
+	bases := []string{cacheDataDir()}
+	if dirs := hostCacheCopyDirs(); len(dirs) > 0 {
+		bases = append(bases, filepath.Dir(dirs[0]))
+	}
+	for _, base := range bases {
+		root := filepath.Clean(filepath.Join(base, subdir))
+		if clean == root || !strings.HasPrefix(clean, root+string(filepath.Separator)) {
+			continue
+		}
+		_ = os.Remove(clean)
+		parent := filepath.Dir(clean)
+		if parent != root && strings.HasPrefix(parent, root+string(filepath.Separator)) {
+			_ = os.Remove(parent)
+		}
+		return
+	}
+}
+
 func mimeForName(name string) string {
 	ext := strings.ToLower(filepath.Ext(name))
 	if ext != "" {
@@ -1088,8 +1314,13 @@ func mimeForName(name string) string {
 }
 
 func handleIncomingFile(path string) {
+	defer cleanupCacheSubpath(path, "shared")
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() {
+		return
+	}
+	if info.Size() > 64<<20 {
+		nativeLogf("share", "incoming file too large bytes=%d", info.Size())
 		return
 	}
 	batch := fmt.Sprintf("%d-%s", time.Now().UnixMilli(), randomURLToken(4))
@@ -1133,6 +1364,33 @@ func (s *runtimeBridgeState) FileTakeSharedFiles() string {
 	return string(raw)
 }
 
+func (s *runtimeBridgeState) FileTakeSharedText() string {
+	s.mu.Lock()
+	items := s.pendingShareText
+	s.pendingShareText = nil
+	s.mu.Unlock()
+	if items == nil {
+		items = []map[string]any{}
+	}
+	raw, _ := json.Marshal(items)
+	return string(raw)
+}
+
+func handleIncomingShare(share mygo.IncomingShare) {
+	text := strings.TrimSpace(share.Text)
+	link := strings.TrimSpace(share.URL)
+	if text == "" && link == "" {
+		return
+	}
+	runtimeBridge.mu.Lock()
+	runtimeBridge.pendingShareText = append(runtimeBridge.pendingShareText, map[string]any{
+		"text": text,
+		"url":  link,
+	})
+	runtimeBridge.mu.Unlock()
+	emitNativeCall("__dsSharedFiles")
+}
+
 func (s *runtimeBridgeState) FileReleaseSharedFiles(batchesJSON string) {
 	var batches []string
 	if err := json.Unmarshal([]byte(batchesJSON), &batches); err != nil {
@@ -1152,6 +1410,11 @@ func (s *runtimeBridgeState) FileReleaseSharedFiles(batchesJSON string) {
 /* ---------- 本地协议资源 ---------- */
 
 func serveLocalFile(w http.ResponseWriter, r *http.Request, root, rel string) {
+	if !appRequestAllowed(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	setAllowedCORS(w, r, appOriginAllowed)
 	clean := filepath.Clean("/" + rel)
 	full := filepath.Join(root, filepath.FromSlash(clean))
 	rootClean := filepath.Clean(root)
@@ -1164,7 +1427,6 @@ func serveLocalFile(w http.ResponseWriter, r *http.Request, root, rel string) {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 	w.Header().Set("Pragma", "no-cache")
 	w.Header().Set("Content-Type", mimeForName(full))
@@ -1452,7 +1714,16 @@ func setupNativePluginEvents() {
 		emitNativeCall("__dsInsertComposerNewline")
 	})
 	native.On("updateResume", func(_ []byte) {
-		go runtimeBridge.handleUpdateResume()
+		s := runtimeBridge
+		s.mu.Lock()
+		s.updateForeground = true
+		s.mu.Unlock()
+		go s.handleUpdateResume()
+	})
+	native.On("updatePause", func(_ []byte) {
+		runtimeBridge.mu.Lock()
+		runtimeBridge.updateForeground = false
+		runtimeBridge.mu.Unlock()
 	})
 }
 

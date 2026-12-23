@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { translate } from '../i18n/index.js'
 import { useSettings } from './settings.js'
 import { createId } from '../utils/id.js'
 
@@ -377,7 +378,7 @@ export const relayKey = (server: RelayServer): string => (server.key || server.t
 /** 客户端只用密钥：没有登录、没有刷新，密钥就是凭据 */
 export const ensureRelayToken = async (server: RelayServer): Promise<RelayServer> => {
   if (!relayKey(server)) {
-    throw new Error('请先填写中继密钥')
+    throw new Error(translate('relayKeyRequired'))
   }
   return server
 }
@@ -390,11 +391,11 @@ export const testRelay = async (server: RelayServer): Promise<{ ok: boolean; mes
       method: 'GET',
       headers: { 'x-relay-token': relayKey(server) },
     })
-    if (!response.ok) {
-      throw new Error(`同步接口 HTTP ${response.status}`)
-    }
     if (response.status === 401 || response.status === 403) {
-      throw new Error('密钥无效或已被吊销')
+      throw new Error(translate('relayKeyInvalid'))
+    }
+    if (!response.ok) {
+      throw new Error(translate('relaySyncHttpError', { status: response.status }))
     }
     const state = (await response.json()) as { sessions?: number }
     useRelay.getState().patchServer(server.id, {
@@ -404,14 +405,18 @@ export const testRelay = async (server: RelayServer): Promise<{ ok: boolean; mes
     })
     return {
       ok: true,
-      message: `连接成功 · ${info.name ?? '中继'} v${info.version ?? '?'} · ${state.sessions ?? 0} 个会话`,
+      message: translate('relayConnected', {
+        name: info.name ?? translate('relayFallbackName'),
+        version: info.version ?? '?',
+        count: state.sessions ?? 0,
+      }),
     }
   } catch (error) {
     const raw = error instanceof Error ? error.message : String(error)
     // 浏览器的网络失败是不带原因的 “Failed to fetch”，这里补一句排查方向
     const message =
       raw === 'Failed to fetch'
-        ? '无法连接中继服务器：检查地址/端口是否可达，服务端 RELAY_ALLOWED_ORIGINS 是否允许 appassets 来源'
+        ? translate('relayUnreachable')
         : raw
     useRelay.getState().patchServer(server.id, {
       lastStatus: 'error',
@@ -430,7 +435,7 @@ export const relayFetch = async (
 ): Promise<Response> => {
   const key = relayKey(server)
   if (!key) {
-    throw new Error('请先填写中继密钥')
+    throw new Error(translate('relayKeyRequired'))
   }
   return fetch(`${normalizeUrl(server.url)}${path}`, {
     ...init,

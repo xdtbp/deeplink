@@ -58,3 +58,55 @@ export const installImeHook = () => {
     publish(Number.isFinite(height) && height > 0 ? height : 0)
   }
 }
+
+const TEXT_INPUT_TYPES = new Set(['text', 'search', 'email', 'password', 'url', 'tel', 'number'])
+
+const isChatComposerElement = (element: Element | null): boolean =>
+  Boolean(element && element.closest('[data-ds-chat-input]'))
+
+const isTextEntryElement = (element: Element | null): boolean => {
+  if (!(element instanceof HTMLElement)) {
+    return false
+  }
+  if (element.isContentEditable) {
+    return true
+  }
+  if (element.tagName === 'TEXTAREA') {
+    return true
+  }
+  if (element.tagName === 'INPUT') {
+    const type = (element.getAttribute('type') || 'text').toLowerCase()
+    return TEXT_INPUT_TYPES.has(type)
+  }
+  return false
+}
+
+/**
+ * 键盘抬高策略：只有对话输入框聚焦时让原生窗口收缩（把输入框顶到键盘上方）；
+ * 搜索、设置等其它输入框聚焦时改为键盘覆盖窗口，页面不被整屏顶起。
+ */
+export const installKeyboardPolicy = () => {
+  let timer = 0
+  const apply = () => {
+    timer = 0
+    const active = document.activeElement
+    if (isChatComposerElement(active)) {
+      setKeyboardResize(true)
+      return
+    }
+    if (isTextEntryElement(active)) {
+      setKeyboardResize(false)
+      return
+    }
+    setKeyboardResize(true)
+  }
+  const schedule = () => {
+    if (timer) {
+      window.clearTimeout(timer)
+    }
+    timer = window.setTimeout(apply, 0)
+  }
+  document.addEventListener('focusin', schedule, true)
+  document.addEventListener('focusout', schedule, true)
+  apply()
+}

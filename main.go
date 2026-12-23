@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -186,7 +190,7 @@ func nativeBridgeDispatch(method string, args []json.RawMessage) (any, error) {
 	case "ping":
 		return "pong", nil
 	case "app.version":
-		return "2.0.1", nil
+		return "2.0.2", nil
 	case "app.setEventMode":
 		return setNativeEventMode(bridgeBool(args, 0)), nil
 	case "accounts.list":
@@ -341,6 +345,8 @@ func nativeBridgeDispatch(method string, args []json.RawMessage) (any, error) {
 		return runtimeBridge.PickerCapturePhoto(), nil
 	case "picker.pickFiles":
 		return runtimeBridge.PickerPickFiles(bridgeStr(args, 0), bridgeBool(args, 1)), nil
+	case "picker.pickImages":
+		return runtimeBridge.PickerPickImages(bridgeBool(args, 0)), nil
 	case "picker.state":
 		return runtimeBridge.PickerState(), nil
 	case "picker.reset":
@@ -378,10 +384,12 @@ func nativeBridgeDispatch(method string, args []json.RawMessage) (any, error) {
 		runtimeBridge.FileResetArchiveState()
 		return true, nil
 	case "file.releaseArchive":
-		go runtimeBridge.FileReleaseArchive()
+		runtimeBridge.FileReleaseArchive()
 		return true, nil
 	case "file.takeSharedFiles":
 		return runtimeBridge.FileTakeSharedFiles(), nil
+	case "file.takeSharedText":
+		return runtimeBridge.FileTakeSharedText(), nil
 	case "file.releaseSharedFiles":
 		go runtimeBridge.FileReleaseSharedFiles(bridgeStr(args, 0))
 		return true, nil
@@ -467,11 +475,136 @@ func shouldLogBridgeCall(method string) bool {
 	return true
 }
 
-func serveNativeBridge(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+type bridgeUpload struct {
+	data      strings.Builder
+	updatedAt time.Time
+}
+
+var bridgeUploadMu sync.Mutex
+var bridgeUploads = map[string]*bridgeUpload{}
+
+const (
+	maxBridgeUploadBytes   = 256 << 20
+	maxBridgeUploadEntries = 64
+	bridgeUploadTTL        = 10 * time.Minute
+)
+
+func bridgeUploadBegin(args []json.RawMessage) error {
+	id := bridgeStr(args, 0)
+	if id == "" {
+		return fmt.Errorf("missing upload id")
+	}
+	bridgeUploadMu.Lock()
+	defer bridgeUploadMu.Unlock()
+	now := time.Now()
+	for key, up := range bridgeUploads {
+		if now.Sub(up.updatedAt) > bridgeUploadTTL {
+			delete(bridgeUploads, key)
+		}
+	}
+	if len(bridgeUploads) >= maxBridgeUploadEntries {
+		return fmt.Errorf("too many uploads")
+	}
+	up := &bridgeUpload{updatedAt: now}
+	up.data.Grow(64 * 1024)
+	bridgeUploads[id] = up
+	return nil
+}
+
+func bridgeUploadChunk(args []json.RawMessage) error {
+	id := bridgeStr(args, 0)
+	chunk := bridgeStr(args, 1)
+	bridgeUploadMu.Lock()
+	defer bridgeUploadMu.Unlock()
+	up := bridgeUploads[id]
+	if up == nil {
+		return fmt.Errorf("unknown upload id")
+	}
+	if up.data.Len()+len(chunk) > maxBridgeUploadBytes {
+		delete(bridgeUploads, id)
+		return fmt.Errorf("upload too large")
+	}
+	up.data.WriteString(chunk)
+	up.updatedAt = time.Now()
+	return nil
+}
+
+func bridgeUploadFinish(args []json.RawMessage) (bridgeRequest, error) {
+	id := bridgeStr(args, 0)
+	bridgeUploadMu.Lock()
+	up := bridgeUploads[id]
+	delete(bridgeUploads, id)
+	bridgeUploadMu.Unlock()
+	if up == nil {
+		return bridgeRequest{}, fmt.Errorf("unknown upload id")
+	}
+	raw, err := base64.StdEncoding.DecodeString(up.data.String())
+	if err != nil {
+		return bridgeRequest{}, err
+	}
+	var req bridgeRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return bridgeRequest{}, err
+	}
+	if req.Method == "" || strings.HasPrefix(req.Method, "bridge.upload") {
+		return bridgeRequest{}, fmt.Errorf("invalid upload method")
+	}
+	return req, nil
+}
+
+func appOriginAllowed(origin string) bool {
+	switch origin {
+	case "https://mygo.localhost", "http://mygo.localhost", "https://bridge.localhost", "http://bridge.localhost":
+		return true
+	}
+	return false
+}
+
+func requestOrigin(r *http.Request) string {
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		return origin
+	}
+	raw := strings.TrimSpace(r.Header.Get("Referer"))
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+func appRequestAllowed(r *http.Request) bool {
+	if mygo.CallerWindow(r.Context()) != appWindow {
+		return false
+	}
+	origin := requestOrigin(r)
+	return origin == "" || appOriginAllowed(origin)
+}
+
+func dsEngineRequestAllowed(r *http.Request) bool {
+	return mygo.CallerWindow(r.Context()) == dsEngineCurrentWindow()
+}
+
+func setAllowedCORS(w http.ResponseWriter, r *http.Request, allow func(string) bool) {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" || origin == "null" || !allow(origin) {
+		return
+	}
+	w.Header().Set("Access-Control-Allow-Origin", origin)
+	w.Header().Set("Vary", "Origin")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-MyGo-Body")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+}
+
+func serveNativeBridge(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodOptions {
+		if r.URL.Path == "/dschat" {
+			setAllowedCORS(w, r, func(o string) bool { return o == dsChatBase })
+		} else {
+			setAllowedCORS(w, r, appOriginAllowed)
+		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -480,6 +613,15 @@ func serveNativeBridge(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		_, _ = io.WriteString(w, bridgeScript)
 	case "/dschat":
+		if !dsEngineRequestAllowed(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if origin := requestOrigin(r); origin != "" && origin != dsChatBase {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		setAllowedCORS(w, r, func(o string) bool { return o == dsChatBase })
 		q := r.URL.Query()
 		enqueueDsChatEvent(dsChatEvent{
 			event:     q.Get("e"),
@@ -489,6 +631,11 @@ func serveNativeBridge(w http.ResponseWriter, r *http.Request) {
 		})
 		w.WriteHeader(http.StatusNoContent)
 	case "/call":
+		if !appRequestAllowed(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		setAllowedCORS(w, r, appOriginAllowed)
 		var req bridgeRequest
 		if r.Method == http.MethodGet {
 			req.Method = r.URL.Query().Get("method")
@@ -499,13 +646,45 @@ func serveNativeBridge(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		} else if r.Method == http.MethodPost {
-			if err := json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(&req); err != nil {
+			if err := json.NewDecoder(io.LimitReader(r.Body, 128<<20)).Decode(&req); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
 		} else {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
+		}
+		if strings.HasPrefix(req.Method, "bridge.upload") {
+			var uploadErr error
+			finished := false
+			switch req.Method {
+			case "bridge.uploadBegin":
+				uploadErr = bridgeUploadBegin(req.Args)
+			case "bridge.uploadChunk":
+				uploadErr = bridgeUploadChunk(req.Args)
+			case "bridge.uploadAbort":
+				bridgeUploadMu.Lock()
+				delete(bridgeUploads, bridgeStr(req.Args, 0))
+				bridgeUploadMu.Unlock()
+			case "bridge.uploadFinish":
+				var inner bridgeRequest
+				inner, uploadErr = bridgeUploadFinish(req.Args)
+				if uploadErr == nil {
+					req = inner
+					finished = true
+				}
+			default:
+				uploadErr = fmt.Errorf("unknown upload method")
+			}
+			if uploadErr != nil {
+				http.Error(w, uploadErr.Error(), http.StatusBadRequest)
+				return
+			}
+			if !finished {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				_ = json.NewEncoder(w).Encode(map[string]any{"result": true})
+				return
+			}
 		}
 		started := time.Now()
 		var result any
@@ -575,7 +754,7 @@ func runOrderedNative(epoch, kind string, seq int, fn func()) bool {
 
 type imeAnchorPayload struct {
 	x, y, top, bottom float64
-	selStart, selEnd int
+	selStart, selEnd  int
 }
 
 type imeAnchorDispatcher struct {
@@ -687,17 +866,33 @@ func (NativeBridge) PhotoData(id string) string {
 	return runtimeBridge.MediaPhotoData(id)
 }
 
+func setupBridgeMethodGuard() {
+	mygo.Intercept(func(ctx context.Context, call mygo.CallInfo, next func(context.Context) (any, error)) (any, error) {
+		caller := mygo.CallerWindow(ctx)
+		if caller != nil && caller == appWindow {
+			return next(ctx)
+		}
+		if call.Method == "NativeBridge.DsChatEvent" && caller != nil && caller == dsEngineCurrentWindow() {
+			return next(ctx)
+		}
+		return nil, fmt.Errorf("method %s is not allowed from this page", call.Method)
+	})
+}
+
 func main() {
 	mygo.Bind(NativeBridge{})
+	setupBridgeMethodGuard()
 	go dsChatEventLoop()
 	mygo.App.OnOpenFile(handleIncomingFile)
+	mygo.App.OnOpenShare(handleIncomingShare)
 	_ = mygo.Protocol.HandleFunc("bridge", serveNativeBridge)
 	setupNativePluginEvents()
 	runtimeBridge.loadSettings()
 	migrateLegacyNativeData()
 	migrateLegacyAsrModels()
-	nativeLogf("app", "DeepLink Go bridge starting version=2.0.1")
+	nativeLogf("app", "DeepLink Go bridge starting version=2.0.2")
 	mygo.App.WhenReady(func() {
+		syncNativeLocale()
 		pageOpts := mygo.PageOptions{}
 		if runtimeBridge.WebviewDebugEnabledValue() {
 			pageOpts.DevTools = mygo.DevToolsEnabled
@@ -713,7 +908,22 @@ func main() {
 			URL:             "/",
 			Page:            pageOpts,
 		})
+		if page := appWindow.Page(); page != nil {
+			page.OnWillNavigate(func(e *mygo.NavigateEvent) {
+				if strings.HasPrefix(e.URL, "https://mygo.localhost/") ||
+					strings.HasPrefix(e.URL, "http://mygo.localhost/") ||
+					e.URL == "https://mygo.localhost" || e.URL == "http://mygo.localhost" ||
+					strings.HasPrefix(e.URL, "about:") {
+					return
+				}
+				e.PreventDefault()
+				if e.URL != "" && !strings.HasPrefix(strings.ToLower(e.URL), "javascript:") {
+					_ = mygo.Shell.OpenExternal(e.URL)
+				}
+			})
+		}
 		nativeLogf("window", "main window created")
+		syncNativeKeyboardResize()
 		go installNativeBackHook()
 	})
 	if err := mygo.App.Run(); err != nil {

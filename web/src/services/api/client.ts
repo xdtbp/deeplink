@@ -179,7 +179,7 @@ export const uploadFile = async (
   signal?: AbortSignal
 ): Promise<FileObject> => {
   const auths = await parseAuths(apiKey)
-  let lastError: unknown = new Error('没有可用的文件解析接口')
+  let lastError: unknown = new Error(translate('noParseInterface'))
   for (const auth of auths) {
     if (signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError')

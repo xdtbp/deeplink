@@ -7,6 +7,7 @@ import {
   type MutableRefObject,
   type RefObject,
 } from 'react'
+import { pushPopoverBackHandler } from '../../services/backStack.js'
 import { getLayoutRect, getLayoutViewportSize, type LayoutRect } from '../../utils/layoutViewport.js'
 
 /** 浮层与视口边缘的最小间距 */
@@ -230,6 +231,7 @@ export const useDismiss = (
     if (!open) {
       return
     }
+    const removeBack = pushPopoverBackHandler(() => onDismissRef.current())
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node
       const inside = refsRef.current.some((ref) => ref.current?.contains(target))
@@ -249,6 +251,7 @@ export const useDismiss = (
     document.addEventListener('pointerdown', onPointerDown)
     document.addEventListener('keydown', onKeyDown, captureEscape)
     return () => {
+      removeBack()
       document.removeEventListener('pointerdown', onPointerDown)
       document.removeEventListener('keydown', onKeyDown, captureEscape)
     }

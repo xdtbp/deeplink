@@ -28,7 +28,7 @@ const boot = async () => {
     return
   }
 
-  const [{ App }, { setupTheme }, { installImeHook }, { logStartup }, { applyLayoutModeAttributes, applyLiquidGlassRootAttributes }] =
+  const [{ App }, { setupTheme }, { installImeHook, installKeyboardPolicy }, { logStartup }, { applyLayoutModeAttributes, applyLiquidGlassRootAttributes }] =
     await Promise.all([
       import('./app/App.js'),
       import('./app/theme.js'),
@@ -45,6 +45,7 @@ const boot = async () => {
   }
   // 原生壳在键盘高度变化时会调 window.__dsIme
   installImeHook()
+  installKeyboardPolicy()
   setupTheme()
   // 公式引擎体积较大：空闲时再预加载，避免无公式页面启动阶段抢占解析与带宽
   const prefetchKatex = () => {

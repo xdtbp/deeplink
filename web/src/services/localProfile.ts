@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { translate } from '../i18n/index.js'
 import { localDshAccounts } from './localAccounts.js'
 
 /**
@@ -83,7 +84,7 @@ export const resolveLocalIdentity = (): {
     }
   }
   return {
-    name: state.nickname || '本地',
+    name: state.nickname || translate('profileNicknameLocal'),
     avatar: state.avatar || '',
     source: 'custom',
   }

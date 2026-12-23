@@ -23,29 +23,41 @@ func legacySharedPrefsDirs() []string {
 	}
 }
 
-func readLegacyPrefs(name string) map[string]string {
+func readLegacyPrefs(name string) (map[string]string, error) {
 	for _, dir := range legacySharedPrefsDirs() {
 		raw, err := os.ReadFile(filepath.Join(dir, name+".xml"))
-		if err != nil || len(raw) == 0 {
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, err
+		}
+		if len(raw) == 0 {
 			continue
 		}
-		out := parseLegacyPrefsXML(raw)
+		out, err := parseLegacyPrefsXML(raw)
+		if err != nil {
+			return nil, err
+		}
 		if len(out) > 0 {
-			return out
+			return out, nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
-func parseLegacyPrefsXML(raw []byte) map[string]string {
+func parseLegacyPrefsXML(raw []byte) (map[string]string, error) {
 	out := map[string]string{}
 	dec := xml.NewDecoder(bytes.NewReader(raw))
 	var current string
 	var kind string
 	for {
 		tok, err := dec.Token()
-		if err == io.EOF || err != nil {
+		if err == io.EOF {
 			break
+		}
+		if err != nil {
+			return nil, err
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -53,10 +65,19 @@ func parseLegacyPrefsXML(raw []byte) map[string]string {
 			case "string", "boolean", "int", "long", "float", "set":
 				kind = t.Name.Local
 				current = ""
+				valueAttr := ""
+				hasValue := false
 				for _, attr := range t.Attr {
-					if attr.Name.Local == "name" {
+					switch attr.Name.Local {
+					case "name":
 						current = attr.Value
+					case "value":
+						valueAttr = attr.Value
+						hasValue = true
 					}
+				}
+				if hasValue && kind != "set" && current != "" {
+					out[current] = valueAttr
 				}
 			}
 		case xml.CharData:
@@ -71,7 +92,7 @@ func parseLegacyPrefsXML(raw []byte) map[string]string {
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 func migrateLegacyNativeData() {
@@ -80,11 +101,19 @@ func migrateLegacyNativeData() {
 		return
 	}
 	migrated := false
+	failed := false
 
-	if prefs := readLegacyPrefs("local_accounts"); prefs != nil {
+	prefs, err := readLegacyPrefs("local_accounts")
+	if err != nil {
+		failed = true
+		nativeLogf("migration", "legacy prefs local_accounts failed: %v", err)
+	} else if prefs != nil {
 		if raw := strings.TrimSpace(prefs["accounts"]); raw != "" {
 			var legacy []map[string]any
-			if json.Unmarshal([]byte(raw), &legacy) == nil && len(legacy) > 0 {
+			if err := json.Unmarshal([]byte(raw), &legacy); err != nil {
+				failed = true
+				nativeLogf("migration", "legacy accounts json failed: %v", err)
+			} else if len(legacy) > 0 {
 				accounts.mu.Lock()
 				current := accounts.load()
 				seen := map[string]bool{}
@@ -104,15 +133,23 @@ func migrateLegacyNativeData() {
 					changed = true
 				}
 				if changed {
-					accounts.save(current)
-					migrated = true
+					if err := accounts.save(current); err != nil {
+						failed = true
+						nativeLogf("migration", "save migrated accounts failed: %v", err)
+					} else {
+						migrated = true
+					}
 				}
 				accounts.mu.Unlock()
 			}
 		}
 	}
 
-	if prefs := readLegacyPrefs("dsh_account"); prefs != nil {
+	prefs, err = readLegacyPrefs("dsh_account")
+	if err != nil {
+		failed = true
+		nativeLogf("migration", "legacy prefs dsh_account failed: %v", err)
+	} else if prefs != nil {
 		token := strings.TrimSpace(prefs["token"])
 		if token != "" {
 			st := dshAuth.load()
@@ -127,8 +164,12 @@ func migrateLegacyNativeData() {
 				_ = json.Unmarshal([]byte(prefs["bonus"]), &bonus)
 				st.Balance = balance
 				st.Bonus = bonus
-				dshAuth.save(st)
-				migrated = true
+				if err := dshAuth.save(st); err != nil {
+					failed = true
+					nativeLogf("migration", "save migrated dsh auth failed: %v", err)
+				} else {
+					migrated = true
+				}
 			}
 			// 旧壳还会把 DSH 登录态迁入本地账号列表；新版本如果缺少也补一条
 			accounts.mu.Lock()
@@ -144,15 +185,24 @@ func migrateLegacyNativeData() {
 			if !hasDSH {
 				name := strings.TrimSpace(prefs["name"])
 				if name == "" {
-					name = "DSH 账号"
+					name = appText("DSH 账号", "DSH Account")
 				}
-				_ = accounts.AddDsh(name, token, prefs["avatar"], prefs["email"])
-				migrated = true
+				raw := accounts.AddDsh(name, token, prefs["avatar"], prefs["email"])
+				if !strings.Contains(raw, `"ok":true`) {
+					failed = true
+					nativeLogf("migration", "add migrated dsh account failed: %s", raw)
+				} else {
+					migrated = true
+				}
 			}
 		}
 	}
 
-	if prefs := readLegacyPrefs("ds_settings"); prefs != nil {
+	prefs, err = readLegacyPrefs("ds_settings")
+	if err != nil {
+		failed = true
+		nativeLogf("migration", "legacy prefs ds_settings failed: %v", err)
+	} else if prefs != nil {
 		runtimeBridge.mu.Lock()
 		changed := false
 		if locale := strings.TrimSpace(prefs["web_locale"]); locale != "" && runtimeBridge.locale == "" {
@@ -164,15 +214,20 @@ func migrateLegacyNativeData() {
 			changed = true
 		}
 		if changed {
-			runtimeBridge.saveSettingsLocked()
-			migrated = true
+			if err := runtimeBridge.saveSettingsLocked(); err != nil {
+				failed = true
+				nativeLogf("migration", "save migrated settings failed: %v", err)
+			} else {
+				migrated = true
+			}
 		}
 		runtimeBridge.mu.Unlock()
 	}
 
-	_ = migrated
-	nativeLogf("migration", "legacy native prefs migrated=%t", migrated)
-	_ = os.WriteFile(marker, []byte(strconv.FormatInt(time.Now().UnixMilli(), 10)), 0o644)
+	nativeLogf("migration", "legacy native prefs migrated=%t failed=%t", migrated, failed)
+	if !failed {
+		_ = os.WriteFile(marker, []byte(strconv.FormatInt(time.Now().UnixMilli(), 10)), 0o644)
+	}
 }
 
 /** 旧 WebView 壳把本地 ASR 模型放在 files/asr，新版放在 userData/asr，启动时迁移过去 */

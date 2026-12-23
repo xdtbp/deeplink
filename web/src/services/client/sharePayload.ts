@@ -1,7 +1,7 @@
 import { getVisibleMessages } from '../chat/branches.js'
 import { loadFile } from '../chat/db.js'
 import type { Session, UserMessage } from '../chat/types.js'
-import { buildReplyView } from '../chat/view.js'
+import { buildReplyView, type ReplyView } from '../chat/view.js'
 import { fetchRemoteBlob } from '../remoteFiles.js'
 
 export type ShareRenderFile = {
@@ -42,8 +42,8 @@ const blobToDataUrl = (blob: Blob): Promise<string> =>
     reader.readAsDataURL(blob)
   })
 
-const SHARE_IMAGE_MAX_SIDE = 960
-const SHARE_IMAGE_SOFT_BYTES = 350 * 1024
+const SHARE_IMAGE_MAX_SIDE = 720
+const SHARE_IMAGE_SOFT_BYTES = 180 * 1024
 
 const shrinkImageDataUrl = async (blob: Blob): Promise<string> => {
   if (blob.size <= SHARE_IMAGE_SOFT_BYTES) {
@@ -93,7 +93,12 @@ const shrinkImageDataUrl = async (blob: Blob): Promise<string> => {
 }
 
 const fileData = async (file: UserMessage['files'][number]): Promise<ShareRenderFile> => {
-  const isImage = file?.isImage === true
+  const name = typeof file?.name === 'string' && file.name ? file.name : 'file'
+  const mime = typeof file?.mimeType === 'string' ? file.mimeType : ''
+  const isImage =
+    file?.isImage === true ||
+    /^image\//i.test(mime) ||
+    /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(name)
   let dataUrl: string | undefined
   // 分享页只展示图片原件；旧版本迁移过来的大附件（文档/压缩包等）不转 base64，避免载荷暴涨
   if (isImage && file?.id) {
@@ -118,15 +123,17 @@ const fileData = async (file: UserMessage['files'][number]): Promise<ShareRender
     }
   }
   return {
-    name: typeof file?.name === 'string' ? file.name : 'file',
-    size: typeof file?.size === 'number' ? file.size : 0,
+    name,
+    size: typeof file?.size === 'number' && Number.isFinite(file.size) ? file.size : 0,
     isImage,
     ...(dataUrl ? { dataUrl } : {}),
   }
 }
 
 const secondsOf = (message: Extract<Session['messages'][number], { role: 'assistant' }>) => {
-  const blocks = Array.isArray(message.blocks) ? message.blocks : []
+  const blocks = Array.isArray(message.blocks)
+    ? message.blocks.filter((block) => block && typeof block === 'object')
+    : []
   for (let index = blocks.length - 1; index >= 0; index -= 1) {
     const block = blocks[index]
     if (block.type !== 'thinking') continue
@@ -157,21 +164,41 @@ export const buildSharePayload = async (
     if (!selected.has(message.id) || !current) {
       continue
     }
-    const view = buildReplyView(message, false)
+    let view: ReplyView
+    try {
+      view = buildReplyView(message, false)
+    } catch {
+      const blocks = Array.isArray(message.blocks)
+        ? message.blocks.filter((block) => block && typeof block === 'object')
+        : []
+      const markdown = blocks
+        .map((block) => {
+          const text = (block as { text?: unknown }).text
+          return block.type === 'text' && typeof text === 'string' ? text : ''
+        })
+        .filter(Boolean)
+        .join('\n\n')
+      view = { steps: [], answer: markdown ? { markdown, text: markdown } : null, sources: [], searchResults: [] }
+    }
     const sources: ShareRenderSource[] = view.sources.map((source) => ({
-      url: source.url,
-      title: source.title,
-      siteName: source.siteName,
+      url: typeof source.url === 'string' ? source.url : '',
+      title: typeof source.title === 'string' ? source.title : '',
+      siteName: typeof source.siteName === 'string' ? source.siteName : '',
       siteIcon: source.siteIcon ?? null,
     }))
     const currentFiles = Array.isArray(current.files) ? current.files : []
+    const rawBlocks = Array.isArray(message.blocks) ? message.blocks : []
     groups.push({
-      question: current.content || '',
-      files: await Promise.all(currentFiles.map(fileData)),
-      markdown: view.answer?.markdown ?? '',
+      question: typeof current.content === 'string' ? current.content : String(current.content ?? ''),
+      files: await Promise.all(currentFiles.map((file) => fileData(file).catch(() => ({
+        name: typeof file?.name === 'string' ? file.name : 'file',
+        size: 0,
+        isImage: false,
+      })))),
+      markdown: typeof view.answer?.markdown === 'string' ? view.answer.markdown : '',
       sources,
       resultCount: view.searchResults.length,
-      thought: Array.isArray(message.blocks) && message.blocks.some((block) => block.type === 'thinking'),
+      thought: rawBlocks.some((block) => block && typeof block === 'object' && block.type === 'thinking'),
       thinkingSeconds: secondsOf(message),
     })
   }

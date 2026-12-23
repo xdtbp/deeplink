@@ -14,13 +14,14 @@ import {
   isAcceptedExt,
   validateFiles,
 } from './attachments.js'
-import { addDraftFiles } from './chat/drafts.js'
+import { addDraftFiles, getDraft, setDraftText } from './chat/drafts.js'
 import { useChatStore } from './chat/store.js'
 import { log, logError } from './log.js'
 import { useSettings } from './settings.js'
 
 type AndroidFileBridge = {
   takeSharedFiles?: () => string
+  takeSharedText?: () => string
   releaseSharedFiles?: (batches: string) => void
 }
 
@@ -69,6 +70,58 @@ const waitForChatReady = (timeoutMs: number) =>
       finish()
     }
   })
+
+type SharedText = { text: string; url: string }
+
+const parseSharedText = (raw: string): SharedText[] => {
+  if (!raw) {
+    return []
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return []
+  }
+  if (!Array.isArray(parsed)) {
+    return []
+  }
+  const items: SharedText[] = []
+  for (const entry of parsed) {
+    if (!entry || typeof entry !== 'object') {
+      continue
+    }
+    const record = entry as Record<string, unknown>
+    const text = typeof record.text === 'string' ? record.text.trim() : ''
+    const url = typeof record.url === 'string' ? record.url.trim() : ''
+    if (text || url) {
+      items.push({ text: text || url, url })
+    }
+  }
+  return items
+}
+
+const processSharedText = (items: SharedText[]) => {
+  const values: string[] = []
+  for (const item of items) {
+    const value = (item.text || item.url).trim()
+    if (value && !values.includes(value)) {
+      values.push(value)
+    }
+  }
+  if (values.length === 0) {
+    return false
+  }
+  const sessionId = useChatStore.getState().activeId
+  const current = getDraft(sessionId).text.trim()
+  const incoming = values.join('\n')
+  setDraftText(sessionId, current ? `${current}\n${incoming}` : incoming)
+  log.info('share', '分享文本已填入输入框', { count: values.length })
+  closeSettings()
+  closeMobileSider()
+  closeSearchPanel()
+  return true
+}
 
 const parseItems = (raw: string): SharedItem[] => {
   if (!raw) {
@@ -130,7 +183,6 @@ const processItems = async (items: SharedItem[]) => {
   const seenErrors = new Set<string>()
   let addedCount = 0
   try {
-    const sessionId = useChatStore.getState().activeId
     for (const item of items) {
       if (!isAcceptedExt(item.name)) {
         notifyError({ key: 'uploadUnsupportedFormat' }, seenErrors)
@@ -156,7 +208,7 @@ const processItems = async (items: SharedItem[]) => {
           continue
         }
         const addError = addDraftFiles(
-          sessionId,
+          useChatStore.getState().activeId,
           [file],
           useSettings.getState().apiKey ?? ''
         )
@@ -195,7 +247,7 @@ const consume = async () => {
     do {
       rerun = false
       const native = bridge()
-      if (!native?.takeSharedFiles) {
+      if (!native?.takeSharedFiles && !native?.takeSharedText) {
         break
       }
       if (!waited) {
@@ -204,7 +256,7 @@ const consume = async () => {
       }
       let raw = ''
       try {
-        raw = native.takeSharedFiles() ?? ''
+        raw = native.takeSharedFiles?.() ?? ''
       } catch (error) {
         logError('share', '读取原生分享队列失败', error)
         break
@@ -212,6 +264,14 @@ const consume = async () => {
       const items = parseItems(raw)
       if (items.length > 0) {
         await processItems(items)
+      }
+      try {
+        const textItems = parseSharedText(native.takeSharedText?.() ?? '')
+        if (textItems.length > 0) {
+          processSharedText(textItems)
+        }
+      } catch (error) {
+        logError('share', '读取原生分享文本失败', error)
       }
     } while (rerun)
   } finally {

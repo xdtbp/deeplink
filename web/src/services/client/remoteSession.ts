@@ -1,3 +1,4 @@
+import { translate } from '../../i18n/index.js'
 import { readServerSentEvents } from '../api/sse.js'
 import { loadFile, saveFiles } from '../chat/db.js'
 import { fetchRemoteBlob } from '../remoteFiles.js'
@@ -52,13 +53,20 @@ const toFileAttachment = (file: ApiSessionFile): FileAttachment => {
 /** 服务端消息 → 本地渲染结构（文本 + 思考块） */
 export const toLocalMessage = (message: ApiSessionMessage): Message => {
   if (message.role === 'user') {
-    // 服务端会同时返回官方 file- 和归档 file_ 两份引用；同名时优先用带 URL 的归档件
+    // 服务端会同时返回官方 file- 和归档 file_ 两份引用；同名时优先用带 URL 的归档件，
+    // 但不同 id 的同名文件各自保留，避免误删真实存在的另一份附件
+    const files = message.files ?? []
+    const archiveNames = new Set(
+      files.filter((file) => file.id.startsWith('file_')).map((file) => file.name)
+    )
     const unique = new Map<string, ApiSessionFile>()
-    for (const file of message.files ?? []) {
-      const key = file.name || file.id
-      const current = unique.get(key)
+    for (const file of files) {
+      if (file.id.startsWith('file-') && archiveNames.has(file.name)) {
+        continue
+      }
+      const current = unique.get(file.id)
       if (!current || (!current.url && file.url)) {
-        unique.set(key, file)
+        unique.set(file.id, file)
       }
     }
     const user: UserMessage = {
@@ -273,13 +281,17 @@ export const toSummary = (item: SessionListItem): SessionSummary => ({
 })
 
 /** 上传聊天/迁移附件，返回服务端附件 id */
-export const uploadClientAttachment = async (file: File): Promise<UploadedAttachment> => {
+export const uploadClientAttachment = async (
+  file: File,
+  options: { signal?: AbortSignal } = {}
+): Promise<UploadedAttachment> => {
   const form = new FormData()
   form.append('file', file, file.name)
   return clientRequest<UploadedAttachment>('/api/v1/client/attachments', {
     method: 'POST',
     body: form,
     timeoutMs: 120000,
+    signal: options.signal,
   })
 }
 
@@ -360,7 +372,12 @@ export type ClientChatHandlers = {
   onMeta?: (payload: { sessionId: string }) => void
   onDelta?: (text: string) => void
   onThinking?: (text: string) => void
-  onDone?: (payload: { sessionId?: string; title?: string; versionId?: string }) => void
+  onDone?: (payload: {
+    sessionId?: string
+    title?: string
+    versionId?: string
+    messageId?: string
+  }) => void
   onSearch?: (payload: Record<string, unknown>) => void
 }
 
@@ -381,7 +398,7 @@ const postChatStream = async (
     throw new Error(await readErrorDetail(response))
   }
   if (!response.body) {
-    throw new Error('服务器返回了空响应')
+    throw new Error(translate('clientEmptyResponse'))
   }
   await consumeChatEvents(response.body, signal, handlers)
 }
@@ -497,6 +514,7 @@ const consumeChatEvents = async (
   signal: AbortSignal,
   handlers: ClientChatHandlers
 ): Promise<void> => {
+  let sawDone = false
   for await (const event of readServerSentEvents(body, signal)) {
     let payload: ChatPayload = {}
     try {
@@ -523,15 +541,24 @@ const consumeChatEvents = async (
       continue
     }
     if (event.event === 'done') {
+      sawDone = true
       handlers.onDone?.({
         sessionId: payload.sessionId,
         title: payload.title,
         versionId: payload.versionId,
+        messageId: payload.messageId,
       })
       continue
     }
     if (event.event === 'error') {
-      throw new Error(payload.message || '发送失败')
+      throw new Error(payload.message || translate('remoteSendFailed'))
     }
   }
+  if (sawDone) {
+    return
+  }
+  if (signal.aborted) {
+    throw new DOMException('Aborted', 'AbortError')
+  }
+  throw new Error(translate('streamInterrupted'))
 }

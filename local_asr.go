@@ -65,10 +65,12 @@ var asrSpecs = map[string]asrModelSpec{
 type localAsrState struct {
 	mu          sync.Mutex
 	epoch       int
+	dataGen     int
 	downloading map[string]bool
 	progress    map[string]int
 	errors      map[string]string
 	cancels     map[string]context.CancelFunc
+	contexts    map[string]context.Context
 	engine      localasr.Engine
 	idleTimer   *time.Timer
 }
@@ -78,6 +80,7 @@ var localASR = &localAsrState{
 	progress:    map[string]int{},
 	errors:      map[string]string{},
 	cancels:     map[string]context.CancelFunc{},
+	contexts:    map[string]context.Context{},
 }
 
 func asrRootDir() string {
@@ -100,7 +103,7 @@ func asrIsReady(spec asrModelSpec, dir string) bool {
 			return false
 		}
 		st, err := os.Stat(filepath.Join(dir, name))
-		return err == nil && !st.IsDir()
+		return err == nil && st.Mode().IsRegular() && st.Size() > 0
 	}
 	switch spec.kind {
 	case "paraformer":
@@ -137,7 +140,7 @@ func emitAsrResult(payload map[string]any) {
 func (s *localAsrState) Status(modelID string) string {
 	spec, ok := asrSpecs[modelID]
 	if !ok {
-		raw, _ := json.Marshal(map[string]any{"ok": false, "error": "未知模型"})
+		raw, _ := json.Marshal(map[string]any{"ok": false, "error": appText("未知模型", "Unknown model")})
 		return string(raw)
 	}
 	dir := asrModelDir(modelID)
@@ -175,11 +178,19 @@ func modelScopeURL(repo, remotePath string) string {
 }
 
 func asrHTTPClient() *http.Client {
-	return &http.Client{Timeout: 0}
+	transport := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		ResponseHeaderTimeout: 30 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
+	}
+	return &http.Client{Transport: transport}
 }
 
 func probeRemoteSize(ctx context.Context, repo, remotePath string) int64 {
-	req, err := http.NewRequestWithContext(ctx, "GET", modelScopeURL(repo, remotePath), nil)
+	probeCtx, cancelProbe := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelProbe()
+	req, err := http.NewRequestWithContext(probeCtx, "GET", modelScopeURL(repo, remotePath), nil)
 	if err != nil {
 		return 0
 	}
@@ -208,10 +219,12 @@ func probeRemoteSize(ctx context.Context, repo, remotePath string) int64 {
 }
 
 func asrFetchFile(ctx context.Context, modelID, repo, remotePath, target string, allBytes, doneBefore, expected int64, progress func(int)) error {
-	if targetInfo, err := os.Stat(target); err == nil && targetInfo.Size() > 0 && expected <= 0 {
-		return nil
-	}
-	req, err := http.NewRequestWithContext(ctx, "GET", modelScopeURL(repo, remotePath), nil)
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	defer cancelReq()
+	var idleTimer *time.Timer
+	idleTimer = time.AfterFunc(60*time.Second, cancelReq)
+	defer idleTimer.Stop()
+	req, err := http.NewRequestWithContext(reqCtx, "GET", modelScopeURL(repo, remotePath), nil)
 	if err != nil {
 		return err
 	}
@@ -232,19 +245,28 @@ func asrFetchFile(ctx context.Context, modelID, repo, remotePath, target string,
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
 	}
-	out, err := os.Create(target)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	part := target + ".part"
+	_ = os.Remove(part)
+	out, err := os.Create(part)
 	if err != nil {
 		return err
 	}
 	buf := make([]byte, 128*1024)
 	var done int64
+	var readErr error
 	lastNotify := time.Now()
 	lastPct := -1
 	for {
-		n, readErr := resp.Body.Read(buf)
+		idleTimer.Reset(60 * time.Second)
+		n, err := resp.Body.Read(buf)
+		readErr = err
 		if n > 0 {
 			if _, werr := out.Write(buf[:n]); werr != nil {
 				_ = out.Close()
+				_ = os.Remove(part)
 				return werr
 			}
 			done += int64(n)
@@ -270,11 +292,27 @@ func asrFetchFile(ctx context.Context, modelID, repo, remotePath, target string,
 				}
 			}
 		}
-		if readErr != nil {
+		if err != nil {
 			break
 		}
 	}
 	if err := out.Close(); err != nil {
+		_ = os.Remove(part)
+		return err
+	}
+	if readErr != io.EOF {
+		_ = os.Remove(part)
+		if readErr == nil {
+			readErr = io.ErrUnexpectedEOF
+		}
+		return readErr
+	}
+	if total > 0 && done != total {
+		_ = os.Remove(part)
+		return fmt.Errorf("%s", appText("模型下载不完整", "Model download incomplete"))
+	}
+	if err := os.Rename(part, target); err != nil {
+		_ = os.Remove(part)
 		return err
 	}
 	return nil
@@ -286,6 +324,12 @@ func asrUnzipFlat(zipPath, dir string) error {
 		return err
 	}
 	defer reader.Close()
+	extracted := make([]string, 0, 2)
+	cleanup := func() {
+		for _, p := range extracted {
+			_ = os.Remove(p)
+		}
+	}
 	for _, entry := range reader.File {
 		if entry.FileInfo().IsDir() || strings.Contains(entry.Name, "__MACOSX") {
 			continue
@@ -299,22 +343,37 @@ func asrUnzipFlat(zipPath, dir string) error {
 		}
 		src, err := entry.Open()
 		if err != nil {
+			cleanup()
 			return err
 		}
-		out, err := os.Create(filepath.Join(dir, name))
+		tmp := filepath.Join(dir, name+".extract")
+		_ = os.Remove(tmp)
+		out, err := os.Create(tmp)
 		if err != nil {
 			_ = src.Close()
+			cleanup()
 			return err
 		}
 		_, copyErr := io.Copy(out, src)
 		_ = src.Close()
 		closeErr := out.Close()
 		if copyErr != nil {
+			_ = os.Remove(tmp)
+			cleanup()
 			return copyErr
 		}
 		if closeErr != nil {
+			_ = os.Remove(tmp)
+			cleanup()
 			return closeErr
 		}
+		target := filepath.Join(dir, name)
+		if err := os.Rename(tmp, target); err != nil {
+			_ = os.Remove(tmp)
+			cleanup()
+			return err
+		}
+		extracted = append(extracted, target)
 	}
 	return nil
 }
@@ -351,25 +410,30 @@ func (s *localAsrState) Download(modelID string) {
 		return
 	}
 	s.downloading[modelID] = true
+	s.dataGen++
 	delete(s.errors, modelID)
 	s.progress[modelID] = 0
 	epoch := s.epoch
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancels[modelID] = cancel
+	s.contexts[modelID] = ctx
 	s.mu.Unlock()
 	emitAsrStatus(modelID, "downloading", 0, "")
 	go func() {
 		defer func() {
 			cancel()
 			s.mu.Lock()
-			delete(s.cancels, modelID)
-			delete(s.downloading, modelID)
+			if s.contexts[modelID] == ctx {
+				delete(s.cancels, modelID)
+				delete(s.contexts, modelID)
+				delete(s.downloading, modelID)
+			}
 			s.mu.Unlock()
 		}()
 		fail := func(err error) {
 			s.mu.Lock()
 			if s.epoch == epoch {
-				msg := "下载失败"
+				msg := appText("下载失败", "Download failed")
 				if err != nil {
 					msg = err.Error()
 				}
@@ -382,37 +446,44 @@ func (s *localAsrState) Download(modelID string) {
 			}
 		}
 		_ = os.MkdirAll(dir, 0o755)
-		tasks := [][2]string{}
+		type asrTask struct {
+			remote   string
+			target   string
+			expected int64
+		}
+		allTasks := []asrTask{}
 		var zipFile string
 		if spec.zip != "" {
 			zipFile = filepath.Join(dir, "_download.zip")
 			_ = os.Remove(zipFile)
-			tasks = append(tasks, [2]string{spec.zip, zipFile})
+			allTasks = append(allTasks, asrTask{remote: spec.zip, target: zipFile})
 		} else {
 			for _, pair := range spec.files {
-				target := filepath.Join(dir, pair[1])
-				if info, err := os.Stat(target); err == nil && info.Size() > 0 {
-					continue
-				}
-				tasks = append(tasks, [2]string{pair[0], target})
+				allTasks = append(allTasks, asrTask{remote: pair[0], target: filepath.Join(dir, pair[1])})
 			}
 		}
-		totals := make([]int64, len(tasks))
+		tasks := make([]asrTask, 0, len(allTasks))
 		var allBytes int64
-		for i, task := range tasks {
+		for _, task := range allTasks {
 			if ctx.Err() != nil {
 				return
 			}
-			size := probeRemoteSize(ctx, spec.repo, task[0])
-			totals[i] = size
+			size := probeRemoteSize(ctx, spec.repo, task.remote)
+			task.expected = size
+			if spec.zip == "" {
+				if info, err := os.Stat(task.target); err == nil && info.Mode().IsRegular() && info.Size() > 0 && (size <= 0 || info.Size() == size) {
+					continue
+				}
+			}
 			allBytes += size
+			tasks = append(tasks, task)
 		}
 		var doneBefore int64
 		for i, task := range tasks {
 			if ctx.Err() != nil {
 				return
 			}
-			err := asrFetchFile(ctx, modelID, spec.repo, task[0], task[1], allBytes, doneBefore, totals[i], func(pct int) {
+			err := asrFetchFile(ctx, modelID, spec.repo, task.remote, task.target, allBytes, doneBefore, task.expected, func(pct int) {
 				s.setProgress(modelID, pct, epoch)
 			})
 			if err != nil {
@@ -422,9 +493,9 @@ func (s *localAsrState) Download(modelID string) {
 				fail(err)
 				return
 			}
-			if totals[i] > 0 {
-				doneBefore += totals[i]
-			} else if info, err := os.Stat(task[1]); err == nil {
+			if task.expected > 0 {
+				doneBefore += task.expected
+			} else if info, err := os.Stat(task.target); err == nil {
 				doneBefore += info.Size()
 			}
 			pct := 99
@@ -458,6 +529,10 @@ func (s *localAsrState) Download(modelID string) {
 		if ctx.Err() != nil {
 			return
 		}
+		if !asrIsReady(spec, dir) {
+			fail(fmt.Errorf("%s", appText("模型文件不完整，请重试", "Model files are incomplete. Please try again")))
+			return
+		}
 		s.mu.Lock()
 		if s.epoch == epoch {
 			s.progress[modelID] = 100
@@ -468,6 +543,21 @@ func (s *localAsrState) Download(modelID string) {
 			s.mu.Unlock()
 		}
 	}()
+}
+
+func localAsrErrorMessage(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "本地模型尚未下载完成":
+		return appText("本地模型尚未下载完成", "Local model is not downloaded yet")
+	case "未知本地模型":
+		return appText("未知本地模型", "Unknown local model")
+	case "本地模型加载失败":
+		return appText("本地模型加载失败", "Failed to load local model")
+	case "音频数据为空":
+		return appText("音频数据为空", "Audio data is empty")
+	default:
+		return raw
+	}
 }
 
 func stripBase64Space(s string) string {
@@ -516,6 +606,8 @@ func (s *localAsrState) Release() {
 func (s *localAsrState) Clear() int64 {
 	s.mu.Lock()
 	s.epoch++
+	s.dataGen++
+	gen := s.dataGen
 	for id, cancel := range s.cancels {
 		cancel()
 		delete(s.cancels, id)
@@ -523,17 +615,25 @@ func (s *localAsrState) Clear() int64 {
 	s.downloading = map[string]bool{}
 	s.progress = map[string]int{}
 	s.errors = map[string]string{}
+	s.contexts = map[string]context.Context{}
 	s.stopIdleLocked()
 	engine := s.engine
 	s.engine = nil
 	s.mu.Unlock()
-	if engine != nil {
-		_ = engine.Reset()
-	}
 	root := asrRootDir()
 	freed := walkSize(root)
-	_ = os.RemoveAll(root)
-	_ = os.MkdirAll(root, 0o755)
+	go func() {
+		if engine != nil {
+			_ = engine.Reset()
+		}
+		s.mu.Lock()
+		same := s.dataGen == gen
+		s.mu.Unlock()
+		if same {
+			_ = os.RemoveAll(root)
+			_ = os.MkdirAll(root, 0o755)
+		}
+	}()
 	return freed
 }
 
@@ -544,19 +644,19 @@ func (s *localAsrState) Transcribe(wavBase64, modelID, requestID string) {
 		}
 		spec, ok := asrSpecs[modelID]
 		if !ok {
-			fail("未知本地模型")
+			fail(appText("未知本地模型", "Unknown local model"))
 			return
 		}
 		dir := asrModelDir(modelID)
 		if !asrIsReady(spec, dir) {
-			fail("本地模型尚未下载完成，请先在接口设置中下载模型")
+			fail(appText("本地模型尚未下载完成，请先在接口设置中下载模型", "Local model is not downloaded yet. Download it in API routing first"))
 			return
 		}
 		raw := stripBase64Space(wavBase64)
 		wav, err := base64.StdEncoding.DecodeString(raw)
 		if err != nil {
 			if wav, err = base64.RawStdEncoding.DecodeString(raw); err != nil {
-				fail("音频数据无效")
+				fail(appText("音频数据无效", "Invalid audio data"))
 				return
 			}
 		}
@@ -565,12 +665,12 @@ func (s *localAsrState) Transcribe(wavBase64, modelID, requestID string) {
 		engine, err := s.ensureEngineLocked()
 		s.mu.Unlock()
 		if err != nil {
-			fail("当前平台不支持本地识别")
+			fail(appText("当前平台不支持本地识别", "Local recognition is not supported on this platform"))
 			return
 		}
 		text, err := engine.Transcribe(modelID, dir, wav)
 		if err != nil {
-			fail(err.Error())
+			fail(localAsrErrorMessage(err.Error()))
 		} else {
 			emitAsrResult(map[string]any{"requestId": requestID, "ok": true, "text": text})
 		}

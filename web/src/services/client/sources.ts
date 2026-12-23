@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { translate } from '../../i18n/index.js'
 import { log } from '../log.js'
 import { ClientApiError, clientRequest, hasClientServer, withQuery } from './api.js'
 import { dsSourceId, fetchDsWebList, isNativeDsSource, nativeDsBalance } from './dsWeb.js'
@@ -43,8 +44,12 @@ const writeActive = (id: SourceId) => {
 export const LOCAL_SOURCE: SourceInfo = {
   id: 'local',
   kind: 'local',
-  label: '本地',
-  shortLabel: '本地',
+  get label() {
+    return translate('sessionSourceLocal')
+  },
+  get shortLabel() {
+    return translate('sessionSourceLocal')
+  },
   order: 0,
   enabled: true,
   avatarUrl: '',
@@ -188,6 +193,7 @@ const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve
  */
 const emptyRetryTimers = new Map<SourceId, number>()
 const emptyRetryCounts = new Map<SourceId, number>()
+let sourcesEpoch = 0
 
 const clearEmptyRetry = (id: SourceId) => {
   const timer = emptyRetryTimers.get(id)
@@ -196,6 +202,32 @@ const clearEmptyRetry = (id: SourceId) => {
     emptyRetryTimers.delete(id)
   }
   emptyRetryCounts.delete(id)
+}
+
+/** 切换中继服务器：作废旧服务器所有在途刷新与缓存，避免旧响应写回新状态 */
+export const resetSourcesForServerChange = () => {
+  sourcesEpoch += 1
+  for (const timer of emptyRetryTimers.values()) {
+    window.clearTimeout(timer)
+  }
+  emptyRetryTimers.clear()
+  emptyRetryCounts.clear()
+  inFlightRefresh.clear()
+  refreshTokens.clear()
+  useSources.setState({
+    ready: false,
+    loading: false,
+    refreshing: false,
+    error: '',
+    serverName: '',
+    serverVersion: '',
+    bootstrap: null,
+    identity: null,
+    sessions: {},
+    extraSessions: {},
+    models: {},
+    balance: {},
+  })
 }
 
 export const useSources = create<SourcesState>((set, get) => ({
@@ -245,6 +277,7 @@ export const useSources = create<SourcesState>((set, get) => ({
     if (get().loading) {
       return
     }
+    const epoch = sourcesEpoch
     const wasReady = get().ready
     set({ loading: true, error: '' })
     try {
@@ -252,6 +285,9 @@ export const useSources = create<SourcesState>((set, get) => ({
         withQuery('/api/v1/client/bootstrap', { include: 'sources,identity,matrix' }),
         { timeoutMs: 20000 }
       )
+      if (epoch !== sourcesEpoch) {
+        return
+      }
       const sources = mergeNativeSources(Array.isArray(bootstrap.sources) ? bootstrap.sources : [LOCAL_SOURCE])
       const active = get().activeSource
       const exists = sources.some((item) => item.id === active)
@@ -278,6 +314,9 @@ export const useSources = create<SourcesState>((set, get) => ({
         void get().refreshActive()
       }
     } catch (error) {
+      if (epoch !== sourcesEpoch) {
+        return
+      }
       const message = error instanceof Error ? error.message : String(error)
       log.warn('client', '加载客户端启动信息失败', { error: message, activeSource: get().activeSource })
       // 中继离线时仍然保留本地与本地 DS 账号，拉取到本地不依赖中继
@@ -297,9 +336,13 @@ export const useSources = create<SourcesState>((set, get) => ({
     if (!hasClientServer() || get().refreshing) {
       return false
     }
+    const epoch = sourcesEpoch
     set({ refreshing: true })
     try {
       const data = await clientRequest<SourcesResponse>('/api/v1/client/sources')
+      if (epoch !== sourcesEpoch) {
+        return false
+      }
       const sources = mergeNativeSources(data.sources?.length ? data.sources : [LOCAL_SOURCE])
       const active = get().activeSource
       const exists = sources.some((item) => item.id === active)
@@ -311,12 +354,17 @@ export const useSources = create<SourcesState>((set, get) => ({
       })
       return true
     } catch (error) {
+      if (epoch !== sourcesEpoch) {
+        return false
+      }
       const message = error instanceof Error ? error.message : String(error)
       log.warn('client', '刷新数据源失败', { error: message })
       set({ error: message })
       return false
     } finally {
-      set({ refreshing: false })
+      if (epoch === sourcesEpoch) {
+        set({ refreshing: false })
+      }
     }
   },
 
@@ -324,9 +372,12 @@ export const useSources = create<SourcesState>((set, get) => ({
     if (!hasClientServer()) {
       return
     }
+    const epoch = sourcesEpoch
     try {
       const identity = await clientRequest<IdentityInfo>('/api/v1/client/identity')
-      set({ identity })
+      if (epoch === sourcesEpoch) {
+        set({ identity })
+      }
     } catch (error) {
       log.warn('client', '加载身份失败', {
         error: error instanceof Error ? error.message : String(error),
@@ -384,6 +435,7 @@ export const useSources = create<SourcesState>((set, get) => ({
 
   refreshSessions: async (source, options) => {
     const id = source ?? get().activeSource
+    const epoch = sourcesEpoch
     const native = isNativeDsSource(id)
     if (id === 'local' || (!hasClientServer() && !native)) {
       log.info('sessions', '跳过刷新会话列表', {
@@ -406,9 +458,15 @@ export const useSources = create<SourcesState>((set, get) => ({
         runningForce: running.force,
       })
       await running.promise
+      if (epoch !== sourcesEpoch) {
+        return
+      }
       if (!force || running.force) {
         return
       }
+    }
+    if (epoch !== sourcesEpoch) {
+      return
     }
     const entry: { force: boolean; promise: Promise<void> } = {
       force,
@@ -729,11 +787,12 @@ export const useSources = create<SourcesState>((set, get) => ({
         [id]: { ...current, loadingMore: true },
       },
     }))
+    const epoch = sourcesEpoch
     const tokenAtStart = refreshTokens.get(id) ?? 0
     try {
       if (native) {
         const page = await fetchDsWebList(id, current.nextCursor || '')
-        if ((refreshTokens.get(id) ?? 0) !== tokenAtStart) {
+        if (epoch !== sourcesEpoch || (refreshTokens.get(id) ?? 0) !== tokenAtStart) {
           return
         }
         set((state) => {
@@ -770,7 +829,7 @@ export const useSources = create<SourcesState>((set, get) => ({
         }),
         { timeoutMs: 30000 }
       )
-      if ((refreshTokens.get(id) ?? 0) !== tokenAtStart) {
+      if (epoch !== sourcesEpoch || (refreshTokens.get(id) ?? 0) !== tokenAtStart) {
         return
       }
       set((state) => {
@@ -793,6 +852,9 @@ export const useSources = create<SourcesState>((set, get) => ({
         }
       })
     } catch (error) {
+      if (epoch !== sourcesEpoch) {
+        return
+      }
       set((state) => ({
         sessions: {
           ...state.sessions,
@@ -812,8 +874,8 @@ export const useSources = create<SourcesState>((set, get) => ({
         models: {
           ...state.models,
           [source]: {
-            items: [{ id: 'ds-chat', name: 'DS 网页对话', context: 0, type: 'chat', available: true }],
-            dsChat: { id: 'ds-chat', name: 'DS 网页对话' },
+            items: [{ id: 'ds-chat', name: translate('modelDsChatLabel'), context: 0, type: 'chat', available: true }],
+            dsChat: { id: 'ds-chat', name: translate('modelDsChatLabel') },
             loading: false,
             error: '',
           },
@@ -824,6 +886,7 @@ export const useSources = create<SourcesState>((set, get) => ({
     if (source === 'local' && !hasClientServer()) {
       return
     }
+    const epoch = sourcesEpoch
     const current = get().models[source]
     if (current?.loading || (current && current.items.length > 0 && !options?.force)) {
       return
@@ -839,6 +902,9 @@ export const useSources = create<SourcesState>((set, get) => ({
         models: ModelInfo[]
         dsChat?: { id: string; name: string } | null
       }>(withQuery('/api/v1/client/models', { source }))
+      if (epoch !== sourcesEpoch) {
+        return
+      }
       set((state) => ({
         models: {
           ...state.models,
@@ -851,6 +917,9 @@ export const useSources = create<SourcesState>((set, get) => ({
         },
       }))
     } catch (error) {
+      if (epoch !== sourcesEpoch) {
+        return
+      }
       const message = error instanceof Error ? error.message : String(error)
       set((state) => ({
         models: {
@@ -874,6 +943,7 @@ export const useSources = create<SourcesState>((set, get) => ({
     if (source === 'local' || !hasClientServer()) {
       return
     }
+    const epoch = sourcesEpoch
     const current = get().balance[source]
     if (current?.loading) {
       return
@@ -889,10 +959,16 @@ export const useSources = create<SourcesState>((set, get) => ({
         withQuery('/api/v1/client/balance', { source, refresh: refresh ? 1 : undefined }),
         { timeoutMs: 20000 }
       )
+      if (epoch !== sourcesEpoch) {
+        return
+      }
       set((state) => ({
         balance: { ...state.balance, [source]: { data, loading: false, error: '' } },
       }))
     } catch (error) {
+      if (epoch !== sourcesEpoch) {
+        return
+      }
       const message = error instanceof Error ? error.message : String(error)
       set((state) => ({
         balance: {

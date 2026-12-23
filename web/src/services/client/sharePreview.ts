@@ -44,6 +44,31 @@ export const closeSharePreview = () => {
 
 type SharePreviewWindow = {
   __dsShareImagePreview?: (raw: string) => void
+  __dsShareImageDone?: (ok: boolean) => void
+}
+
+type PendingFallback = { run: () => Promise<void>; timer: number }
+
+let pendingFallback: PendingFallback | null = null
+
+export const armShareImageFallback = (run: () => Promise<void>, timeoutMs = 55_000) => {
+  clearShareImageFallback()
+  const timer = window.setTimeout(() => {
+    if (!pendingFallback || pendingFallback.timer !== timer) {
+      return
+    }
+    pendingFallback = null
+    void run().catch(() => undefined)
+  }, timeoutMs)
+  pendingFallback = { run, timer }
+}
+
+export const clearShareImageFallback = () => {
+  if (!pendingFallback) {
+    return
+  }
+  window.clearTimeout(pendingFallback.timer)
+  pendingFallback = null
 }
 
 /** 接收原生离屏渲染完成的回调，弹出手机底部弹窗 / 平板右侧预览面板 */
@@ -71,9 +96,23 @@ export const installSharePreviewBridge = () => {
       // 忽略异常回调
     }
   }
+  holder.__dsShareImageDone = (ok: boolean) => {
+    const pending = pendingFallback
+    pendingFallback = null
+    if (pending) {
+      window.clearTimeout(pending.timer)
+    }
+    if (!ok && pending) {
+      void pending.run().catch(() => undefined)
+    }
+  }
   return () => {
+    clearShareImageFallback()
     if (holder.__dsShareImagePreview) {
       delete holder.__dsShareImagePreview
+    }
+    if (holder.__dsShareImageDone) {
+      delete holder.__dsShareImageDone
     }
   }
 }

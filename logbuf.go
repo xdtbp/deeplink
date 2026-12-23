@@ -27,8 +27,8 @@ func sanitizeNativeLog(text string) string {
 	text = nativeLogEmailRe.ReplaceAllString(text, "***@***")
 	text = strings.ReplaceAll(text, "\r", " ")
 	text = strings.ReplaceAll(text, "\n", " ")
-	if len(text) > 800 {
-		text = text[:800] + "…"
+	if len([]rune(text)) > 800 {
+		text = string([]rune(text)[:800]) + "…"
 	}
 	return text
 }

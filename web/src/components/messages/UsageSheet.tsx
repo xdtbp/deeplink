@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslate } from '../../i18n/index.js'
 import { priceFor, totalInputTokens } from '../../services/chat/cost.js'
@@ -138,13 +138,18 @@ export const UsageSheet = ({
       window.removeEventListener('scroll', update, true)
     }
   }, [isMobile, anchor, message.id, closing])
-  const close = () => {
-    if (closing) {
+  const closingRef = useRef(false)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+  const close = useCallback(() => {
+    if (closingRef.current) {
       return
     }
+    closingRef.current = true
     setClosing(true)
-    timerRef.current = window.setTimeout(onClose, 200)
-  }
+    window.clearTimeout(timerRef.current)
+    timerRef.current = window.setTimeout(() => onCloseRef.current(), 200)
+  }, [])
   useEffect(
     () => () => {
       window.clearTimeout(timerRef.current)
@@ -152,12 +157,7 @@ export const UsageSheet = ({
     []
   )
 
-  useEffect(() => {
-    if (closing) {
-      return
-    }
-    return pushBackHandler(close)
-  }, [closing, onClose])
+  useEffect(() => pushBackHandler(close), [close])
 
   const usage = message.usage
   const breakdown = transferBreakdown(message.usageBreakdown) as Breakdown | undefined
@@ -307,7 +307,9 @@ export const UsageSheet = ({
               {peak ? t('usagePricingPeak') : t('usagePricingOffPeak')}
             </span>
           </div>
-          <span className={styles.total}>{formatAmount(total)} 元</span>
+          <span className={styles.total}>
+            {formatAmount(total)} {t('usageCurrencyUnit')}
+          </span>
         </div>
         {peak ? <div className={styles.note}>{t('usagePeakNote')}</div> : null}
         <div className={styles.card} data-ds-usage-card="">
@@ -323,7 +325,7 @@ export const UsageSheet = ({
                   <div className={styles.field}>
                     <span className={styles.fieldLabel}>{t('usageUnitPrice')}</span>
                     <span className={styles.fieldValue}>
-                      {formatPrice(row.price)} 元 / 百万 tokens
+                      {formatPrice(row.price)} {t('usagePriceUnit')}
                     </span>
                   </div>
                   <div className={styles.field}>
@@ -332,7 +334,9 @@ export const UsageSheet = ({
                   </div>
                   <div className={styles.field}>
                     <span className={styles.fieldLabel}>{t('usageAmount')}</span>
-                    <span className={styles.fieldValue}>{formatAmount(row.amount)} 元</span>
+                    <span className={styles.fieldValue}>
+                      {formatAmount(row.amount)} {t('usageCurrencyUnit')}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -395,14 +399,14 @@ export const UsageSheet = ({
                   </span>
                   <span className={styles.titleText}>{t('usageTitle')}</span>
                 </span>
-                <span className={styles.sub}>官方未返回分项明细</span>
+                <span className={styles.sub}>{t('usageNoBreakdown')}</span>
               </div>
             </div>
             <div className={styles.card} data-ds-usage-card="">
               <div className={styles.row}>
                 <div className={styles.rowGrid}>
                   <div className={styles.rowTitle}>
-                    <span>本轮用量</span>
+                    <span>{t('usageTurnUsage')}</span>
                   </div>
                   <div className={styles.fields}>
                     <div className={styles.field}>

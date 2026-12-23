@@ -20,11 +20,12 @@ import {
 } from '../attachments.js'
 import { log, logError } from '../log.js'
 import { useSettings } from '../settings.js'
-import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
+import { appendBranch, getVisibleMessages, normalizeSession, revealMessage, selectVersion } from './branches.js'
 import * as db from './db.js'
 import {
   clearAllDrafts,
   clearDraft,
+  clearDraftsExcept,
   clearSentDraft,
   getDraft,
   prepareDraftMessage,
@@ -57,6 +58,7 @@ import {
   uploadClientAttachment,
 } from '../client/remoteSession.js'
 import { applyCachedFeedback } from '../client/feedbackCache.js'
+import type { SessionListItem } from '../client/types.js'
 import {
   toSessionSummary,
   type AssistantMessage,
@@ -318,9 +320,9 @@ const persist = (sessionId: string) => {
 export const applyRemoteSessions = async (
   incoming: Session[],
   removedIds: string[]
-): Promise<void> => {
+): Promise<boolean> => {
   if (get().importingHistory) {
-    return
+    return false
   }
   const epoch = historyEpoch
   for (const session of incoming) {
@@ -332,7 +334,7 @@ export const applyRemoteSessions = async (
       await db.saveSession(session)
     }
     if (epoch !== historyEpoch) {
-      return
+      return false
     }
     // 服务端会话 payload 不一定带 pinned，保留列表里已有的置顶状态
     const current = get().sessions.find((item) => item.id === session.id)
@@ -364,6 +366,7 @@ export const applyRemoteSessions = async (
     })
   }
   trimSessionCache()
+  return true
 }
 
 export const retrySaveSessions = () => {
@@ -860,8 +863,11 @@ const runRemoveSession = async (id: string): Promise<boolean> => {
     }))
     useSources.setState((state) => {
       const entry = state.sessions[source]
+      const extras = state.extraSessions[source] ?? []
+      const filtered = extras.filter((item) => item.id !== id)
+      const extraSessions = { ...state.extraSessions, [source]: filtered }
       if (!entry) {
-        return {}
+        return filtered.length === extras.length ? {} : { extraSessions }
       }
       return {
         sessions: {
@@ -872,6 +878,7 @@ const runRemoveSession = async (id: string): Promise<boolean> => {
             total: Math.max(0, entry.total - 1),
           },
         },
+        extraSessions,
       }
     })
     clearDraft(id)
@@ -935,6 +942,119 @@ const removeSessionData = async (id: string): Promise<boolean> => {
 
 export const stopReply = (sessionId: string) => getStreamController(sessionId)?.abort()
 
+/** 切换数据源 / 中继服务器时：中止并丢弃不属于当前源的会话缓存，避免串数据 */
+const pruneChatCache = (keep: (session: Session) => boolean) => {
+  const state = get()
+  const keepIds = new Set<string>()
+  const streaming: typeof state.streaming = {}
+  for (const [id, session] of Object.entries(state.sessionCache)) {
+    if (keep(session)) {
+      keepIds.add(id)
+      if (Object.hasOwn(state.streaming, id)) {
+        streaming[id] = state.streaming[id]
+      }
+    }
+  }
+  for (const [id, controller] of Object.entries(state.streaming)) {
+    if (keepIds.has(id)) {
+      continue
+    }
+    try {
+      controller.abort()
+    } catch {
+      // ignore
+    }
+  }
+  for (const id of Object.keys(state.sessionCache)) {
+    if (!keepIds.has(id)) {
+      sessionAccess.delete(id)
+    }
+  }
+  set({
+    sessionCache: Object.fromEntries(
+      Object.entries(state.sessionCache).filter(([id]) => keepIds.has(id))
+    ),
+    activeId: state.activeId && keepIds.has(state.activeId) ? state.activeId : null,
+    streaming,
+    sessionLoadErrors: Object.fromEntries(
+      Object.entries(state.sessionLoadErrors).filter(([id]) => keepIds.has(id))
+    ),
+    sessionSaveErrors: Object.fromEntries(
+      Object.entries(state.sessionSaveErrors).filter(([id]) => keepIds.has(id))
+    ),
+  })
+}
+
+export const clearRemoteChatCache = () =>
+  pruneChatCache((session) => (session.source ?? 'local') === 'local')
+
+export const pruneChatCacheForSource = (source: string) =>
+  pruneChatCache((session) => (session.source ?? 'local') === source)
+
+/** 搜索定位到旧分支消息时，先把所在分支切回可见路径 */
+export const revealSessionMessage = (sessionId: string, messageId: string) => {
+  if (getStreamController(sessionId)) {
+    return
+  }
+  const session = getSession(sessionId)
+  if (!session) {
+    return
+  }
+  const next = revealMessage(session, messageId)
+  if (next === session) {
+    return
+  }
+  touchSession(sessionId)
+  updateSession(sessionId, () => next)
+  persist(sessionId)
+}
+
+/** 清空本地聊天数据前：中止生成流并清理内存中的会话/草稿/上传状态 */
+export const clearLocalChatMemory = () => {
+  const state = get()
+  const remoteIds = new Set<string>()
+  for (const [id, session] of Object.entries(state.sessionCache)) {
+    if (session.source && session.source !== 'local') {
+      remoteIds.add(id)
+    }
+  }
+  const streaming: typeof state.streaming = {}
+  for (const [id, controller] of Object.entries(state.streaming)) {
+    if (remoteIds.has(id)) {
+      streaming[id] = controller
+      continue
+    }
+    try {
+      controller.abort()
+    } catch {
+      // ignore
+    }
+  }
+  historyEpoch += 1
+  sessionLoads.clear()
+  sessionAccess.clear()
+  unsavedSessions.clear()
+  pendingFiles.clear()
+  refreshTimers.clear()
+  streamFlushes.clear()
+  titleRequests.clear()
+  clearDraftsExcept(remoteIds)
+  set({
+    sessions: [],
+    sessionCache: Object.fromEntries(
+      Object.entries(state.sessionCache).filter(([id]) => remoteIds.has(id))
+    ),
+    activeId: state.activeId && remoteIds.has(state.activeId) ? state.activeId : null,
+    streaming,
+    sessionLoadErrors: Object.fromEntries(
+      Object.entries(state.sessionLoadErrors).filter(([id]) => remoteIds.has(id))
+    ),
+    sessionSaveErrors: Object.fromEntries(
+      Object.entries(state.sessionSaveErrors).filter(([id]) => remoteIds.has(id))
+    ),
+  })
+}
+
 /* ------------------------------------------------------------------ v3 远端源（relay / ds） */
 
 /** 当前是否在非本地源（relay / ds:<id>）：界面与本地完全共用，只是数据来源不同 */
@@ -947,11 +1067,18 @@ const remoteModel = (source: string): string => {
     return 'ds-chat'
   }
   const chosen = useSettings.getState().sourceModels[source]
-  if (chosen) {
+  const models = useSources.getState().models[source]?.items ?? []
+  // 模型列表尚未加载完成时保留用户记住的模型，加载后再判断是否可用
+  if (chosen && (models.length === 0 || models.some((item) => item.id === chosen && item.available !== false))) {
     return chosen
   }
-  const models = useSources.getState().models[source]?.items ?? []
-  return models.find((item) => item.available !== false)?.id ?? 'deepseek-chat'
+  return models.find((item) => item.available !== false)?.id ?? chosen ?? 'deepseek-chat'
+}
+
+/** 当前数据源实际会发送的模型名，供输入框搜索开关等界面逻辑判断 */
+export const activeChatModel = (): string => {
+  const source = activeSourceId()
+  return source === 'local' ? currentModel() : remoteModel(source)
 }
 
 /** 把远端会话摘要的补丁写回 sources store，侧边栏立即生效 */
@@ -990,6 +1117,18 @@ const migrateRemoteSession = (oldId: string, newId: string) => {
   if (oldId === newId) {
     return
   }
+  useSources.setState((state) => {
+    let changed = false
+    const extraSessions: typeof state.extraSessions = { ...state.extraSessions }
+    for (const [source, extras] of Object.entries(extraSessions)) {
+      if (!extras?.some((item) => item.id === oldId)) {
+        continue
+      }
+      extraSessions[source] = extras.filter((item) => item.id !== oldId)
+      changed = true
+    }
+    return changed ? { extraSessions } : {}
+  })
   set((state) => {
     const session = state.sessionCache[oldId]
     const cache = { ...state.sessionCache }
@@ -1012,23 +1151,31 @@ const migrateRemoteSession = (oldId: string, newId: string) => {
   sessionAccess.delete(oldId)
 }
 
+const remoteLoadSeq = new Map<string, number>()
+
 /** 拉取远端会话正文，放进本地同一个 sessionCache（渲染/输入/滚动全部复用） */
-export const loadRemoteSession = async (source: string, id: string): Promise<void> => {
+export const loadRemoteSession = async (source: string, id: string): Promise<boolean> => {
   const epoch = historyEpoch
+  const seq = (remoteLoadSeq.get(id) ?? 0) + 1
+  remoteLoadSeq.set(id, seq)
   set((state) => ({ sessionLoadErrors: { ...state.sessionLoadErrors, [id]: false } }))
   try {
-    const session = applyCachedFeedback(source, id, await fetchClientSession(source, id))
-    if (epoch !== historyEpoch) {
-      return
+    const session = applyVersionPrefs(
+      applyCachedFeedback(source, id, await fetchClientSession(source, id))
+    )
+    if (epoch !== historyEpoch || remoteLoadSeq.get(id) !== seq || getStreamController(id)) {
+      return false
     }
     touchSession(id)
     set((state) => ({ sessionCache: { ...state.sessionCache, [id]: session } }))
     trimSessionCache()
+    return true
   } catch (error) {
-    if (epoch === historyEpoch) {
+    if (epoch === historyEpoch && remoteLoadSeq.get(id) === seq) {
       set((state) => ({ sessionLoadErrors: { ...state.sessionLoadErrors, [id]: true } }))
       log.warn('chat', '加载远端会话失败', { source, sessionId: id, error: String(error) })
     }
+    return false
   }
 }
 
@@ -1117,7 +1264,10 @@ const mergeOfficialIntoCurrent = (current: Session, detail: Session): Session | 
       if (official.role !== 'user') {
         return null
       }
-      messages.push(local)
+      messages.push({
+        ...local,
+        remoteMessageId: official.remoteMessageId ?? local.remoteMessageId,
+      })
       continue
     }
     if (official.role !== 'assistant') {
@@ -1152,8 +1302,9 @@ const mergeOfficialIntoCurrent = (current: Session, detail: Session): Session | 
 
 /** 远端详情直接替换内存副本；远端会话不写入本机数据库 */
 const replaceRemoteSession = (session: Session) => {
-  touchSession(session.id)
-  set((state) => ({ sessionCache: { ...state.sessionCache, [session.id]: session } }))
+  const next = applyVersionPrefs(session)
+  touchSession(next.id)
+  set((state) => ({ sessionCache: { ...state.sessionCache, [next.id]: next } }))
   trimSessionCache()
 }
 
@@ -1189,6 +1340,9 @@ const refreshDsSessionFromOfficial = async (source: string, id: string) => {
   for (let attempt = 0; attempt < 10; attempt += 1) {
     try {
       const detail = await fetchClientSession(source, id)
+      if (getStreamController(id)) {
+        return
+      }
       const latest = getSession(id)
       // 官方刚生成的回答可能先只有空壳；此时保留流式结果，别用空内容覆盖
       if (
@@ -1253,10 +1407,19 @@ const refreshDsSessionAfterRegenerate = async (
   localReplyId: string
 ) => {
   const seq = beginRemoteRefresh(id)
-  const current = getSession(id)
   for (let attempt = 0; attempt < 30; attempt += 1) {
+    if (activeSourceId() !== source || getStreamController(id)) {
+      return true
+    }
     try {
       const detail = await fetchClientSession(source, id)
+      if (activeSourceId() !== source || getStreamController(id)) {
+        return true
+      }
+      const latest = getSession(id)
+      if (!latest) {
+        return true
+      }
       const last = [...detail.messages].reverse().find((message) => message.role === 'assistant')
       const newId = last?.remoteMessageId ?? ''
       if (
@@ -1264,20 +1427,20 @@ const refreshDsSessionAfterRegenerate = async (
         hasOfficialAnswer(detail) &&
         newId &&
         newId !== previousRemoteId &&
-        !(current && detail.messages.length < current.messages.length)
+        detail.messages.length >= latest.messages.length
       ) {
         // 尽量在原地合并官方内容：整份替换会换掉流式消息 id，
         // 让回答整条重新挂载、高度重排，表现为和“切换生成结果”一样的抽搐。
-        const latest = getSession(id)
-        const merged = latest ? mergeOfficialIntoCurrent(latest, detail) : null
-        replaceRemoteSession(
-          applyCachedFeedback(
-            source,
-            id,
-            merged ?? rebaseRegeneratedReply(detail, newId, localReplyId)
-          )
-        )
-        return true
+        const merged = mergeOfficialIntoCurrent(latest, detail)
+        const next = merged
+          ? merged
+          : detail.messages.length === latest.messages.length
+            ? rebaseRegeneratedReply(detail, newId, localReplyId)
+            : null
+        if (next) {
+          replaceRemoteSession(applyCachedFeedback(source, id, next))
+          return true
+        }
       }
     } catch {
       // 官方落库或网络暂时不可用时重试
@@ -1308,7 +1471,10 @@ const removeFailedReply = (sessionId: string, replyId: string) => {
     }
     return { ...session, messages }
   })
+  return true
 }
+
+
 
 /** 侧边栏点开远端会话：与本地会话共用 activeId / sessionCache，界面不作区分 */
 export const selectRemoteSession = (source: string, id: string) => {
@@ -1317,13 +1483,20 @@ export const selectRemoteSession = (source: string, id: string) => {
   }
   touchSession(id)
   set({ activeId: id })
-  // DS 账号只认官方实时数据：每次进入都重新拉取，避免旧分支/旧正文残留
-  if (!getStreamController(id) && (isDsSource(source) || !getSession(id))) {
+  const listed = useSources
+    .getState()
+    .sessions[source]?.items.find((item) => item.id === id)
+  const cached = getSession(id)
+  const stale = Boolean(listed && cached && (listed.updatedAt ?? 0) > (cached.updatedAt ?? 0))
+  // DS 账号只认官方实时数据；中继会话在列表中更新时间变新时也回源刷新
+  if (!getStreamController(id) && (isDsSource(source) || !cached || stale)) {
     void loadRemoteSession(source, id)
   }
 }
 
 /** 远端发消息：与本地走同一份消息/流式状态，只是请求换成 /client/chat */
+const pendingRemoteNewSessions = new Set<string>()
+
 const sendRemoteMessage = (targetSessionId: string | null): boolean => {
   const source = activeSourceId()
   const prepared = prepareDraftMessage(getDraft(targetSessionId), useUploads.getState().tasks)
@@ -1344,16 +1517,58 @@ const sendRemoteMessage = (targetSessionId: string | null): boolean => {
       source,
     }
     sessionId = session.id
+    pendingRemoteNewSessions.add(session.id)
     touchSession(session.id)
     set((state) => ({
       sessionCache: { ...state.sessionCache, [session.id]: session },
       activeId: session.id,
     }))
+    useSources.setState((state) => {
+      const listed = state.sessions[source]?.items ?? []
+      if (listed.some((item) => item.id === session.id)) {
+        return {}
+      }
+      const extras = state.extraSessions[source] ?? []
+      const summary: SessionListItem = {
+        id: session.id,
+        title: session.title,
+        source,
+        sourceKind: isDsSource(source) ? 'ds' : 'relay',
+        sourceLabel: source,
+        createdAt: session.createdAt,
+        updatedAt: session.updatedAt,
+        size: 0,
+        messageCount: session.messages.length,
+        attachmentCount: 0,
+        pinned: false,
+        imported: false,
+      }
+      return {
+        extraSessions: {
+          ...state.extraSessions,
+          [source]: [summary, ...extras.filter((item) => item.id !== session.id)] as SessionListItem[],
+        },
+      }
+    })
   } else {
     const existing = getSession(sessionId)
     if (!existing) {
-      void loadRemoteSession(source, sessionId).then(() => {
-        sendMessage(sessionId)
+      const pendingSessionId = sessionId
+      void loadRemoteSession(source, pendingSessionId).then((loaded) => {
+        if (!loaded) {
+          if (activeSourceId() === source && !getStreamController(pendingSessionId)) {
+            showToast({ key: 'sessionLoadFailed' })
+          }
+          return
+        }
+        if (activeSourceId() !== source || getStreamController(pendingSessionId)) {
+          return
+        }
+        if (!getSession(pendingSessionId)) {
+          showToast({ key: 'sessionLoadFailed' })
+          return
+        }
+        sendMessage(pendingSessionId)
       })
       return true
     }
@@ -1402,6 +1617,7 @@ const sendRemoteMessage = (targetSessionId: string | null): boolean => {
       .saveFiles(files.map(({ id, blob }) => ({ id, blob })))
       .catch(db.reportStorageError('save sent files'))
   }
+  const isNewRemoteSession = targetSessionId === null || pendingRemoteNewSessions.has(sessionId)
   if (isNativeDsSource(source)) {
     void streamNativeDsReply(
       source,
@@ -1409,7 +1625,7 @@ const sendRemoteMessage = (targetSessionId: string | null): boolean => {
       reply,
       question,
       files.map(({ id, blob, name, mimeType }) => ({ id, blob, name, mime: mimeType })),
-      targetSessionId === null
+      isNewRemoteSession
     )
     return true
   }
@@ -1419,7 +1635,7 @@ const sendRemoteMessage = (targetSessionId: string | null): boolean => {
     reply,
     question,
     files.map(({ id, blob }) => ({ id, blob })),
-    targetSessionId === null
+    isNewRemoteSession
   )
   return true
 }
@@ -1433,6 +1649,7 @@ const sendRemoteMessage = (targetSessionId: string | null): boolean => {
  * 出现词表与状态口径分叉（`search` vs `TOOL_SEARCH`、重复落 done 等），现在收敛到这里。
  */
 const createReplyStream = (sessionId: string, initial: AssistantMessage) => {
+  beginStreamKeepAlive()
   const controller = new AbortController()
   let currentId = sessionId
   let reply = initial
@@ -1558,7 +1775,8 @@ const createReplyStream = (sessionId: string, initial: AssistantMessage) => {
     const aborted = controller.signal.aborted
     const message = aborted ? '' : error instanceof Error ? error.message : String(error)
     // 只有真正的传输失败才显示“网络异常”；官方/服务端给的业务原因原样展示
-    const transport = !message || /network|fetch|timeout|超时|连接|offline/i.test(message)
+    const transport =
+      !message || /network|fetch|timeout|超时|连接|offline|interrupted|connection/i.test(message)
     reply = closeThinking({
       ...reply,
       status: aborted ? 'stopped' : 'error',
@@ -1570,7 +1788,12 @@ const createReplyStream = (sessionId: string, initial: AssistantMessage) => {
       log.warn('chat', label, { sessionId: currentId, error: message })
     }
   }
+  let disposed = false
   const dispose = () => {
+    if (disposed) {
+      return
+    }
+    disposed = true
     if (frame) {
       cancelAnimationFrame(frame)
       frame = 0
@@ -1580,6 +1803,7 @@ const createReplyStream = (sessionId: string, initial: AssistantMessage) => {
       delete streaming[currentId]
       return { streaming }
     })
+    endStreamKeepAlive()
   }
 
   return {
@@ -1616,7 +1840,8 @@ const streamRemoteReply = async (
         return uploadClientAttachment(
           new File([file.blob], original?.name || 'file', {
             type: original?.mimeType || 'application/octet-stream',
-          })
+          }),
+          { signal: stream.controller.signal }
         )
       })
       files.forEach((file, index) => {
@@ -1653,13 +1878,22 @@ const streamRemoteReply = async (
       thinking: initial.thinking === true,
       signal: stream.controller.signal,
       handlers: {
-        onMeta: ({ sessionId: realId }) => stream.migrate(realId),
+        onMeta: ({ sessionId: realId }) => {
+          pendingRemoteNewSessions.delete(stream.id())
+          stream.migrate(realId)
+        },
         onDelta: (delta) => stream.appendPart('text', delta),
         onThinking: (delta) => stream.appendPart('thinking', delta),
         onSearch: stream.appendSearch,
-        onDone: ({ sessionId: realId, title }) => {
+        onDone: ({ sessionId: realId, title, messageId, versionId }) => {
+          pendingRemoteNewSessions.delete(stream.id())
           stream.migrate(realId)
-          stream.setReply({ status: 'done', model: null })
+          stream.setReply({
+            status: 'done',
+            model: null,
+            ...(messageId ? { remoteMessageId: messageId } : {}),
+            ...(versionId ? { remoteVersionId: versionId } : {}),
+          })
           const id = stream.id()
           updateSession(id, (session) => ({
             ...session,
@@ -1667,7 +1901,12 @@ const streamRemoteReply = async (
             updatedAt: Date.now(),
             messages: session.messages.map((message) =>
               message.id === initial.id && message.role === 'assistant'
-                ? ({ ...message, status: 'done' } as AssistantMessage)
+                ? ({
+                    ...message,
+                    status: 'done',
+                    ...(messageId ? { remoteMessageId: messageId } : {}),
+                    ...(versionId ? { remoteVersionId: versionId } : {}),
+                  } as AssistantMessage)
                 : message
             ),
           }))
@@ -1685,6 +1924,10 @@ const streamRemoteReply = async (
     }
     refreshRemoteList(source)
   } catch (error) {
+    if (!isDsSource(source)) {
+      pendingRemoteNewSessions.delete(stream.id())
+    }
+    refreshRemoteList(source)
     stream.fail(error, '远端发送失败')
   } finally {
     stream.dispose()
@@ -1722,7 +1965,7 @@ const streamNativeDsReply = async (
   const stream = createReplyStream(sessionId, initial)
   try {
     const refFileIds = await mapLimit(files.slice(0, 10), 3, (file) =>
-      uploadDsWebFile(source, file.blob, file.name, file.mime)
+      uploadDsWebFile(source, file.blob, file.name, file.mime, stream.controller.signal)
     )
     await streamDsWebChat({
       source,
@@ -1733,7 +1976,10 @@ const streamNativeDsReply = async (
       refFileIds,
       signal: stream.controller.signal,
       handlers: {
-        onMeta: (realId) => stream.migrate(realId),
+        onMeta: (realId) => {
+          pendingRemoteNewSessions.delete(stream.id())
+          stream.migrate(realId)
+        },
         onDelta: (text) => stream.appendPart('text', text),
         onThinking: (text) => stream.appendPart('thinking', text),
         onSearch: stream.appendSearch,
@@ -1754,6 +2000,7 @@ const streamNativeDsReply = async (
     void refreshDsSessionFromOfficial(source, id)
     refreshRemoteList(source)
   } catch (error) {
+    refreshRemoteList(source)
     stream.fail(error, 'DS 网页发送失败')
   } finally {
     stream.dispose()
@@ -1847,9 +2094,15 @@ export const sendMessage = (targetSessionId: string | null) => {
   return true
 }
 
+const regeneratingSessions = new Set<string>()
+
 /** 重新生成当前路径上的回答：在原问题下新增版本，不覆盖旧回答和后续对话。 */
 export const regenerateReply = (sessionId: string, messageId?: string) => {
-  if (get().importingHistory || deletingSessions.has(sessionId)) {
+  if (
+    get().importingHistory ||
+    deletingSessions.has(sessionId) ||
+    regeneratingSessions.has(sessionId)
+  ) {
     return
   }
   const session = getSession(sessionId)
@@ -1865,12 +2118,15 @@ export const regenerateReply = (sessionId: string, messageId?: string) => {
   }
   const history = path.slice(0, index - 1)
   const reply = createReply()
+  regeneratingSessions.add(sessionId)
   updateSession(sessionId, (s) => ({
     ...appendBranch(s, question.id, [reply]),
     updatedAt: Date.now(),
   }))
   persist(sessionId)
-  void streamReply(sessionId, reply, { history, question })
+  void streamReply(sessionId, reply, { history, question }).finally(() => {
+    regeneratingSessions.delete(sessionId)
+  })
 }
 
 /**
@@ -1911,7 +2167,12 @@ const resolveOfficialReplyId = async (source: string, sessionId: string): Promis
 }
 
 export const regenerateNativeDsReply = (sessionId: string, messageId?: string) => {
-  if (get().importingHistory || deletingSessions.has(sessionId) || getStreamController(sessionId)) {
+  if (
+    get().importingHistory ||
+    deletingSessions.has(sessionId) ||
+    getStreamController(sessionId) ||
+    regeneratingSessions.has(sessionId)
+  ) {
     return
   }
   const session = getSession(sessionId)
@@ -1927,44 +2188,50 @@ export const regenerateNativeDsReply = (sessionId: string, messageId?: string) =
     return
   }
   const source = activeSourceId()
+  regeneratingSessions.add(sessionId)
   const run = async () => {
-    let chatId = isOfficialNumericId(target.remoteMessageId) ? target.remoteMessageId : ''
-    if (!chatId) {
-      chatId = await resolveOfficialReplyId(source, sessionId)
+    try {
+      let chatId = isOfficialNumericId(target.remoteMessageId) ? target.remoteMessageId : ''
+      if (!chatId) {
+        chatId = await resolveOfficialReplyId(source, sessionId)
+      }
+      if (!chatId) {
+        showToast(translate('replyNotReadyYet'))
+        return
+      }
+      if (activeSourceId() !== source || getStreamController(sessionId)) {
+        return
+      }
+      const reply: AssistantMessage = {
+        ...createReply(),
+        remoteMessageId: chatId,
+      }
+      updateSession(sessionId, (s) => ({
+        ...appendBranch(s, question.id, [reply]),
+        updatedAt: Date.now(),
+      }))
+      await streamNativeRegenerate(
+        source,
+        sessionId,
+        reply,
+        chatId,
+        isOfficialNumericId(question.remoteMessageId) ? question.remoteMessageId : ''
+      )
+    } finally {
+      regeneratingSessions.delete(sessionId)
     }
-    if (!chatId) {
-      showToast('回答尚未生成完成，请稍后重试')
-      return
-    }
-    if (getStreamController(sessionId)) {
-      return
-    }
-    const reply: AssistantMessage = {
-      ...createReply(),
-      remoteMessageId: chatId,
-    }
-    updateSession(sessionId, (s) => ({
-      ...appendBranch(s, question.id, [reply]),
-      updatedAt: Date.now(),
-    }))
-    void streamNativeRegenerate(
-      sessionId,
-      reply,
-      chatId,
-      isOfficialNumericId(question.remoteMessageId) ? question.remoteMessageId : ''
-    )
   }
   void run()
 }
 
 /** 本地 DS 账号重新生成：事件与发送同一套流骨架；结束后不覆盖本地旧回答 */
 const streamNativeRegenerate = async (
+  source: string,
   sessionId: string,
   initial: AssistantMessage,
   chatMessageId: string,
   parentMessageId: string
 ) => {
-  const source = activeSourceId()
   const stream = createReplyStream(sessionId, initial)
   let limited = false
   try {
@@ -2007,7 +2274,12 @@ const streamNativeRegenerate = async (
 
 /** 远端来源的重新生成：交给服务端替换最后一条回答，不追加新的用户消息 */
 export const regenerateRemoteReply = (sessionId: string, messageId?: string) => {
-  if (get().importingHistory || deletingSessions.has(sessionId) || getStreamController(sessionId)) {
+  if (
+    get().importingHistory ||
+    deletingSessions.has(sessionId) ||
+    getStreamController(sessionId) ||
+    regeneratingSessions.has(sessionId)
+  ) {
     return
   }
   const session = getSession(sessionId)
@@ -2023,37 +2295,45 @@ export const regenerateRemoteReply = (sessionId: string, messageId?: string) => 
     return
   }
   const source = activeSourceId()
+  regeneratingSessions.add(sessionId)
   const run = async () => {
-    const ds = isDsSource(source)
-    let remoteId = target.remoteMessageId ?? target.id
-    if (ds) {
-      remoteId = isOfficialNumericId(target.remoteMessageId) ? target.remoteMessageId : ''
-      if (!remoteId) {
-        remoteId = await resolveOfficialReplyId(source, sessionId)
+    try {
+      const ds = isDsSource(source)
+      let remoteId = target.remoteMessageId ?? target.id
+      if (ds) {
+        remoteId = isOfficialNumericId(target.remoteMessageId) ? target.remoteMessageId : ''
+        if (!remoteId) {
+          remoteId = await resolveOfficialReplyId(source, sessionId)
+        }
+        if (!remoteId) {
+          showToast(translate('replyNotReadyYet'))
+          return
+        }
       }
-      if (!remoteId) {
-        showToast('回答尚未生成完成，请稍后重试')
+      if (activeSourceId() !== source || getStreamController(sessionId)) {
         return
       }
+      const reply: AssistantMessage = {
+        ...createReply(),
+        remoteMessageId: remoteId,
+      }
+      updateSession(sessionId, (s) => ({
+        ...appendBranch(s, question.id, [reply]),
+        updatedAt: Date.now(),
+      }))
+      await streamRemoteRegenerate(source, sessionId, reply)
+    } finally {
+      regeneratingSessions.delete(sessionId)
     }
-    if (getStreamController(sessionId)) {
-      return
-    }
-    const reply: AssistantMessage = {
-      ...createReply(),
-      remoteMessageId: remoteId,
-    }
-    updateSession(sessionId, (s) => ({
-      ...appendBranch(s, question.id, [reply]),
-      updatedAt: Date.now(),
-    }))
-    void streamRemoteRegenerate(sessionId, reply)
   }
   void run()
 }
 
-const streamRemoteRegenerate = async (sessionId: string, initial: AssistantMessage) => {
-  const source = activeSourceId()
+const streamRemoteRegenerate = async (
+  source: string,
+  sessionId: string,
+  initial: AssistantMessage
+) => {
   const stream = createReplyStream(sessionId, initial)
   let limited = false
   try {
@@ -2100,14 +2380,29 @@ const streamRemoteRegenerate = async (sessionId: string, initial: AssistantMessa
         if (!ok) removeFailedReply(sessionId, initial.id)
       })
     } else {
+      const epoch = historyEpoch
       void (async () => {
         try {
           const updated = await fetchClientSession(source, sessionId)
+          if (
+            epoch !== historyEpoch ||
+            activeSourceId() !== source ||
+            getStreamController(sessionId) ||
+            deletingSessions.has(sessionId)
+          ) {
+            return
+          }
+          const latest = getSession(sessionId)
+          if (!latest || !latest.messages.some((message) => message.id === initial.id)) {
+            return
+          }
           replaceRemoteSession(updated)
         } catch {
           // 同步失败不影响已显示的新回答
         }
-        removeFailedReply(sessionId, initial.id)
+        if (epoch === historyEpoch && !getStreamController(sessionId)) {
+          removeFailedReply(sessionId, initial.id)
+        }
       })()
     }
   }
@@ -2222,6 +2517,67 @@ export const setMessageFeedback = (
   }))
 }
 
+const REMOTE_VERSION_PREFS_KEY = 'chat-demo:remote-version-selections'
+type VersionPrefs = Record<string, Record<string, string>>
+
+const loadVersionPrefs = (): VersionPrefs => {
+  try {
+    const raw = localStorage.getItem(REMOTE_VERSION_PREFS_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return parsed as VersionPrefs
+  } catch {
+    return {}
+  }
+}
+
+const saveVersionPrefs = (prefs: VersionPrefs) => {
+  try {
+    localStorage.setItem(REMOTE_VERSION_PREFS_KEY, JSON.stringify(prefs))
+  } catch {
+    // ignore storage failures
+  }
+}
+
+const setVersionPref = (sessionId: string, questionKey: string, versionId: string | null) => {
+  const prefs = loadVersionPrefs()
+  const sessionPrefs = { ...(prefs[sessionId] ?? {}) }
+  if (versionId) {
+    sessionPrefs[questionKey] = versionId
+  } else {
+    delete sessionPrefs[questionKey]
+  }
+  prefs[sessionId] = sessionPrefs
+  saveVersionPrefs(prefs)
+}
+
+const applyVersionPrefs = (session: Session): Session => {
+  if (!session.source || session.source === 'local') {
+    return session
+  }
+  const prefs = loadVersionPrefs()[session.id]
+  if (!prefs) {
+    return session
+  }
+  let next = session
+  for (const message of next.messages) {
+    if (message.role !== 'assistant' || !message.remoteVersionId) {
+      continue
+    }
+    const parent = message.parentId ? next.messages.find((item) => item.id === message.parentId) : undefined
+    if (!parent || parent.role !== 'user') {
+      continue
+    }
+    const key = parent.remoteMessageId || parent.id
+    if (prefs[key] !== message.remoteVersionId) {
+      continue
+    }
+    next = selectVersion(next, message.id)
+  }
+  return next
+}
+
 export const selectMessageVersion = (sessionId: string, messageId: string) => {
   if (get().importingHistory || deletingSessions.has(sessionId)) {
     return
@@ -2231,9 +2587,22 @@ export const selectMessageVersion = (sessionId: string, messageId: string) => {
   }
   const session = getSession(sessionId)
   const message = session?.messages.find((item) => item.id === messageId)
+  if (!session || !message) {
+    return
+  }
+  const parent = message.parentId
+    ? session.messages.find((item) => item.id === message.parentId)
+    : undefined
+  const questionKey = parent?.role === 'user' ? parent.remoteMessageId || parent.id : ''
+  const previousSelected = parent?.selectedChildId
+  if (isRemoteSource() && message.role === 'assistant' && message.remoteVersionId && questionKey) {
+    setVersionPref(sessionId, questionKey, message.remoteVersionId)
+  }
+  updateSession(sessionId, (current) => selectVersion(current, messageId))
+  persist(sessionId)
   if (
     isRemoteSource() &&
-    message?.role === 'assistant' &&
+    message.role === 'assistant' &&
     message.remoteMessageId &&
     message.remoteVersionId
   ) {
@@ -2243,10 +2612,18 @@ export const selectMessageVersion = (sessionId: string, messageId: string) => {
       versionId: message.remoteVersionId,
     }).catch((error) => {
       logError('chat', '切换远端回答版本失败', error)
+      if (questionKey) {
+        setVersionPref(sessionId, questionKey, null)
+      }
+      updateSession(sessionId, (current) => ({
+        ...current,
+        rootMessageId: session.rootMessageId,
+        messages: current.messages.map((item) =>
+          item.id === parent?.id ? { ...item, selectedChildId: previousSelected } : item
+        ),
+      }))
     })
   }
-  updateSession(sessionId, (session) => selectVersion(session, messageId))
-  persist(sessionId)
 }
 
 /** 继续最后一条未完成的回答：保留原消息与开关，仅将新流的内容追加到原块之后。 */
@@ -2256,6 +2633,9 @@ export const continueReply = (sessionId: string, messageId: string) => {
   }
   const session = getSession(sessionId)
   if (!session || getStreamController(sessionId)) {
+    return
+  }
+  if ((session.source ?? 'local') !== 'local' || activeSourceId() !== 'local') {
     return
   }
   const path = getVisibleMessages(session)
@@ -2440,7 +2820,7 @@ const prepareFiles = async (
     }
     const blob = await db.loadFile(file.id)
     if (!blob) {
-      throw new Error('本地图片原件不存在，无法识别文字')
+      throw new Error(translate('ocrLocalImageMissing'))
     }
     const imageFile = new File([blob], file.name || 'image.png', {
       type: file.mimeType || blob.type || 'image/jpeg',
@@ -2687,8 +3067,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           const parts = imageFiles.map((file) => {
             const text = (file.ocrText ?? prepared.ocrTexts.get(file.id) ?? '').trim()
             return text
-              ? `图片「${file.name}」识别文字：\n${text}`
-              : `图片「${file.name}」未识别到文字`
+              ? translate('ocrImageText', { name: file.name, text })
+              : translate('ocrImageNoText', { name: file.name })
           })
           return {
             ...message,

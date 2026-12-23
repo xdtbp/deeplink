@@ -90,13 +90,39 @@ export const CodeBlock = memo(function CodeBlock({
       return
     }
     let unmounted = false
-    loadHighlight(lang).then(() => {
-      if (!unmounted) {
-        rerender()
+    let timer = 0
+    let attempts = 0
+    const load = () => {
+      loadHighlight(lang).then(
+        () => {
+          if (!unmounted) {
+            rerender()
+          }
+        },
+        () => {
+          // 语言包加载失败：延迟重试，联网时立即重试
+          if (unmounted || attempts >= 6) {
+            return
+          }
+          attempts += 1
+          timer = window.setTimeout(load, Math.min(30_000, 3_000 * attempts))
+        }
+      )
+    }
+    load()
+    const onOnline = () => {
+      if (unmounted) {
+        return
       }
-    })
+      window.clearTimeout(timer)
+      attempts = 0
+      load()
+    }
+    window.addEventListener('online', onOnline)
     return () => {
       unmounted = true
+      window.clearTimeout(timer)
+      window.removeEventListener('online', onOnline)
     }
   }, [lang, loaded, rerender])
   const renderedHtml = useMemo(() => {

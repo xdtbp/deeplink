@@ -1,10 +1,11 @@
+import { translate } from '../i18n/index.js'
 import { useRelay } from './relay.js'
 
 /** 本地 ASR 可选模型（与原生 LocalAsr.kt 的 id 一一对应） */
 export const LOCAL_ASR_MODELS = [
-  { id: 'paraformer-zh-small', label: 'paraformer-zh-small（仅中文）（推荐）' },
-  { id: 'zipformer-small', label: 'zipformer-small（中英）' },
-  { id: 'sensevoice-int8', label: 'sensevoice（中英日韩粤）（可能卡顿）' },
+  { id: 'paraformer-zh-small', labelKey: 'localAsrModelParaformer' },
+  { id: 'zipformer-small', labelKey: 'localAsrModelZipformer' },
+  { id: 'sensevoice-int8', labelKey: 'localAsrModelSensevoice' },
 ] as const
 
 export const LOCAL_DEFAULT_MODEL = 'paraformer-zh-small'
@@ -149,7 +150,7 @@ const blobToBase64 = (blob: Blob): Promise<string> =>
       const comma = dataUrl.indexOf(',')
       resolve(comma >= 0 ? dataUrl.slice(comma + 1) : '')
     }
-    reader.onerror = () => reject(reader.error ?? new Error('读取录音失败'))
+    reader.onerror = () => reject(reader.error ?? new Error(translate('localAsrRecordReadFailed')))
     reader.readAsDataURL(blob)
   })
 
@@ -161,21 +162,21 @@ export const transcribeLocalAsr = async (
 ): Promise<string> => {
   const api = bridge()
   if (!api?.localAsrTranscribe) {
-    throw new Error('当前安装包不支持本地 ASR')
+    throw new Error(translate('localAsrPackageUnsupported'))
   }
   const base64 = await blobToBase64(audio)
   const requestId = `local-asr:${++seq}`
   return new Promise((resolve, reject) => {
     const timer = window.setTimeout(() => {
       waiters.delete(requestId)
-      reject(new Error('本地语音识别超时'))
+      reject(new Error(translate('localAsrTimeout')))
     }, 120_000)
     const finish = (payload: ResultPayload) => {
       window.clearTimeout(timer)
       if (payload.ok) {
         resolve(payload.text ?? '')
       } else {
-        reject(new Error(payload.error || '本地语音识别失败'))
+        reject(new Error(payload.error || translate('localAsrFailed')))
       }
     }
     waiters.set(requestId, finish)

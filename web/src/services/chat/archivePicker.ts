@@ -7,6 +7,8 @@
  * 这里改成：原生选择 → 复制到应用目录 → 前端轮询状态 → 用 fetch 读回普通 Blob。
  */
 
+import { translate } from '../../i18n/index.js'
+
 type AndroidFileBridge = {
   pickArchive?: () => void
   archiveState?: () => string
@@ -84,7 +86,7 @@ export const pickArchiveNative = async () => {
       return
     }
     if (state.state === 'error') {
-      handlers?.onError(state.message ?? '读取文件失败')
+      handlers?.onError(state.message ?? translate('fileReadFailed'))
       native.releaseArchive?.()
       return
     }
@@ -93,5 +95,5 @@ export const pickArchiveNative = async () => {
       return
     }
   }
-  handlers?.onError('读取文件超时')
+  handlers?.onError(translate('fileReadTimeout'))
 }

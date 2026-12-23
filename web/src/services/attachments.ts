@@ -186,18 +186,28 @@ export const uploadAttachment = (
   const controller = new AbortController()
   setTask(id, { status: 'uploading' })
   const promise = enqueueUpload(apiKey, blob, name, isImage, controller.signal)
-    .then(async (serverId) => {
-      // 上传成功后把原件归档到中继：失败只降级，发送照常
-      const storageId = await archiveOriginal(blob, name)
-      if (storageId) {
-        archivedStorageIds.set(id, storageId)
-      }
-      setTask(id, { status: 'done', serverId, storageId })
+    .then((serverId) => {
+      setTask(id, { status: 'done', serverId })
+      // 上传成功后把原件归档到中继：失败或无响应只降级，不阻塞发送
+      void archiveOriginal(blob, name)
+        .then((storageId) => {
+          if (!storageId) {
+            return
+          }
+          archivedStorageIds.set(id, storageId)
+          const current = useUploads.getState().tasks[id]
+          if (current?.status === 'done') {
+            setTask(id, { ...current, storageId })
+          }
+        })
+        .catch(() => undefined)
       return serverId
     })
     .catch((error: unknown) => {
       if (controller.signal.aborted) {
-        setTask(id, null)
+        if (useUploads.getState().tasks[id]?.status === 'uploading') {
+          setTask(id, null)
+        }
       } else {
         setTask(id, {
           status: 'error',
@@ -239,7 +249,9 @@ export const uploadImageForProOcr = (
   })()
     .catch((error: unknown) => {
       if (controller.signal.aborted) {
-        setTask(id, null)
+        if (useUploads.getState().tasks[id]?.status === 'uploading') {
+          setTask(id, null)
+        }
       } else {
         setTask(id, {
           status: 'error',
@@ -258,6 +270,19 @@ export const uploadImageForProOcr = (
     .finally(() => pending.delete(id))
   pending.set(id, { promise, controller })
   return promise
+}
+
+/** 远端源发送时由远端链路上传原件；草稿阶段只标记就绪，不预传官方 Files API */
+export const markAttachmentReady = (id: string) => {
+  const current = pending.get(id)
+  if (current) {
+    try {
+      current.controller.abort()
+    } catch {
+      // ignore
+    }
+  }
+  setTask(id, { status: 'done', serverId: '' })
 }
 
 export const cancelUpload = (id: string) => {

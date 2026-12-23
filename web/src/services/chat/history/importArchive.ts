@@ -153,16 +153,16 @@ export const importArchive = async (
           if (local.session.id !== sessionId || imported.has(sessionId)) {
             throw new BackupError('backupIncomplete')
           }
+          await db.addStagingSession(local.session)
           imported.add(sessionId)
           currentSessionId = sessionId
           for (const [imagePath, id] of local.images) {
             images.set(imagePath, id)
           }
-          await db.addStagingSession(local.session)
         } catch {
           // 该会话字段不兼容（新版导出新增取值、异常状态等）：跳过它，继续导入后面的会话
           skipped += 1
-          currentSessionId = sessionId
+          currentSessionId = undefined
         }
       } else if (path === INDEX_PATH && !index) {
         try {

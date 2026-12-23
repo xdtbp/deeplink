@@ -186,7 +186,9 @@ export const canContinueReply = (reply: AssistantMessage): boolean => {
   }
   return (
     reply.status === 'stopped' ||
-    (reply.status === 'done' && reply.stopReason === 'max_tokens')
+    (reply.status === 'done' && reply.stopReason === 'max_tokens') ||
+    (reply.status === 'error' &&
+      (reply.error?.kind === 'interrupted' || reply.error?.kind === 'network'))
   )
 }
 

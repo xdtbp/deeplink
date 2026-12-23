@@ -66,11 +66,22 @@ export const copyRemoteSessionsToDevice = async (
     }
     try {
       const detail = await fetchClientSession(source, id)
+      if (options.signal?.aborted) {
+        break
+      }
       // 先转本地规范再落库：统一 blocks / files / status，去掉来源标记
       const local = normalizeLocalSession(detail, { dropSource: true })
+      // 本地副本使用独立 id，避免覆盖远端源共享的 sessionCache[id]
+      local.id = `localcopy:${encodeURIComponent(source)}:${encodeURIComponent(local.id)}`
       const missing = await archiveRemoteSessionFiles(local)
+      if (options.signal?.aborted) {
+        break
+      }
       const exists = useChatStore.getState().sessions.some((session) => session.id === local.id)
-      await applyRemoteSessions([local], [])
+      const applied = await applyRemoteSessions([local], [])
+      if (!applied) {
+        throw new Error('copy skipped')
+      }
       if (exists) {
         outcome.updated += 1
       } else {

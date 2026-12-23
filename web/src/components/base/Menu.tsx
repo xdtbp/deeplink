@@ -44,7 +44,7 @@ export const Menu = ({
     open || closing,
     { align: 'start', alignOffset: -5, offset: 4 }
   )
-  useDismiss(open, [anchorRef, floatingRef], close)
+  useDismiss(open, [anchorRef, floatingRef], close, { captureEscape: true })
 
   const toggle = () => {
     if (open) {

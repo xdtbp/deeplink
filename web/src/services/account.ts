@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { translate } from '../i18n/index.js'
 
 /** Platform 钱包：currency 为 CNY / USD，balance 为十进制字符串 */
 export type AccountWallet = { currency: string; balance: string }
@@ -77,7 +78,7 @@ const apply = (payload: NativeAccountPayload) => {
     useAccount.setState({
       status: 'error',
       refreshing: false,
-      message: payload.message || '登录失败',
+      message: payload.message || translate('loginFailed'),
     })
     return
   }

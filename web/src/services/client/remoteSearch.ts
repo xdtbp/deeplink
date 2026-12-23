@@ -1,3 +1,4 @@
+import { translate } from '../../i18n/index.js'
 import { clientRequest, withQuery } from './api.js'
 import { searchDsWebSessions, type DsSearchItem } from './dsWeb.js'
 import { fetchClientSession } from './remoteSession.js'
@@ -78,7 +79,7 @@ const toDsMatch = (item: DsSearchItem, keyword: string, fallbackTitle: string): 
 export const searchNativeDsHistory = async (
   source: SourceId,
   query: string,
-  fallbackTitle = '未命名对话',
+  fallbackTitle = translate('metaDialogUntitled'),
   signal?: AbortSignal
 ): Promise<SearchMatch[]> => {
   const keyword = query.trim()

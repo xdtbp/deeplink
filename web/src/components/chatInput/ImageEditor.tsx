@@ -59,6 +59,7 @@ export const ImageEditor = ({ file, onDone, onCancel }: Props) => {
   const baseRef = useRef<HTMLCanvasElement | null>(null)
 
   const [ready, setReady] = useState(false)
+  const [loadFailed, setLoadFailed] = useState(false)
   const [strokes, setStrokes] = useState<Stroke[]>([])
   const [redoStack, setRedoStack] = useState<Stroke[]>([])
   /** 裁切历史：每项含裁切前/后两份快照，笔画的撤销栈单独存在，两者共用撤销按钮 */
@@ -167,11 +168,28 @@ export const ImageEditor = ({ file, onDone, onCancel }: Props) => {
 
   useEffect(() => {
     let url = ''
+    let cancelled = false
     const image = new Image()
-    image.onload = () => loadImage(image, image.naturalWidth, image.naturalHeight)
+    setReady(false)
+    setLoadFailed(false)
+    image.onload = () => {
+      if (!cancelled) {
+        loadImage(image, image.naturalWidth, image.naturalHeight)
+      }
+    }
+    image.onerror = () => {
+      if (!cancelled) {
+        setLoadFailed(true)
+      }
+    }
     url = URL.createObjectURL(file)
     image.src = url
-    return () => URL.revokeObjectURL(url)
+    return () => {
+      cancelled = true
+      image.onload = null
+      image.onerror = null
+      URL.revokeObjectURL(url)
+    }
   }, [file, loadImage])
 
   /** 量出可用区域，图片据此铺满（不用百分比设上限，避免 flex 高度解析不到） */
@@ -185,6 +203,24 @@ export const ImageEditor = ({ file, onDone, onCancel }: Props) => {
     const observer = new ResizeObserver(measure)
     observer.observe(element)
     return () => observer.disconnect()
+  }, [])
+
+  /** 屏幕上 1px 对应多少图片像素（考虑根元素 zoom 与当前缩放） */
+  const imagePixelsPerCss = useCallback((): { x: number; y: number } => {
+    const canvas = canvasRef.current
+    if (!canvas) {
+      return { x: 1, y: 1 }
+    }
+    const rect = canvas.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) {
+      return { x: 1, y: 1 }
+    }
+    const zoom = getRootZoom()
+    const clientScale = zoom !== 1 && !hasStandardZoom() ? zoom : 1
+    return {
+      x: canvas.width / (rect.width * clientScale),
+      y: canvas.height / (rect.height * clientScale),
+    }
   }, [])
 
   /** 屏幕坐标 → 图片像素坐标（平板模式下根元素带 CSS zoom，需要按内核版本换算坐标） */
@@ -256,7 +292,11 @@ export const ImageEditor = ({ file, onDone, onCancel }: Props) => {
     }
     const point = toImagePoint(event.clientX, event.clientY)
     if (crop) {
-      const handle = hitHandle(crop, point)
+      const px = imagePixelsPerCss()
+      const handle = hitHandle(crop, point, {
+        x: HANDLE_HIT_CSS * px.x,
+        y: HANDLE_HIT_CSS * px.y,
+      })
       cropDrag.current = {
         mode: handle ?? (inside(crop, point) ? 'move' : 'nw'),
         start: point,
@@ -314,7 +354,17 @@ export const ImageEditor = ({ file, onDone, onCancel }: Props) => {
         })
       } else {
         const base = baseRef.current
-        setCrop(resizeRect(rect, mode, dx, dy, { w: base?.width ?? 0, h: base?.height ?? 0 }))
+        const px = imagePixelsPerCss()
+        setCrop(
+          resizeRect(
+            rect,
+            mode,
+            dx,
+            dy,
+            { w: base?.width ?? 0, h: base?.height ?? 0 },
+            { w: HANDLE_HIT_CSS * px.x, h: HANDLE_HIT_CSS * px.y }
+          )
+        )
       }
       return
     }
@@ -560,7 +610,11 @@ export const ImageEditor = ({ file, onDone, onCancel }: Props) => {
               />
             ) : null}
           </div>
-          {!ready ? <div className={styles.loading}>…</div> : null}
+          {loadFailed ? (
+            <div className={styles.loading}>{t('editorLoadFailed')}</div>
+          ) : !ready ? (
+            <div className={styles.loading}>…</div>
+          ) : null}
         </div>
 
         {/* 底部：裁切模式给取消/应用，普通模式右下角确认 */}
@@ -603,9 +657,15 @@ export const ImageEditor = ({ file, onDone, onCancel }: Props) => {
 const inside = (rect: Rect, point: Point) =>
   point.x >= rect.x && point.x <= rect.x + rect.w && point.y >= rect.y && point.y <= rect.y + rect.h
 
-/** 命中裁切框角上的把手（按图片像素计，30px 容差） */
-const hitHandle = (rect: Rect, point: Point): 'nw' | 'ne' | 'sw' | 'se' | null => {
-  const size = Math.max(24, Math.min(rect.w, rect.h) * 0.12)
+/** 裁切把手命中容差（按屏幕 CSS 像素计，换算成图片像素后再判断） */
+const HANDLE_HIT_CSS = 24
+
+/** 命中裁切框角上的把手 */
+const hitHandle = (
+  rect: Rect,
+  point: Point,
+  tolerance: { x: number; y: number }
+): 'nw' | 'ne' | 'sw' | 'se' | null => {
   const corners: [string, Point][] = [
     ['nw', { x: rect.x, y: rect.y }],
     ['ne', { x: rect.x + rect.w, y: rect.y }],
@@ -613,38 +673,45 @@ const hitHandle = (rect: Rect, point: Point): 'nw' | 'ne' | 'sw' | 'se' | null =
     ['se', { x: rect.x + rect.w, y: rect.y + rect.h }],
   ]
   for (const [name, corner] of corners) {
-    if (Math.abs(point.x - corner.x) <= size && Math.abs(point.y - corner.y) <= size) {
+    if (
+      Math.abs(point.x - corner.x) <= tolerance.x &&
+      Math.abs(point.y - corner.y) <= tolerance.y
+    ) {
       return name as 'nw' | 'ne' | 'sw' | 'se'
     }
   }
   return null
 }
 
-/** 裁切框缩放：四角都可拖，结果必须落在图片范围内，最小 24px */
+/** 裁切框缩放：四角都可拖，结果必须落在图片范围内，最小尺寸按屏幕像素换算 */
 const resizeRect = (
   rect: Rect,
   mode: 'nw' | 'ne' | 'sw' | 'se',
   dx: number,
   dy: number,
-  bounds: { w: number; h: number }
+  bounds: { w: number; h: number },
+  minSize: { w: number; h: number }
 ): Rect => {
-  const minSize = Math.min(24, bounds.w, bounds.h)
+  const minW = Math.max(1, Math.min(minSize.w, bounds.w))
+  const minH = Math.max(1, Math.min(minSize.h, bounds.h))
   let { x, y, w, h } = rect
   const right = x + w
   const bottom = y + h
   if (mode === 'nw' || mode === 'sw') {
     // 左边跟着手指走，但不能越过「右边界 - 最小宽度」
-    x = clamp(x + dx, 0, right - minSize)
+    x = clamp(x + dx, 0, Math.max(0, right - minW))
     w = right - x
   } else {
     // 右边不能超出图片右边缘
-    w = clamp(w + dx, minSize, bounds.w - x)
+    const maxW = Math.max(0, bounds.w - x)
+    w = clamp(w + dx, Math.min(minW, maxW), maxW)
   }
   if (mode === 'nw' || mode === 'ne') {
-    y = clamp(y + dy, 0, bottom - minSize)
+    y = clamp(y + dy, 0, Math.max(0, bottom - minH))
     h = bottom - y
   } else {
-    h = clamp(h + dy, minSize, bounds.h - y)
+    const maxH = Math.max(0, bounds.h - y)
+    h = clamp(h + dy, Math.min(minH, maxH), maxH)
   }
   return { x, y, w, h }
 }

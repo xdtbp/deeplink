@@ -20,6 +20,7 @@ type PickerState = {
 type PickerBridge = {
   capturePhoto?: () => boolean
   pickFiles?: (accepts: string, multiple?: boolean) => boolean
+  pickImages?: (multiple?: boolean) => boolean
   state?: () => string
   reset?: () => void
 }
@@ -29,6 +30,7 @@ const pickerBridge = (): PickerBridge | undefined =>
 
 export const hasNativeCamera = () => Boolean(pickerBridge()?.capturePhoto)
 export const hasNativeFilePicker = () => Boolean(pickerBridge()?.pickFiles)
+export const hasNativeGalleryPicker = () => Boolean(pickerBridge()?.pickImages)
 
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
 
@@ -149,4 +151,12 @@ export const pickFilesNative = (
   }
   const payload = JSON.stringify(accepts)
   return runNativePicker((api) => api.pickFiles?.(payload, multiple) !== false, 5 * 60 * 1000)
+}
+
+export const pickImagesNative = (multiple = true): Promise<File[] | null> => {
+  const bridge = pickerBridge()
+  if (!bridge?.pickImages) {
+    return Promise.resolve(null)
+  }
+  return runNativePicker((api) => api.pickImages?.(multiple) !== false, 5 * 60 * 1000)
 }

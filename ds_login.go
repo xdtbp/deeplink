@@ -11,9 +11,10 @@ import (
 )
 
 var dsLoginState = struct {
-	mu     sync.Mutex
-	active bool
-	win    *mygo.Window
+	mu         sync.Mutex
+	active     bool
+	win        *mygo.Window
+	generation int
 }{}
 
 const dsLoginPollScript = `(() => {
@@ -70,7 +71,7 @@ func emitDsLoginResult(payload map[string]any) {
 	emitNativeCall("__dsDsLogin", payload)
 }
 
-// closeActiveDsLogin 关闭正在进行的 DS 登录窗口，由登录轮询循环回传「已取消」。
+// closeActiveDsLogin 关闭正在进行的 DS 登录窗口，由登录轮询循环回传取消结果。
 func closeActiveDsLogin() bool {
 	dsLoginState.mu.Lock()
 	win := dsLoginState.win
@@ -128,7 +129,19 @@ func dsValidateToken(token string) bool {
 }
 
 func (s *accountStore) LoginDs(accountID string) {
+	dsLoginState.mu.Lock()
+	dsLoginState.generation++
+	generation := dsLoginState.generation
+	dsLoginState.mu.Unlock()
 	go func() {
+		isCurrent := func() bool {
+			dsLoginState.mu.Lock()
+			defer dsLoginState.mu.Unlock()
+			return dsLoginState.generation == generation
+		}
+		if !isCurrent() {
+			return
+		}
 		cancelPrevious := func() {
 			dsLoginState.mu.Lock()
 			if dsLoginState.win != nil && !dsLoginState.win.IsDestroyed() {
@@ -139,10 +152,13 @@ func (s *accountStore) LoginDs(accountID string) {
 			dsLoginState.mu.Unlock()
 		}
 		cancelPrevious()
+		if !isCurrent() {
+			return
+		}
 		_ = mygo.Cookies.Clear()
 
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:     "登录 DS 账号",
+			Title:     appText("登录 DS 账号", "Sign in to DS account"),
 			Hidden:    true,
 			Width:     480,
 			Height:    760,
@@ -151,7 +167,7 @@ func (s *accountStore) LoginDs(accountID string) {
 			URL:       dsChatBase + "/",
 			Page: mygo.PageOptions{
 				BackgroundThrottling: mygo.ThrottlingOff,
-				PreloadScript:        `(function(){try{localStorage.clear();sessionStorage.clear();}catch(e){}})();`,
+				PreloadScript:        `(function(){try{localStorage.clear();sessionStorage.clear();}catch(e){}})();` + dsLocalePreloadScript(appLocaleTag()),
 			},
 		})
 		// 手机上压入主窗口的导航栈：原生标题栏带返回箭头，再补一个「退出」按钮；
@@ -159,7 +175,7 @@ func (s *accountStore) LoginDs(accountID string) {
 		if parent := appWindow; parent != nil && !parent.IsDestroyed() {
 			parent.Push(win)
 			mygo.SetBarItems(win, mygo.BarItem{
-				Title: "退出",
+				Title: appText("退出", "Exit"),
 				OnClick: func() {
 					if win != nil && !win.IsDestroyed() {
 						win.Close()
@@ -170,13 +186,21 @@ func (s *accountStore) LoginDs(accountID string) {
 			win.Show()
 		}
 		dsLoginState.mu.Lock()
+		if dsLoginState.generation != generation {
+			dsLoginState.mu.Unlock()
+			if !win.IsDestroyed() {
+				win.Close()
+			}
+			return
+		}
 		dsLoginState.win = win
 		dsLoginState.active = true
 		dsLoginState.mu.Unlock()
 
-		finish := func(result map[string]any, closeWindow bool) {
+		finish := func(result map[string]any, closeWindow bool, emit bool) {
 			dsLoginState.mu.Lock()
-			if dsLoginState.win == win {
+			current := dsLoginState.generation == generation
+			if current && dsLoginState.win == win {
 				dsLoginState.win = nil
 				dsLoginState.active = false
 			}
@@ -184,7 +208,9 @@ func (s *accountStore) LoginDs(accountID string) {
 			if closeWindow && win != nil && !win.IsDestroyed() {
 				win.Close()
 			}
-			emitDsLoginResult(result)
+			if emit && current {
+				emitDsLoginResult(result)
+			}
 		}
 
 		lastChecked := ""
@@ -192,16 +218,23 @@ func (s *accountStore) LoginDs(accountID string) {
 		deadline := time.Now().Add(10 * time.Minute)
 		for time.Now().Before(deadline) {
 			time.Sleep(1200 * time.Millisecond)
+			if !isCurrent() {
+				return
+			}
 			if win == nil || win.IsDestroyed() {
 				dsLoginState.mu.Lock()
-				stillActive := dsLoginState.active && dsLoginState.win == win
+				current := dsLoginState.generation == generation
+				stillActive := current && dsLoginState.active && dsLoginState.win == win
 				if stillActive {
 					dsLoginState.active = false
 					dsLoginState.win = nil
 				}
 				dsLoginState.mu.Unlock()
+				if !current {
+					return
+				}
 				if stillActive {
-					emitDsLoginResult(map[string]any{"ok": false, "error": "已取消"})
+					emitDsLoginResult(map[string]any{"ok": false, "error": appText("已取消", "Cancelled")})
 				}
 				return
 			}
@@ -238,10 +271,10 @@ func (s *accountStore) LoginDs(accountID string) {
 			if len(token) <= 20 || token == lastChecked {
 				continue
 			}
-			lastChecked = token
 			if !dsValidateToken(token) {
 				continue
 			}
+			lastChecked = token
 			name := strings.TrimSpace(textVal(info["name"]))
 			avatar := strings.TrimSpace(textVal(info["avatar"]))
 			uid := strings.TrimSpace(textVal(info["uid"]))
@@ -256,10 +289,15 @@ func (s *accountStore) LoginDs(accountID string) {
 				uid = apiUID
 			}
 			if name == "" {
-				name = "DS 网页账号"
+				name = appText("DS 网页账号", "DS Web Account")
 			}
 			avatar = dsAbsoluteAvatar(avatar)
 
+			dsLoginState.mu.Lock()
+			if dsLoginState.generation != generation {
+				dsLoginState.mu.Unlock()
+				return
+			}
 			var rawResult string
 			if strings.TrimSpace(accountID) != "" {
 				rawResult = s.UpdateDsToken(accountID, token, name, avatar, uid)
@@ -268,11 +306,23 @@ func (s *accountStore) LoginDs(accountID string) {
 			}
 			var parsed map[string]any
 			if err := json.Unmarshal([]byte(rawResult), &parsed); err != nil {
-				parsed = map[string]any{"ok": false, "error": "账号保存失败"}
+				parsed = map[string]any{"ok": false, "error": appText("账号保存失败", "Failed to save account")}
 			}
-			finish(parsed, true)
+			current := dsLoginState.generation == generation
+			if current && dsLoginState.win == win {
+				dsLoginState.win = nil
+				dsLoginState.active = false
+			}
+			dsLoginState.mu.Unlock()
+			if !current {
+				return
+			}
+			if win != nil && !win.IsDestroyed() {
+				win.Close()
+			}
+			emitDsLoginResult(parsed)
 			return
 		}
-		finish(map[string]any{"ok": false, "error": "登录超时"}, true)
+		finish(map[string]any{"ok": false, "error": appText("登录超时", "Sign-in timed out")}, true, true)
 	}()
 }

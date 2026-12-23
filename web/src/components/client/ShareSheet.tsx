@@ -8,7 +8,11 @@ import { useShareSelection } from '../../services/client/shareSelection.js'
 import { pushBackHandler } from '../../services/backStack.js'
 import { renderShareImage, shareGroupsFromSession } from '../../services/client/shareImage.js'
 import { buildSharePayload } from '../../services/client/sharePayload.js'
-import { openSharePreview } from '../../services/client/sharePreview.js'
+import {
+  armShareImageFallback,
+  clearShareImageFallback,
+  openSharePreview,
+} from '../../services/client/sharePreview.js'
 import { shareText } from '../../services/client/shareText.js'
 import { useSources } from '../../services/client/sources.js'
 import { saveBlob } from '../../services/fileDownload.js'
@@ -52,20 +56,20 @@ export const ShareSheet = () => {
   const close = useShareSelection((state) => state.close)
   const toggleAll = useShareSelection((state) => state.selectAll)
   const label = useSources(
-    (state) => state.sources.find((item) => item.id === source)?.label || '我'
+    (state) => state.sources.find((item) => item.id === source)?.label || t('shareMe')
   )
 
   const allIds = useMemo(() => (session ? assistantIds(session) : []), [session])
-  const title = `${label}和 DeepSeek 的对话`
+  const title = t('shareTitle', { label })
 
   useEffect(() => {
-    if (!active || closing) {
+    if (!active) {
       return
     }
     return pushBackHandler(() => {
       useShareSelection.getState().close()
     })
-  }, [active, closing])
+  }, [active])
 
   if ((!active && !closing) || !session) {
     return null
@@ -89,6 +93,16 @@ export const ShareSheet = () => {
   }
 
   const imageOnly = !source || source === 'local'
+  const renderCanvasImage = async (url: string, capturedSession: Session, ids: Set<string>) => {
+    const groups = shareGroupsFromSession(getVisibleMessages(capturedSession), ids)
+    if (groups.length === 0) {
+      throw new Error('empty')
+    }
+    const blob = await renderShareImage({ title, groups, url })
+    const name = `deepseek-share-${Date.now()}.png`
+    await saveBlob(blob, name, 'image/png')
+    openSharePreview({ url: URL.createObjectURL(blob), name, revoke: true })
+  }
   const run = async (action: 'copy' | 'image' | 'wechat' | 'more') => {
     if (busy || selected.size === 0) {
       return
@@ -103,16 +117,30 @@ export const ShareSheet = () => {
             AndroidApp?: { renderShareImage?: (payload: string, requestId: string) => boolean }
           }
         ).AndroidApp
+        const capturedSelected = new Set(selected)
         if (bridge?.renderShareImage) {
-          const payload = await buildSharePayload(session, selected, title, url)
-          const started = bridge.renderShareImage(JSON.stringify(payload), `share:${Date.now()}`)
-          if (started === false) {
-            throw new Error('render failed')
+          let started = false
+          try {
+            const payload = await buildSharePayload(session, capturedSelected, title, url)
+            const fallback = () => renderCanvasImage(url, session, capturedSelected)
+            armShareImageFallback(fallback)
+            started = bridge.renderShareImage(JSON.stringify(payload), `share:${Date.now()}`)
+            if (started !== false) {
+              close()
+              return
+            }
+            clearShareImageFallback()
+          } catch (error) {
+            clearShareImageFallback()
+            console.error('原生分享图片启动失败，使用画布兜底', error)
           }
-          close()
-          return
+          if (!started) {
+            await renderCanvasImage(url, session, capturedSelected)
+            close()
+            return
+          }
         }
-        const groups = shareGroupsFromSession(getVisibleMessages(session), selected)
+        const groups = shareGroupsFromSession(getVisibleMessages(session), capturedSelected)
         if (groups.length === 0) {
           showToast({ key: 'shareFailed', type: 'error' })
           return

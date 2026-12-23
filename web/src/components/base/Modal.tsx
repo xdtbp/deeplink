@@ -8,6 +8,17 @@ import styles from './Modal.module.css'
 
 /** 当前打开的弹窗，后打开的在末尾；叠放时 Esc 只关闭最上层 */
 const openModals: object[] = []
+const backModals: { close: () => void }[] = []
+
+/** 关闭最上层可被系统返回键关闭的弹窗（设置主弹窗由 App 自己处理层级） */
+export const closeTopModal = (): boolean => {
+  const top = backModals.at(-1)
+  if (!top) {
+    return false
+  }
+  top.close()
+  return true
+}
 
 /** 遮罩 + 居中卡片，Esc / 点遮罩关闭 */
 export const Modal = ({
@@ -19,6 +30,8 @@ export const Modal = ({
   mainClassName,
   mainProps,
   noSelect = false,
+  backClose = true,
+  dismissible = true,
   onClose,
 }: {
   title: ReactNode
@@ -33,6 +46,10 @@ export const Modal = ({
   mainProps?: HTMLAttributes<HTMLDivElement>
   /** 整个弹窗禁止框选文本（输入控件由全局样式放行） */
   noSelect?: boolean
+  /** 是否由弹窗自己消费系统返回键；设置主弹窗由 App 统一处理 */
+  backClose?: boolean
+  /** 是否允许通过遮罩、Esc、返回键关闭（弹窗内部可传 false 防误关） */
+  dismissible?: boolean
   onClose: () => void
 }) => {
   const t = useTranslate()
@@ -42,9 +59,11 @@ export const Modal = ({
   // 关闭时先播退场动画，动画结束再真正卸载
   const [closing, setClosing] = useState(false)
   const closeTimer = useRef<number | undefined>(undefined)
+  const dismissibleRef = useRef(dismissible)
+  dismissibleRef.current = dismissible
   const requestCloseRef = useRef(() => {})
   requestCloseRef.current = () => {
-    if (closing) {
+    if (closing || !dismissibleRef.current) {
       return
     }
     setClosing(true)
@@ -58,6 +77,19 @@ export const Modal = ({
     },
     []
   )
+  useEffect(() => {
+    if (!backClose) {
+      return
+    }
+    const entry = { close: () => requestCloseRef.current() }
+    backModals.push(entry)
+    return () => {
+      const index = backModals.indexOf(entry)
+      if (index >= 0) {
+        backModals.splice(index, 1)
+      }
+    }
+  }, [backClose])
   useEffect(() => {
     const token = {}
     openModals.push(token)

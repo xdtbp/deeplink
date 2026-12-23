@@ -1,3 +1,4 @@
+import { translate } from '../../i18n/index.js'
 import { resolveAuth } from './auth.js'
 import { ApiError, API_ORIGIN, request } from './client.js'
 import { useSources } from '../client/sources.js'
@@ -89,15 +90,15 @@ export const transcribe = async (
       if (!status.ready) {
         throw new Error(
           status.downloading
-            ? '本地语音模型正在下载，请稍候再试'
-            : '本地语音模型下载失败，请稍后重试'
+            ? translate('speechLocalDownloading')
+            : translate('speechLocalDownloadFailed')
         )
       }
     }
     return transcribeLocalAsr(audio, modelId, signal)
   }
   const auths = await speechAuths(apiKey)
-  let lastError: unknown = new Error('没有可用的语音接口')
+  let lastError: unknown = new Error(translate('speechNoInterface'))
   for (const auth of auths) {
     if (signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError')
@@ -145,7 +146,7 @@ export const synthesize = async (
   signal: AbortSignal
 ): Promise<ReadableStream<Uint8Array>> => {
   const auths = await speechAuths(apiKey)
-  let lastError: unknown = new Error('没有可用的语音接口')
+  let lastError: unknown = new Error(translate('speechNoInterface'))
   for (const auth of auths) {
     if (signal.aborted) {
       throw new DOMException('Aborted', 'AbortError')

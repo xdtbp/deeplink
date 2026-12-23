@@ -1,3 +1,4 @@
+import { translate } from '../i18n/index.js'
 import { syncServer, testRelay, useRelay } from './relay.js'
 
 /**
@@ -18,7 +19,7 @@ const check = async () => {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     useRelay.getState().patchServer(server.id, {
       lastStatus: 'error',
-      lastError: '网络不可用',
+      lastError: translate('relayNetworkUnavailable'),
       lastCheckedAt: Date.now(),
     })
     return
@@ -55,7 +56,7 @@ export const startRelayHealthCheck = () => {
     if (server) {
       useRelay.getState().patchServer(server.id, {
         lastStatus: 'error',
-        lastError: '网络不可用',
+        lastError: translate('relayNetworkUnavailable'),
         lastCheckedAt: Date.now(),
       })
     }

@@ -17,8 +17,13 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Rect
+import android.media.ExifInterface
 import android.media.MediaScannerConnection
 import android.net.Uri
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -35,6 +40,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.Window
+import android.view.WindowManager
 import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
@@ -73,6 +79,7 @@ class DsNativePlugin : MyGoPlugin {
     /* ---------- key / IME state ---------- */
     private var composerNewlineActionEnabled = false
     private var composerTextFocused = false
+    private val newlineMenuId = 0x4c4e
     private var composerInputActive = false
     private var hardwareModifiersMask = 0
     private var keyTestActive = false
@@ -99,18 +106,140 @@ class DsNativePlugin : MyGoPlugin {
     private var wechatShiftKeyCode = 0
     private var wechatShiftSolo = false
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wakeLockCount = 0
+    private val wakeLockMu = Any()
     private var lastSystemDark: Boolean? = null
     private var imeDecor: View? = null
     private var imeListener: ViewTreeObserver.OnGlobalLayoutListener? = null
     private var lastImeCss = -1
+
+    @Volatile
+    private var appLocale = "zh-CN"
+
+    @Volatile
+    private var keyboardResize = true
+
+    private fun tr(zh: String, en: String): String =
+        if (appLocale.lowercase().startsWith("en")) en else zh
+
+    private fun applyKeyboardResize() {
+        val activity = hookedActivity ?: PluginHost.activity
+        try {
+            activity?.window?.setSoftInputMode(
+                if (keyboardResize) WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                else WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+            )
+        } catch (_: Exception) {
+        }
+        try {
+            HostImpl.windows.values.filterIsInstance<WebWindow>().forEach { window ->
+                val web = window.web
+                ViewCompat.setOnApplyWindowInsetsListener(web) { v, insets ->
+                    if (!keyboardResize) {
+                        val lp = v.layoutParams as? ViewGroup.MarginLayoutParams
+                        if (lp != null) {
+                            val bottom = HostImpl.bars.bottom
+                            if (lp.bottomMargin != bottom) {
+                                lp.bottomMargin = bottom
+                                v.layoutParams = lp
+                            }
+                        }
+                    }
+                    insets
+                }
+                if (!keyboardResize) {
+                    val lp = web.layoutParams as? ViewGroup.MarginLayoutParams
+                    if (lp != null) {
+                        val bottom = HostImpl.bars.bottom
+                        if (lp.bottomMargin != bottom) {
+                            lp.bottomMargin = bottom
+                            web.layoutParams = lp
+                        }
+                    }
+                }
+            }
+            HostImpl.root?.let { ViewCompat.requestApplyInsets(it) }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun cacheDirsToClear(): List<File> {
+        val ctx = PluginHost.context
+        val data = File(ctx.applicationInfo.dataDir)
+        val defaults = File(data, "app_webview/Default")
+        return listOf(
+            File(ctx.cacheDir, "WebView"),
+            File(ctx.cacheDir, "org.chromium.android_webview"),
+            File(defaults, "HTTP Cache"),
+            File(defaults, "Code Cache"),
+            File(defaults, "GPUCache"),
+            File(defaults, "DawnCache"),
+            File(defaults, "DawnGraphiteCache"),
+            File(defaults, "DawnWebGPUCache"),
+            File(defaults, "Cache"),
+            File(defaults, "Service Worker/CacheStorage"),
+            File(defaults, "Service Worker/ScriptCache"),
+        )
+    }
+
+    private fun dirBytes(dir: File): Long {
+        if (!dir.exists()) return 0L
+        if (dir.isFile) return dir.length()
+        var total = 0L
+        try {
+            dir.listFiles()?.forEach { total += dirBytes(it) }
+        } catch (_: Exception) {
+        }
+        return total
+    }
+
+    private fun clearDirContents(dir: File) {
+        if (!dir.exists()) return
+        try {
+            dir.listFiles()?.forEach { child ->
+                if (child.isDirectory) child.deleteRecursively() else child.delete()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun clearWebCache(reply: PluginReply) {
+        try {
+            for (dir in cacheDirsToClear()) {
+                clearDirContents(dir)
+            }
+            main.post {
+                try {
+                    HostImpl.windows.values.filterIsInstance<WebWindow>().forEach { window ->
+                        try {
+                            window.web.clearCache(true)
+                        } catch (_: Exception) {
+                        }
+                    }
+                    reply.success(true)
+                } catch (e: Exception) {
+                    reply.failure(PluginFailure("Failed", e.message ?: "clear cache failed"))
+                }
+            }
+        } catch (e: Exception) {
+            reply.failure(PluginFailure("Failed", e.message ?: "clear cache failed"))
+        }
+    }
+
+    private fun webViewCacheSize(reply: PluginReply) {
+        val bytes = cacheDirsToClear().sumOf { dirBytes(it) }
+        reply.success(JSONObject().put("bytes", bytes))
+    }
 
     /* ---------- native picker / camera ---------- */
     private val pickerLock = Any()
     private var pickerStateJson = "{\"state\":\"idle\"}"
 
     /* ---------- offscreen share image render ---------- */
+    @Volatile
     private var shareRenderWebView: WebView? = null
     private var shareRenderPayload = ""
+    @Volatile
     private var shareRenderToken = 0
     private var shareRenderTimeout: Runnable? = null
     private val shareMaxHeightPx = 24000
@@ -128,6 +257,11 @@ class DsNativePlugin : MyGoPlugin {
     private var legacyError = ""
 
     private var legacyWebView: WebView? = null
+    private var legacyTimeout: Runnable? = null
+    @Volatile
+    private var legacyGen = 0
+    @Volatile
+    private var legacyRetryAt = 0L
     private var legacyFileStream: FileOutputStream? = null
     private val legacyWriters = HashMap<String, BufferedWriter>()
     @Volatile
@@ -170,6 +304,10 @@ class DsNativePlugin : MyGoPlugin {
                             hardwareModifiersMask = 0
                             emitModifiers()
                         }
+                        try {
+                            PluginHost.emit("dsnative", "updatePause", null)
+                        } catch (_: Exception) {
+                        }
                     }
                 }
 
@@ -182,16 +320,23 @@ class DsNativePlugin : MyGoPlugin {
                         hookedActivity = null
                         removeImeListener()
                     }
-                    val web = legacyWebView
-                    if (web != null && legacyState == "running") {
-                        try {
-                            (web.parent as? ViewGroup)?.removeView(web)
-                            web.destroy()
-                        } catch (_: Exception) {
-                        }
+                    if (legacyState == "running" || legacyWebView != null) {
+                        legacyGen += 1
+                        legacyCancelTimeout()
+                        val web = legacyWebView
                         legacyWebView = null
-                        legacyStarted = false
-                        legacyState = "idle"
+                        if (web != null) {
+                            try {
+                                (web.parent as? ViewGroup)?.removeView(web)
+                                web.destroy()
+                            } catch (_: Exception) {
+                            }
+                        }
+                        if (legacyState == "running") {
+                            legacyStarted = false
+                            legacyState = "idle"
+                            legacyError = ""
+                        }
                     }
                 }
             })
@@ -231,10 +376,22 @@ class DsNativePlugin : MyGoPlugin {
             "openInstallSettings" -> openInstallSettings(reply)
             "installBack" -> installBack(reply)
             "legacyWebState" -> legacyWebState(reply)
-            "legacyWebCleanup" -> legacyWebCleanup(reply)
+            "legacyWebCleanup" -> io.execute { legacyWebCleanup(reply) }
             "capturePhoto" -> capturePhoto(args, reply)
             "pickFiles" -> pickFiles(args, reply)
+            "pickImages" -> pickFiles(args, reply, imagesOnly = true)
             "pickerState" -> pickerState(reply)
+            "setLocale" -> {
+                appLocale = args.optString("locale", "zh-CN").ifBlank { "zh-CN" }
+                reply.success(true)
+            }
+            "setKeyboardResize" -> {
+                keyboardResize = args.optBoolean("enabled", true)
+                main.post { applyKeyboardResize() }
+                reply.success(true)
+            }
+            "clearWebCache" -> io.execute { clearWebCache(reply) }
+            "webViewCacheSize" -> io.execute { webViewCacheSize(reply) }
             "pickerReset" -> {
                 pickerReset()
                 reply.success(true)
@@ -260,6 +417,8 @@ class DsNativePlugin : MyGoPlugin {
             "setKeyMonitor" -> setKeyMonitor(args, reply)
             "updateImeCursorAnchor" -> updateImeCursorAnchor(args, reply)
             "getKeyState" -> reply.success(JSONObject().put("mask", hardwareModifiersMask))
+            "photoPermissionState" -> reply.success(JSONObject().put("status", photoPermissionStatus()))
+            "requestPhotoPermission" -> requestPhotoPermission(reply)
             else -> reply.failure(PluginFailure("NoMethod", method))
         }
     }
@@ -313,6 +472,7 @@ class DsNativePlugin : MyGoPlugin {
         }
         if (activity !== hookedActivity) {
             hookedActivity = activity
+            applyKeyboardResize()
             allowMixedContentForAppWindows()
             val owner = activity as? OnBackPressedDispatcherOwner
             if (owner != null) {
@@ -450,12 +610,45 @@ class DsNativePlugin : MyGoPlugin {
 
     /* ---------- key routing (parity with legacy MainActivity / DsWebView) ---------- */
 
-    private inner class KeyWindowCallback(val base: Window.Callback) : Window.Callback by base {
+    private inner class KeyWindowCallback(
+        val base: Window.Callback,
+    ) : Window.Callback by base {
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
             currentBaseCallback = base
             return dispatchHardwareKey(event)
         }
 
+        override fun onActionModeStarted(mode: ActionMode) {
+            try {
+                attachNewlineMenuItem(mode)
+            } catch (_: Exception) {
+            }
+            base.onActionModeStarted(mode)
+        }
+    }
+
+    /** WebView 长按选择菜单由系统浮动 ActionMode 承载，开始后补一个「换行」项 */
+    private fun attachNewlineMenuItem(mode: ActionMode) {
+        if (!composerNewlineActionEnabled || !composerTextFocused) {
+            return
+        }
+        val menu = mode.menu ?: return
+        val item = menu.findItem(newlineMenuId) ?: menu.add(
+            Menu.NONE,
+            newlineMenuId,
+            Menu.NONE,
+            tr("换行", "New line"),
+        )
+        item.isVisible = true
+        item.setOnMenuItemClickListener {
+            try {
+                PluginHost.emit("dsnative", "insertNewline", null)
+            } catch (_: Exception) {
+            }
+            mode.finish()
+            true
+        }
+        mode.invalidate()
     }
 
     private fun dispatchHardwareKey(event: KeyEvent): Boolean {
@@ -802,9 +995,23 @@ class DsNativePlugin : MyGoPlugin {
         }
     }
 
-    private inner class LegacyReader {
+    private fun legacyCancelTimeout() {
+        val t = legacyTimeout
+        legacyTimeout = null
+        if (t != null) {
+            try {
+                main.removeCallbacks(t)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private inner class LegacyReader(private val gen: Int) {
+        private fun stale(): Boolean = gen != legacyGen || !legacyStarted
+
         @JavascriptInterface
         fun onLocal(key: String, value: String) {
+            if (stale()) return
             synchronized(legacyLock) {
                 legacyLocalCount += 1
                 legacyAppendLine("local.jsonl", JSONObject().put("k", key).put("v", value).toString())
@@ -813,11 +1020,13 @@ class DsNativePlugin : MyGoPlugin {
 
         @JavascriptInterface
         fun onProgress(value: Int) {
+            if (stale()) return
             legacyProgress = value.coerceIn(0, 100)
         }
 
         @JavascriptInterface
         fun onRecordsStart(store: String) {
+            if (stale()) return
             synchronized(legacyLock) {
                 legacyStoreCounts[store] = 0
             }
@@ -826,6 +1035,7 @@ class DsNativePlugin : MyGoPlugin {
         @JavascriptInterface
         fun onRecord(store: String, json: String) {
             if (store != "sessions" && store != "sessionSummaries") {
+            if (stale()) return
                 return
             }
             synchronized(legacyLock) {
@@ -836,12 +1046,14 @@ class DsNativePlugin : MyGoPlugin {
 
         @JavascriptInterface
         fun onRecordsEnd(store: String) {
+            if (stale()) return
             flushLegacyWriters()
         }
 
         @JavascriptInterface
         fun onFileStart(id: String, compressedAt: String, mime: String) {
             synchronized(legacyLock) {
+            if (stale()) return
                 try {
                     legacyFileStream?.close()
                 } catch (_: Exception) {
@@ -866,6 +1078,7 @@ class DsNativePlugin : MyGoPlugin {
         @JavascriptInterface
         fun onFileChunk(id: String, chunk: String) {
             synchronized(legacyLock) {
+            if (stale()) return
                 try {
                     val bytes = Base64.decode(chunk, Base64.DEFAULT)
                     legacyFileStream?.write(bytes)
@@ -876,6 +1089,7 @@ class DsNativePlugin : MyGoPlugin {
 
         @JavascriptInterface
         fun onFileEnd(id: String) {
+            if (stale()) return
             synchronized(legacyLock) {
                 val stream = legacyFileStream
                 legacyFileStream = null
@@ -903,7 +1117,10 @@ class DsNativePlugin : MyGoPlugin {
 
         @JavascriptInterface
         fun onDone(error: String) {
+            if (gen != legacyGen || !legacyStarted) return
+            main.post { legacyCancelTimeout() }
             synchronized(legacyLock) {
+                if (gen != legacyGen) return
                 try {
                     legacyFileStream?.close()
                 } catch (_: Exception) {
@@ -912,29 +1129,40 @@ class DsNativePlugin : MyGoPlugin {
                 closeLegacyWriters()
                 legacyError = error
                 legacyState = if (error.isEmpty()) "done" else "error"
+                if (error.isNotEmpty()) {
+                    legacyStarted = false
+                    legacyRetryAt = SystemClock.uptimeMillis() + 60_000L
+                }
                 val stores = JSONObject()
                 for ((k, v) in legacyStoreCounts) {
                     stores.put(k, v)
                 }
                 legacyProgress = 100
-                val manifest = JSONObject()
-                    .put("error", error)
-                    .put("localCount", legacyLocalCount)
-                    .put("stores", stores)
-                    .put("files", legacyAppendFileCount())
-                    .put("hasData", legacyLocalCount > 0 || legacyStoreCounts.values.any { it > 0 } || legacyAppendFileCount() > 0)
-                try {
-                    File(legacyBundleDir(), "manifest.json").writeText(manifest.toString(), Charsets.UTF_8)
-                } catch (_: Exception) {
-                }
-                // 无论成功还是部分失败都标记原生导出已尝试，避免每次启动重复跑隐藏 WebView
-                try {
-                    PluginHost.context.getSharedPreferences("ds_native_migration", Context.MODE_PRIVATE)
-                        .edit().putBoolean("web_v1_done", true).apply()
-                } catch (_: Exception) {
+                if (error.isEmpty()) {
+                    val manifest = JSONObject()
+                        .put("error", error)
+                        .put("localCount", legacyLocalCount)
+                        .put("stores", stores)
+                        .put("files", legacyAppendFileCount())
+                        .put("hasData", legacyLocalCount > 0 || legacyStoreCounts.values.any { it > 0 } || legacyAppendFileCount() > 0)
+                    try {
+                        File(legacyBundleDir(), "manifest.json").writeText(manifest.toString(), Charsets.UTF_8)
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        PluginHost.context.getSharedPreferences("ds_native_migration", Context.MODE_PRIVATE)
+                            .edit().putBoolean("web_v1_done", true).apply()
+                    } catch (_: Exception) {
+                    }
+                } else {
+                    try {
+                        File(legacyBundleDir(), "manifest.json").delete()
+                    } catch (_: Exception) {
+                    }
                 }
             }
             main.post {
+                if (gen != legacyGen) return@post
                 val web = legacyWebView
                 legacyWebView = null
                 if (web != null) {
@@ -961,6 +1189,8 @@ class DsNativePlugin : MyGoPlugin {
 
     private fun startLegacyWebMigration(activity: Activity) {
         if (legacyStarted) return
+        if (SystemClock.uptimeMillis() < legacyRetryAt) return
+        if (activity.isFinishing || activity.isDestroyed) return
         val done = try {
             PluginHost.context.getSharedPreferences("ds_native_migration", Context.MODE_PRIVATE)
                 .getBoolean("web_v1_done", false)
@@ -971,6 +1201,7 @@ class DsNativePlugin : MyGoPlugin {
             legacyState = "done"
             return
         }
+        val gen = ++legacyGen
         legacyStarted = true
         legacyState = "running"
         legacyError = ""
@@ -980,19 +1211,24 @@ class DsNativePlugin : MyGoPlugin {
         legacyStoreCounts.clear()
         closeLegacyWriters()
         val dir = legacyBundleDir()
-        try {
-            dir.deleteRecursively()
-            dir.mkdirs()
-            File(dir, "files").mkdirs()
-        } catch (_: Exception) {
-        }
-        main.post {
+        io.execute {
+            try {
+                dir.deleteRecursively()
+                dir.mkdirs()
+                File(dir, "files").mkdirs()
+            } catch (_: Exception) {
+            }
+            main.post {
+            if (gen != legacyGen || activity.isFinishing || activity.isDestroyed) {
+                return@post
+            }
             try {
                 val root = activity.findViewById<ViewGroup>(android.R.id.content)
                 if (root == null) {
                     legacyState = "error"
                     legacyError = "no content view"
                     legacyStarted = false
+                    legacyRetryAt = SystemClock.uptimeMillis() + 60_000L
                     return@post
                 }
                 val web = WebView(activity)
@@ -1005,7 +1241,7 @@ class DsNativePlugin : MyGoPlugin {
                 web.isFocusable = false
                 web.isClickable = false
                 web.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                web.addJavascriptInterface(LegacyReader(), "DsLegacyReader")
+                web.addJavascriptInterface(LegacyReader(gen), "DsLegacyReader")
                 val html = legacyMigrationHtml()
                 web.webViewClient = object : WebViewClient() {
                     override fun shouldInterceptRequest(
@@ -1041,11 +1277,45 @@ class DsNativePlugin : MyGoPlugin {
                     android.widget.FrameLayout.LayoutParams(1, 1),
                 )
                 legacyWebView = web
+                val timeout = Runnable {
+                    synchronized(legacyLock) {
+                        if (gen != legacyGen || legacyState != "running") return@Runnable
+                        legacyGen += 1
+                        legacyStarted = false
+                        legacyState = "error"
+                        legacyError = "timeout"
+                        legacyRetryAt = SystemClock.uptimeMillis() + 60_000L
+                        try {
+                            legacyFileStream?.close()
+                        } catch (_: Exception) {
+                        }
+                        legacyFileStream = null
+                        closeLegacyWriters()
+                        try {
+                            File(legacyBundleDir(), "manifest.json").delete()
+                        } catch (_: Exception) {
+                        }
+                    }
+                    legacyCancelTimeout()
+                    val current = legacyWebView
+                    legacyWebView = null
+                    if (current != null) {
+                        try {
+                            (current.parent as? ViewGroup)?.removeView(current)
+                            current.destroy()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+                legacyTimeout = timeout
+                web.postDelayed(timeout, 125_000L)
                 web.loadUrl("https://appassets.androidplatform.net/__ds_migrate__.html")
             } catch (e: Exception) {
                 legacyState = "error"
                 legacyError = e.message ?: "start failed"
                 legacyStarted = false
+                legacyRetryAt = SystemClock.uptimeMillis() + 60_000L
+            }
             }
         }
     }
@@ -1072,7 +1342,7 @@ class DsNativePlugin : MyGoPlugin {
       try { if (api.onProgress) api.onProgress(pct); } catch (e) {}
     }
   }
-  setTimeout(function(){ done('读取旧版本数据超时'); }, 120000);
+  setTimeout(function(){ done('${tr("读取旧版本数据超时", "Timed out reading legacy data")}'); }, 120000);
   function openOldDb(cb){
     var settled = false;
     function finish(db){
@@ -1296,6 +1566,98 @@ class DsNativePlugin : MyGoPlugin {
         reply.success(JSONObject().put("dark", mode == Configuration.UI_MODE_NIGHT_YES))
     }
 
+    private fun needsLegacyWritePermission(ctx: Context): Boolean =
+        Build.VERSION.SDK_INT <= 28 &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
+
+    private fun requestLegacyWritePermission(onGranted: () -> Unit, onDenied: () -> Unit) {
+        main.post {
+            try {
+                PluginHost.requestPermissions(
+                    arrayOf(
+                        Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                        Manifest.permission.READ_EXTERNAL_STORAGE,
+                    ),
+                ) { granted ->
+                    if (granted) onGranted() else onDenied()
+                }
+            } catch (_: Exception) {
+                onDenied()
+            }
+        }
+    }
+
+    private fun photoPermissionStatus(): String {
+        val ctx = PluginHost.context
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_MEDIA_IMAGES) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                return "granted"
+            }
+            if (Build.VERSION.SDK_INT >= 34 &&
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                return "granted"
+            }
+            return "denied"
+        }
+        return if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+            PackageManager.PERMISSION_GRANTED
+        ) "granted" else "denied"
+    }
+
+    private fun requestPhotoPermission(reply: PluginReply) {
+        if (photoPermissionStatus() == "granted") {
+            reply.success(JSONObject().put("status", "granted"))
+            return
+        }
+        val ctx = PluginHost.context
+        val perms: Array<String> = when {
+            Build.VERSION.SDK_INT >= 34 -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+            )
+            Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        main.post {
+            try {
+                PluginHost.requestPermissions(perms) {
+                    reply.success(JSONObject().put("status", photoPermissionStatus()))
+                }
+            } catch (e: Exception) {
+                reply.failure(PluginFailure("Failed", e.message ?: tr("无法申请相册权限", "Failed to request photo permission")))
+            }
+        }
+    }
+
+    private fun writeDownloadFile(file: File, name: String, mime: String) {
+        val ctx = PluginHost.context
+        if (Build.VERSION.SDK_INT >= 29) {
+            val resolver = ctx.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("insert failed")
+            resolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { input -> input.copyTo(out) }
+            } ?: throw IllegalStateException("open output failed")
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            dir.mkdirs()
+            val target = File(dir, name)
+            file.copyTo(target, overwrite = true)
+            MediaScannerConnection.scanFile(ctx, arrayOf(target.absolutePath), arrayOf(mime), null)
+        }
+    }
+
     private fun saveDownload(args: JSONObject, reply: PluginReply) {
         val file = File(args.optString("path"))
         if (!file.isFile) {
@@ -1304,30 +1666,30 @@ class DsNativePlugin : MyGoPlugin {
         }
         val name = args.optString("name").ifBlank { "download.txt" }
         val mime = args.optString("mime").ifBlank { "application/octet-stream" }
+        val ctx = PluginHost.context
+        if (needsLegacyWritePermission(ctx)) {
+            requestLegacyWritePermission(
+                onGranted = {
+                    io.execute {
+                        try {
+                            writeDownloadFile(file, name, mime)
+                            reply.success(null)
+                        } catch (e: Exception) {
+                            reply.failure(PluginFailure("Failed", e.message ?: tr("保存失败", "Save failed")))
+                        }
+                    }
+                },
+                onDenied = {
+                    reply.failure(PluginFailure("Permission", tr("需要存储权限才能保存文件", "Storage permission is required to save the file")))
+                },
+            )
+            return
+        }
         try {
-            val ctx = PluginHost.context
-            if (Build.VERSION.SDK_INT >= 29) {
-                val resolver = ctx.contentResolver
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, name)
-                    put(MediaStore.Downloads.MIME_TYPE, mime)
-                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                }
-                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    ?: throw IllegalStateException("insert failed")
-                resolver.openOutputStream(uri)?.use { out ->
-                    file.inputStream().use { input -> input.copyTo(out) }
-                } ?: throw IllegalStateException("open output failed")
-            } else {
-                @Suppress("DEPRECATION")
-                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                dir.mkdirs()
-                file.copyTo(File(dir, name), overwrite = true)
-                MediaScannerConnection.scanFile(ctx, arrayOf(File(dir, name).absolutePath), arrayOf(mime), null)
-            }
+            writeDownloadFile(file, name, mime)
             reply.success(null)
         } catch (e: Exception) {
-            reply.failure(PluginFailure("Failed", e.message ?: "保存失败"))
+            reply.failure(PluginFailure("Failed", e.message ?: tr("保存失败", "Save failed")))
         }
     }
 
@@ -1347,36 +1709,64 @@ class DsNativePlugin : MyGoPlugin {
                 try {
                     ctx.startActivity(Intent(send).setPackage("com.tencent.mm"))
                 } catch (_: Exception) {
-                    ctx.startActivity(Intent.createChooser(send, title.ifBlank { "分享" }).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    ctx.startActivity(Intent.createChooser(send, title.ifBlank { tr("分享", "Share") }).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
             } else {
-                ctx.startActivity(Intent.createChooser(send, title.ifBlank { "分享" }).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                ctx.startActivity(Intent.createChooser(send, title.ifBlank { tr("分享", "Share") }).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
             reply.success(null)
         } catch (e: Exception) {
-            reply.failure(PluginFailure("Failed", e.message ?: "分享失败"))
+            reply.failure(PluginFailure("Failed", e.message ?: tr("分享失败", "Share failed")))
         }
     }
 
     private fun wakeBegin(reply: PluginReply) {
         try {
-            if (wakeLock == null) {
-                val power = PluginHost.context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                wakeLock = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dschat:stream")?.apply {
-                    setReferenceCounted(false)
-                    acquire(10 * 60 * 1000L)
+            synchronized(wakeLockMu) {
+                wakeLockCount += 1
+                if (wakeLockCount == 1) {
+                    var lock = wakeLock
+                    if (lock == null) {
+                        val power = PluginHost.context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                        lock = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dschat:stream")?.apply {
+                            setReferenceCounted(false)
+                        }
+                        wakeLock = lock
+                    }
+                    if (lock != null && !lock.isHeld) {
+                        lock.acquire(2 * 60 * 60 * 1000L)
+                    }
                 }
             }
             reply.success(null)
         } catch (e: Exception) {
+            synchronized(wakeLockMu) {
+                if (wakeLockCount > 0) wakeLockCount -= 1
+            }
             reply.failure(PluginFailure("Failed", e.message ?: "wake lock failed"))
+        }
+    }
+
+    private fun releaseWakeLockAll() {
+        try {
+            synchronized(wakeLockMu) {
+                wakeLockCount = 0
+                wakeLock?.takeIf { it.isHeld }?.release()
+                wakeLock = null
+            }
+        } catch (_: Exception) {
         }
     }
 
     private fun wakeEnd(reply: PluginReply) {
         try {
-            wakeLock?.takeIf { it.isHeld }?.release()
-            wakeLock = null
+            synchronized(wakeLockMu) {
+                if (wakeLockCount > 0) wakeLockCount -= 1
+                if (wakeLockCount == 0) {
+                    wakeLock?.takeIf { it.isHeld }?.release()
+                    wakeLock = null
+                }
+            }
             reply.success(null)
         } catch (e: Exception) {
             reply.failure(PluginFailure("Failed", e.message ?: "wake lock failed"))
@@ -1406,6 +1796,7 @@ class DsNativePlugin : MyGoPlugin {
     }
 
     private fun cleanupShareRender() {
+        shareRenderToken += 1
         val view = shareRenderWebView
         shareRenderWebView = null
         shareRenderTimeout?.let { runnable ->
@@ -1428,17 +1819,28 @@ class DsNativePlugin : MyGoPlugin {
     }
 
     private fun renderShareImage(args: JSONObject, reply: PluginReply) {
-        val payload = if (args.has("payloadPath")) {
-            try {
-                File(args.optString("payloadPath")).readText(Charsets.UTF_8)
-            } catch (e: Exception) {
-                reply.failure(PluginFailure("Failed", e.message ?: "read payload failed"))
-                return
-            }
-        } else {
-            args.optString("payload")
-        }
         val requestId = args.optString("requestId")
+        if (args.has("payloadPath")) {
+            val path = args.optString("payloadPath")
+            io.execute {
+                val payload = try {
+                    File(path).readText(Charsets.UTF_8)
+                } catch (e: Exception) {
+                    reply.failure(PluginFailure("Failed", e.message ?: "read payload failed"))
+                    return@execute
+                }
+                main.post {
+                    try {
+                        startShareRender(payload, requestId)
+                        reply.success(true)
+                    } catch (e: Exception) {
+                        reply.failure(PluginFailure("Failed", e.message ?: "start share render failed"))
+                    }
+                }
+            }
+            return
+        }
+        val payload = args.optString("payload")
         try {
             startShareRender(payload, requestId)
             reply.success(true)
@@ -1455,12 +1857,12 @@ class DsNativePlugin : MyGoPlugin {
                     startShareRender(payload, requestId)
                 } catch (e: Exception) {
                     emitShareImageDone(false)
-                    toastShare("生成图片失败：${e.message ?: "未知错误"}", true)
                 }
             }
             return
         }
         cleanupShareRender()
+        clearSharePreviewDir()
         shareRenderPayload = payload
         val token = ++shareRenderToken
         val hostWindow = HostImpl.windows.entries.firstOrNull { it.value is WebWindow && it.value.view.isShown }
@@ -1514,6 +1916,16 @@ class DsNativePlugin : MyGoPlugin {
                     }
                 }
             }
+
+            @JavascriptInterface
+            fun fail() {
+                main.post {
+                    if (shareRenderToken == token && shareRenderWebView === wv) {
+                        cleanupShareRender()
+                        emitShareImageDone(false)
+                    }
+                }
+            }
         }, "AndroidShare")
         val dm = activity.resources.displayMetrics
         val widthPx = Math.round(360f * dm.density)
@@ -1527,7 +1939,6 @@ class DsNativePlugin : MyGoPlugin {
             if (shareRenderToken == token && shareRenderWebView === wv) {
                 cleanupShareRender()
                 emitShareImageDone(false)
-                toastShare("生成图片失败：超时", true)
             }
         }
         shareRenderTimeout = timeout
@@ -1553,12 +1964,12 @@ class DsNativePlugin : MyGoPlugin {
         if (requestedHeightPx > shareMaxHeightPx && !force) {
             try {
                 AlertDialog.Builder(activity)
-                    .setTitle("对话过长")
-                    .setMessage("当前对话过长，导出将截断对话内容，是否继续？")
-                    .setPositiveButton("继续导出") { _, _ ->
+                    .setTitle(tr("对话过长", "Conversation too long"))
+                    .setMessage(tr("当前对话过长，导出将截断对话内容，是否继续？", "This conversation is too long. The exported image will be truncated. Continue?"))
+                    .setPositiveButton(tr("继续导出", "Continue")) { _, _ ->
                         captureShareRender(wv, heightCss, token, true)
                     }
-                    .setNegativeButton("取消") { _, _ ->
+                    .setNegativeButton(tr("取消", "Cancel")) { _, _ ->
                         if (shareRenderToken == token) {
                             cleanupShareRender()
                             emitShareImageDone(false)
@@ -1588,32 +1999,66 @@ class DsNativePlugin : MyGoPlugin {
         )
         wv.layout(0, 0, widthPx, heightPx)
         wv.postDelayed({
-            if (shareRenderToken != token) {
+            if (shareRenderToken != token || shareRenderWebView !== wv) {
                 return@postDelayed
             }
+            var bitmap: Bitmap? = null
             try {
-                val bitmap = Bitmap.createBitmap(
-                    widthPx,
-                    heightPx,
-                    Bitmap.Config.ARGB_8888
-                )
+                bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(bitmap)
                 canvas.drawColor(Color.WHITE)
                 wv.draw(canvas)
-                val out = ByteArrayOutputStream()
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-                val bytes = out.toByteArray()
-                val fileName = "deepseek-share-${System.currentTimeMillis()}.png"
-                val previewUrl = writeSharePreview(bytes, fileName)
-                val ok = saveImageToAlbumBytes(bytes, fileName)
-                bitmap.recycle()
+            } catch (t: Throwable) {
+                try {
+                    bitmap?.recycle()
+                } catch (_: Throwable) {
+                }
                 cleanupShareRender()
-                emitShareImageDone(ok)
-                emitSharePreview(previewUrl, fileName, widthPx, heightPx)
-            } catch (e: Exception) {
-                cleanupShareRender()
-                toastShare("生成图片失败：${e.message ?: "未知错误"}", true)
                 emitShareImageDone(false)
+                return@postDelayed
+            }
+            val readyBitmap = bitmap ?: return@postDelayed
+            io.execute {
+                if (shareRenderToken != token || shareRenderWebView !== wv) {
+                    try {
+                        readyBitmap.recycle()
+                    } catch (_: Throwable) {
+                    }
+                    return@execute
+                }
+                try {
+                    val out = ByteArrayOutputStream()
+                    readyBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    val bytes = out.toByteArray()
+                    val fileName = "deepseek-share-${System.currentTimeMillis()}.png"
+                    if (shareRenderToken != token) {
+                        readyBitmap.recycle()
+                        return@execute
+                    }
+                    val previewUrl = writeSharePreview(bytes, fileName)
+                    val ok = saveImageToAlbumBytes(bytes, fileName)
+                    readyBitmap.recycle()
+                    main.post {
+                        if (shareRenderToken != token) {
+                            return@post
+                        }
+                        cleanupShareRender()
+                        emitShareImageDone(ok)
+                        emitSharePreview(previewUrl, fileName, widthPx, heightPx)
+                    }
+                } catch (t: Throwable) {
+                    try {
+                        readyBitmap.recycle()
+                    } catch (_: Throwable) {
+                    }
+                    main.post {
+                        if (shareRenderToken != token) {
+                            return@post
+                        }
+                        cleanupShareRender()
+                        emitShareImageDone(false)
+                    }
+                }
             }
         }, 280)
     }
@@ -1632,18 +2077,31 @@ class DsNativePlugin : MyGoPlugin {
         ) {
             pendingAlbumBytes = bytes
             pendingAlbumName = safe
-            PluginHost.requestPermissions(storagePermissions) { granted ->
-                val pending = pendingAlbumBytes
-                val pendingName = pendingAlbumName
-                pendingAlbumBytes = null
-                pendingAlbumName = ""
-                if (granted && pending != null) {
-                    writeImageBytesToAlbum(pending, pendingName)
-                } else if (!granted) {
-                    toastShare("需要存储权限才能保存到相册")
+            main.post {
+                try {
+                    PluginHost.requestPermissions(storagePermissions) { granted ->
+                        main.post {
+                            val pending = pendingAlbumBytes
+                            val pendingName = pendingAlbumName
+                            pendingAlbumBytes = null
+                            pendingAlbumName = ""
+                            if (granted && pending != null) {
+                                io.execute {
+                                    if (!writeImageBytesToAlbum(pending, pendingName)) {
+                                        toastShare(tr("保存图片失败", "Failed to save image"))
+                                    }
+                                }
+                            } else if (!granted) {
+                                toastShare(tr("需要存储权限才能保存到相册", "Storage permission is required to save to the gallery"))
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    toastShare(tr("需要存储权限才能保存到相册", "Storage permission is required to save to the gallery"))
                 }
             }
-            return false
+            // 权限请求已发起，后续会异步保存；这里按成功处理，避免前端再走画布兜底重复保存/重复请求权限
+            return true
         }
         return writeImageBytesToAlbum(bytes, safe)
     }
@@ -1675,10 +2133,10 @@ class DsNativePlugin : MyGoPlugin {
                 file.outputStream().use { it.write(bytes) }
                 MediaScannerConnection.scanFile(ctx, arrayOf(file.absolutePath), arrayOf("image/png"), null)
             }
-            toastShare("已保存到系统相册")
+            toastShare(tr("已保存到系统相册", "Saved to gallery"))
             true
         } catch (e: Exception) {
-            toastShare("保存图片失败：${e.message ?: "未知错误"}", true)
+            toastShare(tr("保存图片失败：", "Failed to save image: ") + (e.message ?: tr("未知错误", "Unknown error")), true)
             false
         }
     }
@@ -1767,7 +2225,7 @@ class DsNativePlugin : MyGoPlugin {
                                 setPickerState("cancelled")
                             }
                         } catch (e: Exception) {
-                            setPickerState("error", error = e.message ?: "拍照失败")
+                            setPickerState("error", error = e.message ?: tr("拍照失败", "Failed to take photo"))
                         } finally {
                             try {
                                 tmp.delete()
@@ -1777,14 +2235,14 @@ class DsNativePlugin : MyGoPlugin {
                     }
                 }
             } catch (e: Exception) {
-                setPickerState("error", error = e.message ?: "无法打开相机")
+                setPickerState("error", error = e.message ?: tr("无法打开相机", "Cannot open camera"))
             }
         }
         val cameraPermission = Manifest.permission.CAMERA
         if (ContextCompat.checkSelfPermission(PluginHost.context, cameraPermission) != PackageManager.PERMISSION_GRANTED) {
             PluginHost.requestPermissions(arrayOf(cameraPermission)) { granted ->
                 main.post {
-                    if (granted) launch() else setPickerState("error", error = "需要相机权限")
+                    if (granted) launch() else setPickerState("error", error = tr("需要相机权限", "Camera permission is required"))
                 }
             }
         } else {
@@ -1793,7 +2251,7 @@ class DsNativePlugin : MyGoPlugin {
         reply.success(true)
     }
 
-    private fun pickFiles(args: JSONObject, reply: PluginReply) {
+    private fun pickFiles(args: JSONObject, reply: PluginReply, imagesOnly: Boolean = false) {
         val activity = PluginHost.activity
         if (activity == null) {
             setPickerState("error", error = "activity not ready")
@@ -1801,7 +2259,9 @@ class DsNativePlugin : MyGoPlugin {
             return
         }
         val multiple = args.optBoolean("multiple", true)
-        val accepts = args.optJSONArray("accepts") ?: JSONArray()
+        val accepts = args.optJSONArray("accepts") ?: runCatching {
+            JSONArray(args.optString("accepts", "[]"))
+        }.getOrDefault(JSONArray())
         val mimes = ArrayList<String>()
         val mm = MimeTypeMap.getSingleton()
         for (i in 0 until accepts.length()) {
@@ -1810,14 +2270,24 @@ class DsNativePlugin : MyGoPlugin {
             if (mime != null && !mimes.contains(mime)) mimes.add(mime)
         }
         setPickerState("picking")
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = if (mimes.size == 1 && !mimes[0].startsWith("application/")) mimes[0] else "*/*"
-            if (mimes.isNotEmpty()) {
-                putExtra(Intent.EXTRA_MIME_TYPES, (mimes + "application/octet-stream").distinct().toTypedArray())
+        val intent = if (imagesOnly) {
+            // 走系统相册/图片选择界面，由原生复制到应用缓存，避免各厂商 WebView 文件回调差异
+            Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "image/*"
+                addCategory(Intent.CATEGORY_OPENABLE)
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } else {
+            Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = if (mimes.size == 1 && !mimes[0].startsWith("application/")) mimes[0] else "*/*"
+                if (mimes.isNotEmpty()) {
+                    putExtra(Intent.EXTRA_MIME_TYPES, (mimes + "application/octet-stream").distinct().toTypedArray())
+                }
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
         }
         main.post {
             try {
@@ -1872,8 +2342,24 @@ class DsNativePlugin : MyGoPlugin {
                                     null
                                 }
                                 if (input == null) return@forEachIndexed
+                                val maxPickBytes = 64L * 1024 * 1024
+                                if (size > maxPickBytes) return@forEachIndexed
                                 input.use { src ->
-                                    stored.outputStream().use { out -> src.copyTo(out) }
+                                    stored.outputStream().use { out ->
+                                        val buf = ByteArray(64 * 1024)
+                                        var total = 0L
+                                        while (true) {
+                                            val n = src.read(buf)
+                                            if (n < 0) break
+                                            total += n
+                                            if (total > maxPickBytes) {
+                                                out.flush()
+                                                stored.delete()
+                                                return@forEachIndexed
+                                            }
+                                            out.write(buf, 0, n)
+                                        }
+                                    }
                                 }
                                 if (size <= 0) size = stored.length()
                                 val mime = resolver.getType(uri)
@@ -1888,17 +2374,17 @@ class DsNativePlugin : MyGoPlugin {
                                 )
                             }
                             if (files.length() == 0) {
-                                setPickerState("error", error = "读取文件失败")
+                                setPickerState("error", error = tr("读取文件失败", "Failed to read file"))
                             } else {
                                 setPickerState("ready", files)
                             }
                         } catch (e: Exception) {
-                            setPickerState("error", error = e.message ?: "读取文件失败")
+                            setPickerState("error", error = e.message ?: tr("读取文件失败", "Failed to read file"))
                         }
                     }
                 }
             } catch (e: Exception) {
-                setPickerState("error", error = e.message ?: "无法打开文件选择器")
+                setPickerState("error", error = e.message ?: tr("无法打开文件选择器", "Cannot open file picker"))
             }
         }
         reply.success(true)
@@ -1909,10 +2395,16 @@ class DsNativePlugin : MyGoPlugin {
     private fun sharePreviewDir(): File =
         File(PluginHost.context.filesDir, "share-preview").apply { if (!exists()) mkdirs() }
 
+    private fun clearSharePreviewDir() {
+        try {
+            sharePreviewDir().listFiles()?.forEach { if (it.isFile) it.delete() }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun writeSharePreview(bytes: ByteArray, name: String): String {
         return try {
             val dir = sharePreviewDir()
-            dir.listFiles()?.forEach { if (it.isFile) it.delete() }
             val file = File(dir, name)
             file.writeBytes(bytes)
             "https://bridge.localhost/share-preview/" + name
@@ -1953,6 +2445,35 @@ class DsNativePlugin : MyGoPlugin {
         }
     }
 
+    private fun writeImageFileToAlbum(file: File, name: String, mime: String) {
+        val ctx = PluginHost.context
+        if (Build.VERSION.SDK_INT >= 29) {
+            val resolver = ctx.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                put(MediaStore.Images.Media.MIME_TYPE, mime)
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/DeepSeek")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("insert failed")
+            resolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { input -> input.copyTo(out) }
+            } ?: throw IllegalStateException("open output failed")
+            val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+            resolver.update(uri, done, null, null)
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                "DeepSeek",
+            ).apply { mkdirs() }
+            val target = File(dir, name)
+            file.copyTo(target, overwrite = true)
+            MediaScannerConnection.scanFile(ctx, arrayOf(target.absolutePath), arrayOf(mime), null)
+        }
+    }
+
     private fun saveImageToAlbum(args: JSONObject, reply: PluginReply) {
         val file = File(args.optString("path"))
         if (!file.isFile) {
@@ -1961,36 +2482,30 @@ class DsNativePlugin : MyGoPlugin {
         }
         val name = args.optString("name").ifBlank { "image.png" }
         val mime = args.optString("mime").ifBlank { "image/png" }
+        val ctx = PluginHost.context
+        if (needsLegacyWritePermission(ctx)) {
+            requestLegacyWritePermission(
+                onGranted = {
+                    io.execute {
+                        try {
+                            writeImageFileToAlbum(file, name, mime)
+                            reply.success(null)
+                        } catch (e: Exception) {
+                            reply.failure(PluginFailure("Failed", e.message ?: tr("保存失败", "Save failed")))
+                        }
+                    }
+                },
+                onDenied = {
+                    reply.failure(PluginFailure("Permission", tr("需要存储权限才能保存到相册", "Storage permission is required to save to the gallery")))
+                },
+            )
+            return
+        }
         try {
-            val ctx = PluginHost.context
-            if (Build.VERSION.SDK_INT >= 29) {
-                val resolver = ctx.contentResolver
-                val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                    put(MediaStore.Images.Media.MIME_TYPE, mime)
-                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/DeepSeek")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
-                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                    ?: throw IllegalStateException("insert failed")
-                resolver.openOutputStream(uri)?.use { out ->
-                    file.inputStream().use { input -> input.copyTo(out) }
-                } ?: throw IllegalStateException("open output failed")
-                val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
-                resolver.update(uri, done, null, null)
-            } else {
-                @Suppress("DEPRECATION")
-                val dir = File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                    "DeepSeek",
-                ).apply { mkdirs() }
-                val target = File(dir, name)
-                file.copyTo(target, overwrite = true)
-                MediaScannerConnection.scanFile(ctx, arrayOf(target.absolutePath), arrayOf(mime), null)
-            }
+            writeImageFileToAlbum(file, name, mime)
             reply.success(null)
         } catch (e: Exception) {
-            reply.failure(PluginFailure("Failed", e.message ?: "保存失败"))
+            reply.failure(PluginFailure("Failed", e.message ?: tr("保存失败", "Save failed")))
         }
     }
 
@@ -2035,11 +2550,40 @@ class DsNativePlugin : MyGoPlugin {
         }
     }
 
+    private fun mediaPhotoUri(raw: String): Uri {
+        val uri = Uri.parse(raw)
+        val scheme = uri.scheme?.lowercase() ?: ""
+        val authority = uri.authority?.lowercase() ?: ""
+        if (scheme != "content" || authority != "media") {
+            throw IllegalArgumentException("invalid media uri")
+        }
+        return uri
+    }
+
+    private fun readMediaBytes(uri: Uri, maxBytes: Int): ByteArray {
+        val resolver = PluginHost.context.contentResolver
+        val input = resolver.openInputStream(uri) ?: throw IllegalStateException("open failed")
+        input.use { stream ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(64 * 1024)
+            var total = 0
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                if (n == 0) continue
+                total += n
+                if (total > maxBytes) throw IllegalStateException("image too large")
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
+        }
+    }
+
     private fun photoPreview(args: JSONObject, reply: PluginReply) {
         val id = args.optString("id")
         val size = args.optInt("size", 512).coerceIn(64, 2048)
         try {
-            val uri = Uri.parse(id)
+            val uri = mediaPhotoUri(id)
             val resolver = PluginHost.context.contentResolver
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
@@ -2047,31 +2591,61 @@ class DsNativePlugin : MyGoPlugin {
             val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
             while (maxDim / (sample * 2) >= size) sample *= 2
             val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            val bitmap = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            var bitmap = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
                 ?: throw IllegalStateException("decode failed")
+            try {
+                val orientation = resolver.openInputStream(uri)?.use {
+                    ExifInterface(it).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL,
+                    )
+                } ?: ExifInterface.ORIENTATION_NORMAL
+                val matrix = Matrix()
+                when (orientation) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+                    ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+                    ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+                    ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+                    ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+                    ExifInterface.ORIENTATION_TRANSPOSE -> {
+                        matrix.postRotate(90f)
+                        matrix.postScale(-1f, 1f)
+                    }
+                    ExifInterface.ORIENTATION_TRANSVERSE -> {
+                        matrix.postRotate(270f)
+                        matrix.postScale(-1f, 1f)
+                    }
+                }
+                if (!matrix.isIdentity) {
+                    val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+                    if (rotated !== bitmap) {
+                        bitmap.recycle()
+                        bitmap = rotated
+                    }
+                }
+            } catch (_: Exception) {
+            }
             val out = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
             bitmap.recycle()
             val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
             reply.success(JSONObject().put("dataUri", "data:image/jpeg;base64,$b64"))
         } catch (e: Exception) {
-            reply.failure(PluginFailure("Failed", e.message ?: "读取预览失败"))
+            reply.failure(PluginFailure("Failed", e.message ?: tr("读取预览失败", "Failed to read preview")))
         }
     }
 
     private fun photoData(args: JSONObject, reply: PluginReply) {
         val id = args.optString("id")
         try {
-            val uri = Uri.parse(id)
+            val uri = mediaPhotoUri(id)
             val resolver = PluginHost.context.contentResolver
-            val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: throw IllegalStateException("open failed")
-            if (bytes.size > 32 * 1024 * 1024) throw IllegalStateException("image too large")
+            val bytes = readMediaBytes(uri, 32 * 1024 * 1024)
             val mime = resolver.getType(uri) ?: "image/jpeg"
             val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
             reply.success(JSONObject().put("dataUri", "data:$mime;base64,$b64"))
         } catch (e: Exception) {
-            reply.failure(PluginFailure("Failed", e.message ?: "读取图片失败"))
+            reply.failure(PluginFailure("Failed", e.message ?: tr("读取图片失败", "Failed to read image")))
         }
     }
 
@@ -2090,7 +2664,7 @@ class DsNativePlugin : MyGoPlugin {
             ctx.startActivity(intent)
             reply.success(null)
         } catch (e: Exception) {
-            reply.failure(PluginFailure("Failed", e.message ?: "打开失败"))
+            reply.failure(PluginFailure("Failed", e.message ?: tr("打开失败", "Failed to open")))
         }
     }
 
@@ -2100,7 +2674,7 @@ class DsNativePlugin : MyGoPlugin {
             val file = File(args.optString("path"))
             if (!file.isFile || file.length() <= 0L) throw IllegalStateException("apk missing")
             if (!canRequestPackageInstalls(ctx)) {
-                reply.failure(PluginFailure("Permission", "需要允许安装未知应用"))
+                reply.failure(PluginFailure("Permission", tr("需要允许安装未知应用", "Permission to install unknown apps is required")))
                 return
             }
             val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".mygo.files", file)
@@ -2117,7 +2691,7 @@ class DsNativePlugin : MyGoPlugin {
             }
             reply.success(null)
         } catch (e: Exception) {
-            reply.failure(PluginFailure("Failed", e.message ?: "安装失败"))
+            reply.failure(PluginFailure("Failed", e.message ?: tr("安装失败", "Installation failed")))
         }
     }
 
@@ -2160,7 +2734,7 @@ class DsNativePlugin : MyGoPlugin {
             }
             reply.success(null)
         } catch (e: Exception) {
-            reply.failure(PluginFailure("Failed", e.message ?: "无法打开设置"))
+            reply.failure(PluginFailure("Failed", e.message ?: tr("无法打开设置", "Cannot open settings")))
         }
     }
 

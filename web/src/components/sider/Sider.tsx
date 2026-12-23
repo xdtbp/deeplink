@@ -10,7 +10,7 @@ import {
 } from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
-import { newChat, removeSession, selectRemoteSession, selectSession, setSessionsPinned, useChatStore } from '../../services/chat/store.js'
+import { newChat, removeSession, revealSessionMessage, selectRemoteSession, selectSession, setSessionsPinned, useChatStore } from '../../services/chat/store.js'
 import { searchHistory, type SearchMatch } from '../../services/chat/search.js'
 import { isNativeDsSource } from '../../services/client/dsWeb.js'
 import { searchNativeDsHistory, searchRemoteHistory } from '../../services/client/remoteSearch.js'
@@ -34,7 +34,6 @@ import { showToast } from '../base/toastState.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { useTouchClick } from '../../utils/useTouchClick.js'
 import { bindSiderElements, closeMobileSider, useMobileSider } from './mobileSiderState.js'
-import { setKeyboardResize } from '../../services/keyboard.js'
 import {
   clearSiderReveal,
   registerSiderList,
@@ -522,8 +521,11 @@ export const Sider = memo(function Sider({
     }
     if (match.messageId) {
       const messageId = match.messageId
+      const sessionId = match.sessionId
       let tries = 0
       const jump = () => {
+        // 旧分支/旧版本里的消息不在当前可见路径上，先切到包含它的分支再定位
+        revealSessionMessage(sessionId, messageId)
         if (document.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`)) {
           scrollToMessage(messageId)
           return
@@ -545,9 +547,6 @@ export const Sider = memo(function Sider({
     }
     setQuery('')
     searchInputRef.current?.blur()
-    if (mobile) {
-      setKeyboardResize(true)
-    }
   }, [open, mobile])
 
   /**
@@ -973,17 +972,7 @@ export const Sider = memo(function Sider({
             placeholder={t('searchHistoryPlaceholder')}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            // 搜索时键盘只覆盖、不挤压窗口，底部输入框不会被顶起来
-            onFocus={() => {
-              if (mobile) {
-                setKeyboardResize(false)
-              }
-            }}
-            onBlur={() => {
-              if (mobile) {
-                setKeyboardResize(true)
-              }
-            }}
+            // 键盘不抬高策略由全局 focus 策略统一处理
           />
         </div>
         {mobile ? null : (
@@ -1246,8 +1235,14 @@ export const Sider = memo(function Sider({
                 onClick={async () => {
                   setBulkPending(true)
                   try {
+                    let failed = 0
                     for (const id of selectedIds) {
-                      await removeSession(id)
+                      if (!(await removeSession(id))) {
+                        failed += 1
+                      }
+                    }
+                    if (failed > 0) {
+                      showToast({ key: 'sessionDeleteFailed', type: 'error' })
                     }
                     setBulkDeleteOpen(false)
                     exitSelection()

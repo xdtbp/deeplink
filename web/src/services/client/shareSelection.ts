@@ -17,6 +17,14 @@ type ShareSelectionState = {
   setBusy: (busy: boolean) => void
 }
 
+let closeTimer: number | null = null
+const clearCloseTimer = () => {
+  if (closeTimer !== null) {
+    window.clearTimeout(closeTimer)
+    closeTimer = null
+  }
+}
+
 /** 会话内多选分享：勾选若干「回答组」，底部出操作栏 */
 export const useShareSelection = create<ShareSelectionState>((set, get) => ({
   active: false,
@@ -26,7 +34,8 @@ export const useShareSelection = create<ShareSelectionState>((set, get) => ({
   selected: new Set(),
   link: '',
   busy: false,
-  open: ({ source, sessionId, messageId }) =>
+  open: ({ source, sessionId, messageId }) => {
+    clearCloseTimer()
     set({
       active: true,
       closing: false,
@@ -35,12 +44,18 @@ export const useShareSelection = create<ShareSelectionState>((set, get) => ({
       selected: new Set(messageId ? [messageId] : []),
       link: '',
       busy: false,
-    }),
+    })
+  },
   close: () => {
+    if (!get().active || get().closing) {
+      return
+    }
     set({ closing: true })
     const closingSession = get().sessionId
-    window.setTimeout(() => {
-      if (get().sessionId === closingSession) {
+    clearCloseTimer()
+    closeTimer = window.setTimeout(() => {
+      closeTimer = null
+      if (get().sessionId === closingSession && get().closing) {
         set({ active: false, closing: false, selected: new Set(), link: '', busy: false })
       }
     }, 220)

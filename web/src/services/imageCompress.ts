@@ -239,6 +239,9 @@ export const compressBlobs = async (
   onProgress?: (progress: CompressProgress) => void,
   write?: (id: string, blob: Blob) => Promise<void>
 ): Promise<CompressProgress> => {
+  if (!settings) {
+    return { done: 0, total: 0, saved: 0 }
+  }
   const targets = items.filter(
     (item) => item.blob.type.startsWith('image/') && item.blob.size > threshold
   )

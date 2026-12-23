@@ -1,3 +1,4 @@
+import { translate } from '../../i18n/index.js'
 import type { SessionDetail, SessionListItem } from './types.js'
 import { log } from '../log.js'
 import { getPerfTestDetail, getPerfTestList, isPerfTestSource } from '../perfTest.js'
@@ -230,7 +231,7 @@ export const fetchDsWebList = (
   }
   const api = bridge()
   if (!api?.dsList) {
-    return Promise.reject(new Error('DS 网页接口需要原生环境'))
+    return Promise.reject(new Error(translate('dsWebNativeRequired')))
   }
   const requestId = `ds-list:${++seq}`
   const startedAt = Date.now()
@@ -245,7 +246,7 @@ export const fetchDsWebList = (
     const timer = window.setTimeout(() => {
       listWaiters.delete(requestId)
       log.error('dsWeb', '原生 DS 列表请求超时', { requestId, ms: Date.now() - startedAt })
-      reject(new Error('DS 会话列表请求超时'))
+      reject(new Error(translate('dsWebListTimeout')))
     }, 45_000)
     listWaiters.set(requestId, (payload) => {
       window.clearTimeout(timer)
@@ -255,7 +256,7 @@ export const fetchDsWebList = (
           error: payload.error,
           ms: Date.now() - startedAt,
         })
-        reject(new Error(payload.error || 'DS 会话列表读取失败'))
+        reject(new Error(payload.error || translate('dsWebListFailed')))
         return
       }
       const items = Array.isArray(payload.items) ? payload.items : []
@@ -268,12 +269,12 @@ export const fetchDsWebList = (
       resolve({
         items,
         nextCursor: payload.nextCursor || '',
-        sourceLabel: payload.sourceLabel || 'DS 网页账号',
+        sourceLabel: payload.sourceLabel || translate('defaultDsAccountName'),
       })
     })
     try {
       if (!api.dsList) {
-        throw new Error('DS 网页接口需要原生环境')
+        throw new Error(translate('dsWebNativeRequired'))
       }
       api.dsList(accountId, cursor, requestId)
     } catch (error) {
@@ -295,18 +296,18 @@ export const fetchDsWebDetail = (sourceId: string, sessionId: string): Promise<S
   }
   const api = bridge()
   if (!api?.dsDetail) {
-    return Promise.reject(new Error('DS 网页接口需要原生环境'))
+    return Promise.reject(new Error(translate('dsWebNativeRequired')))
   }
   const requestId = `ds-detail:${++seq}`
   return new Promise((resolve, reject) => {
     const timer = window.setTimeout(() => {
       detailWaiters.delete(requestId)
-      reject(new Error('DS 会话正文请求超时'))
+      reject(new Error(translate('dsWebDetailTimeout')))
     }, 45_000)
     detailWaiters.set(requestId, (payload) => {
       window.clearTimeout(timer)
       if (!payload.ok || !payload.detail) {
-        reject(new Error(payload.error || 'DS 会话正文读取失败'))
+        reject(new Error(payload.error || translate('dsWebDetailFailed')))
         return
       }
       resolve(payload.detail)
@@ -326,18 +327,18 @@ export const searchDsWebSessions = (
   }
   const api = bridge()
   if (!api?.dsSearch) {
-    return Promise.reject(new Error('DS 网页搜索需要原生环境'))
+    return Promise.reject(new Error(translate('dsWebNativeRequired')))
   }
   const requestId = `ds-search:${++seq}`
   return new Promise((resolve, reject) => {
     const timer = window.setTimeout(() => {
       searchWaiters.delete(requestId)
-      reject(new Error('DS 搜索超时'))
+      reject(new Error(translate('dsWebSearchTimeout')))
     }, 40_000)
     searchWaiters.set(requestId, (payload) => {
       window.clearTimeout(timer)
       if (!payload.ok) {
-        reject(new Error(payload.error || 'DS 搜索失败'))
+        reject(new Error(payload.error || translate('dsWebSearchFailed')))
         return
       }
       resolve({
@@ -363,18 +364,18 @@ export const fetchDsUsage = (sourceId: string): Promise<DsUsage> => {
   }
   const api = bridge()
   if (!api?.dsUsage) {
-    return Promise.reject(new Error('DS 用量统计需要原生环境'))
+    return Promise.reject(new Error(translate('dsWebNativeRequired')))
   }
   const requestId = `ds-usage:${++seq}`
   return new Promise((resolve, reject) => {
     const timer = window.setTimeout(() => {
       usageWaiters.delete(requestId)
-      reject(new Error('DS 用量统计超时'))
-    }, 30_000)
+      reject(new Error(translate('dsWebUsageTimeout')))
+    }, 120_000)
     usageWaiters.set(requestId, (payload) => {
       window.clearTimeout(timer)
       if (!payload.ok) {
-        reject(new Error(payload.error || 'DS 用量统计失败'))
+        reject(new Error(payload.error || translate('dsWebUsageFailed')))
         return
       }
       resolve({
@@ -400,18 +401,18 @@ export const dsSessionAction = (
   }
   const api = bridge()
   if (!api?.dsAction) {
-    return Promise.reject(new Error('DS 网页操作需要原生环境'))
+    return Promise.reject(new Error(translate('dsWebNativeRequired')))
   }
   const requestId = `ds-action:${++seq}`
   return new Promise((resolve, reject) => {
     const timer = window.setTimeout(() => {
       actionWaiters.delete(requestId)
-      reject(new Error('DS 会话操作超时'))
+      reject(new Error(translate('dsWebActionTimeout')))
     }, 20_000)
     actionWaiters.set(requestId, (payload) => {
       window.clearTimeout(timer)
       if (!payload.ok) {
-        reject(new Error(payload.error || 'DS 会话操作失败'))
+        reject(new Error(payload.error || translate('dsWebActionFailed')))
         return
       }
       resolve()
@@ -438,18 +439,18 @@ export const dsShareSession = (
   }
   const api = bridge()
   if (!api?.dsShare) {
-    return Promise.reject(new Error('DS 分享需要原生环境'))
+    return Promise.reject(new Error(translate('dsWebNativeRequired')))
   }
   const requestId = `ds-share:${++seq}`
   return new Promise((resolve, reject) => {
     const timer = window.setTimeout(() => {
       actionWaiters.delete(requestId)
-      reject(new Error('DS 分享超时'))
+      reject(new Error(translate('dsWebShareTimeout')))
     }, 20_000)
     actionWaiters.set(requestId, (payload) => {
       window.clearTimeout(timer)
       if (!payload.ok) {
-        reject(new Error(payload.error || 'DS 分享失败'))
+        reject(new Error(payload.error || translate('dsWebShareFailed')))
         return
       }
       resolve(payload.url || '')
@@ -470,18 +471,18 @@ export const dsFeedbackMessage = (
   }
   const api = bridge()
   if (!api?.dsFeedback) {
-    return Promise.reject(new Error('DS 反馈需要原生环境'))
+    return Promise.reject(new Error(translate('dsWebNativeRequired')))
   }
   const requestId = `ds-feedback:${++seq}`
   return new Promise((resolve, reject) => {
     const timer = window.setTimeout(() => {
       actionWaiters.delete(requestId)
-      reject(new Error('DS 反馈超时'))
+      reject(new Error(translate('dsWebFeedbackTimeout')))
     }, 20_000)
     actionWaiters.set(requestId, (payload) => {
       window.clearTimeout(timer)
       if (!payload.ok) {
-        reject(new Error(payload.error || 'DS 反馈失败'))
+        reject(new Error(payload.error || translate('dsWebFeedbackFailed')))
         return
       }
       resolve()
@@ -501,6 +502,6 @@ export const nativeDsBalance = () => ({
   fetchedAt: Date.now(),
   stale: false,
   refreshable: false,
-  note: 'DS 网页账号不提供余额查询',
+  note: translate('dsWebBalanceUnavailable'),
 })
 

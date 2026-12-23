@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { useGuide } from '../../services/guide.js'
+import { useSources } from '../../services/client/sources.js'
+import { isDsSource } from '../../services/client/dsWeb.js'
 import {
   closeSettings,
   openSettings,
@@ -61,13 +63,15 @@ const openAttachPanel = () => {
 export const InterfaceTour = () => {
   const t = useTranslate()
   const endTour = useGuide((state) => state.endTour)
+  const activeSource = useSources((state) => state.activeSource)
+  const dsAccountMode = isDsSource(activeSource)
   const [index, setIndex] = useState(0)
   const [rect, setRect] = useState<Rect | null>(null)
   const [readyIndex, setReadyIndex] = useState(-1)
   const ready = readyIndex === index
 
-  const steps = useMemo<Step[]>(
-    () => [
+  const steps = useMemo<Step[]>(() => {
+    const all: Step[] = [
       {
         key: 'main',
         target: '[data-tour="main"]',
@@ -281,12 +285,23 @@ export const InterfaceTour = () => {
           pushSettingsPage({ key: 'guide' })
         },
       },
-    ],
-    []
-  )
+    ]
+    if (!dsAccountMode) {
+      return all
+    }
+    // DS 账号下设置页不显示模型、模型配置与用户信息来源，引导跳过这些步骤
+    return all.filter(
+      (item) => item.key !== 'model' && item.key !== 'model-config' && item.key !== 'profile'
+    )
+  }, [dsAccountMode])
 
-  const step = steps[index]
+  const step = steps[Math.min(index, steps.length - 1)]
   const last = index === steps.length - 1
+  useEffect(() => {
+    if (index >= steps.length) {
+      setIndex(Math.max(0, steps.length - 1))
+    }
+  }, [index, steps.length])
 
   useEffect(() => {
     step.before?.()

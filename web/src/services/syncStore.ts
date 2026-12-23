@@ -36,8 +36,12 @@ export const fetchRemoteSession = async (id: string): Promise<Session | null> =>
   if (!server) {
     return null
   }
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), 15_000)
   try {
-    const response = await relayFetch(server, `/api/v1/sync/sessions/${encodeURIComponent(id)}`)
+    const response = await relayFetch(server, `/api/v1/sync/sessions/${encodeURIComponent(id)}`, {
+      signal: controller.signal,
+    })
     if (!response.ok) {
       return null
     }
@@ -62,5 +66,7 @@ export const fetchRemoteSession = async (id: string): Promise<Session | null> =>
   } catch (error) {
     log.warn('sync', '拉取会话正文失败', { id, error: String(error) })
     return null
+  } finally {
+    window.clearTimeout(timer)
   }
 }

@@ -1,3 +1,4 @@
+import { translate } from '../i18n/index.js'
 import { setAmbientLocalAuth, type LocalAuthOverride } from './api/auth.js'
 import { isPerfTestAccount, isPerfTestEnabled, perfTestAccount } from './perfTest.js'
 /**
@@ -82,21 +83,21 @@ export const DEFAULT_MODELS: Record<LocalAccountType, string[]> = {
 const MODEL_LABELS: Record<string, string> = {
   'deepseek-flash': 'DeepSeek-V4.1-Flash',
   'deepseek-v4-pro': 'DeepSeek-V4-Pro',
-  'ds-chat': 'DS 网页对话',
 }
 
-export const modelLabel = (id: string): string => MODEL_LABELS[id] ?? id
+export const modelLabel = (id: string): string =>
+  id === 'ds-chat' ? translate('modelDsChatLabel') : (MODEL_LABELS[id] ?? id)
 
 type Result = { ok: boolean; error?: string; account?: LocalAccount; migrated?: boolean }
 
 const parseResult = (raw: string | undefined): Result => {
   if (!raw) {
-    return { ok: false, error: '原生账号接口不可用' }
+    return { ok: false, error: translate('localAccountNativeUnavailable') }
   }
   try {
     return JSON.parse(raw) as Result
   } catch {
-    return { ok: false, error: '账号数据解析失败' }
+    return { ok: false, error: translate('localAccountParseFailed') }
   }
 }
 
@@ -229,7 +230,7 @@ export const migrateLegacyApiKey = (key: string): boolean => {
   if (list.some((item) => item.type === 'api')) {
     return false
   }
-  list.push({ ...webAccount('api', '官方 API'), key: key.trim(), baseUrl: 'https://api.deepseek.com' })
+  list.push({ ...webAccount('api', translate('defaultApiAccountName')), key: key.trim(), baseUrl: 'https://api.deepseek.com' })
   webSave(list)
   return true
 }
@@ -243,7 +244,7 @@ export const addApiAccount = (name: string, key: string, baseUrl: string): Resul
   }
   const list = webLoad()
   const account = {
-    ...webAccount('api', name.trim() || '官方 API'),
+    ...webAccount('api', name.trim() || translate('defaultApiAccountName')),
     key: key.trim(),
     baseUrl: baseUrl.trim() || 'https://api.deepseek.com',
   }
@@ -260,7 +261,7 @@ export const addDshAccount = (name: string, token: string, avatar: string, email
     return result
   }
   const list = webLoad()
-  const account = { ...webAccount('dsh', name || 'DSH 账号'), token, avatar, email }
+  const account = { ...webAccount('dsh', name || translate('defaultDshAccountName')), token, avatar, email }
   list.push(account)
   webSave(list)
   return { ok: true, account }
@@ -291,7 +292,7 @@ export const addDsAccount = (
     webSave(list)
     return { ok: true, account: existing }
   }
-  const account = { ...webAccount('ds', name || 'DS 网页账号'), token, avatar, ...(uid ? { uid } : {}) }
+  const account = { ...webAccount('ds', name || translate('defaultDsAccountName')), token, avatar, ...(uid ? { uid } : {}) }
   list.push(account)
   webSave(list)
   return { ok: true, account }
@@ -299,7 +300,7 @@ export const addDsAccount = (
 
 export const renameLocalAccount = (id: string, name: string): Result => {
   if (isPerfTestAccount(id)) {
-    return { ok: false, error: '性能测试账号不可修改' }
+    return { ok: false, error: translate('perfTestAccountReadonly') }
   }
   const api = bridge()
   if (api?.rename) {
@@ -310,7 +311,7 @@ export const renameLocalAccount = (id: string, name: string): Result => {
   const list = webLoad()
   const account = list.find((item) => item.id === id)
   if (!account) {
-    return { ok: false, error: '账号不存在' }
+    return { ok: false, error: translate('accountNotFound') }
   }
   account.name = name.trim() || account.name
   webSave(list)
@@ -320,7 +321,7 @@ export const renameLocalAccount = (id: string, name: string): Result => {
 
 export const removeLocalAccount = (id: string): Result => {
   if (isPerfTestAccount(id)) {
-    return { ok: false, error: '性能测试账号不可修改' }
+    return { ok: false, error: translate('perfTestAccountReadonly') }
   }
   const api = bridge()
   if (api?.remove) {
@@ -334,7 +335,7 @@ export const removeLocalAccount = (id: string): Result => {
 
 export const setLocalAccountModels = (id: string, models: string[]): Result => {
   if (isPerfTestAccount(id)) {
-    return { ok: false, error: '性能测试账号不可修改' }
+    return { ok: false, error: translate('perfTestAccountReadonly') }
   }
   const api = bridge()
   if (api?.setModels) {
@@ -345,10 +346,10 @@ export const setLocalAccountModels = (id: string, models: string[]): Result => {
   const list = webLoad()
   const account = list.find((item) => item.id === id)
   if (!account) {
-    return { ok: false, error: '账号不存在' }
+    return { ok: false, error: translate('accountNotFound') }
   }
   if (account.type === 'ds' && models.length === 0) {
-    return { ok: false, error: 'DS 账号模型必须启用' }
+    return { ok: false, error: translate('dsAccountModelsRequired') }
   }
   account.models = models
   if (models.length === 0) {
@@ -363,7 +364,7 @@ export const setLocalAccountModels = (id: string, models: string[]): Result => {
 
 export const setLocalAccountEnabled = (id: string, enabled: boolean): Result => {
   if (isPerfTestAccount(id)) {
-    return { ok: false, error: '性能测试账号不可修改' }
+    return { ok: false, error: translate('perfTestAccountReadonly') }
   }
   const api = bridge()
   if (api?.setEnabled) {
@@ -374,7 +375,7 @@ export const setLocalAccountEnabled = (id: string, enabled: boolean): Result => 
   const list = webLoad()
   const account = list.find((item) => item.id === id)
   if (!account) {
-    return { ok: false, error: '账号不存在' }
+    return { ok: false, error: translate('accountNotFound') }
   }
   account.enabled = enabled
   webSave(list)
@@ -384,7 +385,7 @@ export const setLocalAccountEnabled = (id: string, enabled: boolean): Result => 
 
 export const setLocalAccountDefaultModel = (id: string, model: string): Result => {
   if (isPerfTestAccount(id)) {
-    return { ok: false, error: '性能测试账号不可修改' }
+    return { ok: false, error: translate('perfTestAccountReadonly') }
   }
   const api = bridge()
   if (api?.setDefaultModel) {
@@ -395,7 +396,7 @@ export const setLocalAccountDefaultModel = (id: string, model: string): Result =
   const list = webLoad()
   const account = list.find((item) => item.id === id)
   if (!account || !account.models.includes(model)) {
-    return { ok: false, error: '该模型未启用' }
+    return { ok: false, error: translate('modelNotEnabled') }
   }
   account.defaultModel = model
   webSave(list)
@@ -427,12 +428,12 @@ installBalanceSink()
 export const refreshLocalAccountBalance = (id: string): Promise<LocalAccountBalance> => {
   const api = bridge()
   if (!api?.refreshBalance) {
-    return Promise.resolve({ id, ok: false, error: '余额查询需要原生环境' })
+    return Promise.resolve({ id, ok: false, error: translate('balanceNativeRequired') })
   }
   return new Promise((resolve) => {
     const timer = window.setTimeout(() => {
       balanceWaiters.delete(id)
-      resolve({ id, ok: false, error: '余额查询超时' })
+      resolve({ id, ok: false, error: translate('balanceTimeout') })
     }, 20_000)
     balanceWaiters.set(id, (payload) => {
       window.clearTimeout(timer)
@@ -465,17 +466,23 @@ installDsLoginSink()
 export const loginDsAccount = (accountId = ''): Promise<DsLoginResult> => {
   const api = bridge()
   if (!api?.loginDs) {
-    return Promise.resolve({ ok: false, error: 'DS 网页登录需要原生环境' })
+    return Promise.resolve({ ok: false, error: translate('dsLoginNativeRequired') })
   }
   return new Promise((resolve) => {
     const timer = window.setTimeout(() => {
-      dsLoginResolver = null
-      resolve({ ok: false, error: '登录超时' })
+      if (dsLoginResolver === resolver) {
+        dsLoginResolver = null
+      }
+      resolve({ ok: false, error: translate('loginTimeout') })
     }, 5 * 60_000)
-    dsLoginResolver = (payload) => {
+    const resolver = (payload: DsLoginResult) => {
       window.clearTimeout(timer)
+      if (dsLoginResolver === resolver) {
+        dsLoginResolver = null
+      }
       resolve(payload)
     }
+    dsLoginResolver = resolver
     api.loginDs?.(accountId)
   })
 }
@@ -553,12 +560,12 @@ installDshLoginSink()
 export const loginDshAccount = (): Promise<Result> => {
   const api = dshAuthBridge()
   if (!api?.loginDsh) {
-    return Promise.resolve({ ok: false, error: '多 DSH 登录需要原生环境' })
+    return Promise.resolve({ ok: false, error: translate('dshLoginNativeRequired') })
   }
   return new Promise((resolve) => {
     const timer = window.setTimeout(() => {
       dshLoginResolver = null
-      resolve({ ok: false, error: '登录超时' })
+      resolve({ ok: false, error: translate('loginTimeout') })
     }, 5 * 60_000)
     dshLoginResolver = (payload) => {
       window.clearTimeout(timer)

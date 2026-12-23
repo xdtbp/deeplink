@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
-import { useTranslate, type TranslationKey } from '../../i18n/index.js'
+import { translate, useTranslate, type TranslationKey } from '../../i18n/index.js'
 import {
   appPermissionGranted,
   requestAppPermission,
@@ -69,7 +69,7 @@ const AccountLine = ({ account }: { account: LocalAccount }) => (
     <span className={styles.accountText}>
       <span className={styles.accountName}>{account.name}</span>
       <span className={styles.accountMeta}>
-        {account.type === 'dsh' ? 'DSH' : account.type === 'api' ? 'API Key' : 'DS 网页'}
+        {account.type === 'dsh' ? 'DSH' : account.type === 'api' ? 'API Key' : translate('accountTypeDsWeb')}
       </span>
     </span>
   </div>

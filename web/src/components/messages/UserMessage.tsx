@@ -1,4 +1,5 @@
 import { useTranslate } from '../../i18n/index.js'
+import { showToast } from '../base/toastState.js'
 import clsx from 'clsx'
 import { memo, useLayoutEffect, useRef, useState } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
@@ -60,9 +61,14 @@ export const UserMessage = memo(function UserMessage({
   }, [editing, draft])
 
   const sendEdit = () => {
-    if (canSend && (readOnly || ensureApiKey()) && editMessage(sessionId, message.id, draft.trim())) {
+    if (!canSend || (!readOnly && !ensureApiKey())) {
+      return
+    }
+    if (editMessage(sessionId, message.id, draft.trim())) {
       stopReadAloud()
       setEditing(false)
+    } else {
+      showToast({ key: 'editMessageFailed', type: 'error' })
     }
   }
 

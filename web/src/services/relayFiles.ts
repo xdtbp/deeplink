@@ -18,6 +18,8 @@ export const archiveOriginal = async (blob: Blob, name: string): Promise<string 
   if (!relay) {
     return null
   }
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), 30_000)
   try {
     const response = await relayFetch(relay, '/api/v1/files/originals', {
       method: 'POST',
@@ -27,6 +29,7 @@ export const archiveOriginal = async (blob: Blob, name: string): Promise<string 
         'x-file-mime': blob.type || 'application/octet-stream',
       },
       body: blob,
+      signal: controller.signal,
     })
     if (!response.ok) {
       log.warn('relay', '归档原件失败', { status: response.status, name })
@@ -37,6 +40,8 @@ export const archiveOriginal = async (blob: Blob, name: string): Promise<string 
   } catch (error) {
     log.warn('relay', '归档原件异常', { name, error: String(error) })
     return null
+  } finally {
+    window.clearTimeout(timer)
   }
 }
 
@@ -52,10 +57,13 @@ export const resolveStorageUrl = async (
   if (!relay || !storageId) {
     return null
   }
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), 15_000)
   try {
     const response = await relayFetch(
       relay,
-      `/api/v1/files/originals/${encodeURIComponent(storageId)}/url?type=${type}`
+      `/api/v1/files/originals/${encodeURIComponent(storageId)}/url?type=${type}`,
+      { signal: controller.signal }
     )
     if (!response.ok) {
       return null
@@ -64,5 +72,7 @@ export const resolveStorageUrl = async (
     return data.url ? `${normalizeUrl(relay.url)}${data.url}` : null
   } catch {
     return null
+  } finally {
+    window.clearTimeout(timer)
   }
 }

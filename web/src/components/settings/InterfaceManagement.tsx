@@ -548,7 +548,7 @@ export const InterfaceManagement = ({
               <input
                 className={styles.profileInput}
                 value={addName}
-                placeholder="官方 API"
+                placeholder={t('defaultApiAccountName')}
                 onChange={(event) => setAddName(event.target.value.slice(0, 32))}
               />
             </label>

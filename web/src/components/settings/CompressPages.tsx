@@ -219,10 +219,15 @@ export const ChatImageCompressPage = () => {
       // 打标的图不再重复压：多次压缩体积收益极小，画质掉得厉害
       const files = skipCompressed ? all.filter((file) => !file.compressedAt) : all
       const bytes = THRESHOLDS.find((item) => item.value === threshold)?.bytes ?? 400 * 1024
+      const settings = resolveSettings(mode, custom)
+      if (!settings) {
+        showToast({ key: 'compressLosslessNoop' })
+        return
+      }
       const result = await compressBlobs(
         files,
         bytes,
-        resolveSettings(mode, custom),
+        settings,
         ({ done, total }) => setProgress(t('compressProgress', { done: String(done), total: String(total) })),
         (id, blob) => replaceFileBlob(id, blob)
       )

@@ -3,7 +3,7 @@ import { defineConfig } from "mygo-cli";
 export default defineConfig({
   name: "DeepLink",
   identifier: "com.dschat.app",
-  version: "2.0.1",
+  version: "2.0.2",
   devUrl: "http://localhost:8090",
   devCommand: "npm --prefix web run dev",
   buildCommand: "npm --prefix web run build",
@@ -30,6 +30,7 @@ export default defineConfig({
       "RECORD_AUDIO",
       "POST_NOTIFICATIONS",
       "READ_MEDIA_IMAGES",
+      "READ_MEDIA_VISUAL_USER_SELECTED",
       "READ_EXTERNAL_STORAGE",
       "WRITE_EXTERNAL_STORAGE",
       "VIBRATE",

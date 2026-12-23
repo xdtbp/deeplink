@@ -6,7 +6,8 @@ import {
   IconNewChatOutline20,
   IconSettingsOutline16,
 } from '../base/icons.js'
-import { useTranslate } from '../../i18n/index.js'
+import { translate, useTranslate } from '../../i18n/index.js'
+import { pushBackHandler } from '../../services/backStack.js'
 import { newChat } from '../../services/chat/store.js'
 import type { Message } from '../../services/chat/types.js'
 import { scrollSiderToTop } from '../sider/siderListControl.js'
@@ -26,7 +27,7 @@ const userText = (message: Message): string => {
   if (text) {
     return text
   }
-  return message.files.length > 0 ? '[图片/文件]' : ''
+  return message.files.length > 0 ? translate('fileOnlyPreview') : ''
 }
 
 /** 移动端顶栏：菜单开侧边栏；标题可展开「我发过的消息」列表；右侧新建对话与设置 */
@@ -53,6 +54,14 @@ export const MobileHeader = ({ title, messages }: { title?: string; messages?: M
     setClosing(true)
     window.setTimeout(() => setClosing(false), 180)
   }, [open])
+
+  // 系统返回键优先收起跳转面板
+  useEffect(() => {
+    if (!open) {
+      return
+    }
+    return pushBackHandler(close)
+  }, [open, close])
 
   // 点列表以外的地方收起
   useEffect(() => {

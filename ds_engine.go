@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,13 +54,17 @@ const dsChatShim = `(function(){
   };
 })();`
 
-const dsChatPreload = `(function(){
+func dsLocalePreloadScript(tag string) string {
+	quoted := strconv.Quote(tag)
+	return `(function(){
   try {
-    Object.defineProperty(navigator, 'language', { configurable: true, get: function(){ return window.__dsClientLocale || 'zh-CN'; } });
-    Object.defineProperty(navigator, 'languages', { configurable: true, get: function(){ return [window.__dsClientLocale || 'zh-CN']; } });
-    window.__dsClientLocale = 'zh-CN';
+    window.__dsClientLocale = ` + quoted + `;
+    Object.defineProperty(navigator, 'language', { configurable: true, get: function(){ return window.__dsClientLocale || ` + quoted + `; } });
+    Object.defineProperty(navigator, 'languages', { configurable: true, get: function(){ return [window.__dsClientLocale || ` + quoted + `]; } });
+    try { document.documentElement.lang = ` + quoted + `; } catch (e) {}
   } catch (e) {}
-})();` + dsChatShim
+})();`
+}
 
 type dsChatEvent struct {
 	event     string
@@ -211,6 +217,40 @@ type dsEngineHolder struct {
 
 var dsEngine = &dsEngineHolder{}
 
+var dsChatStopMu sync.Mutex
+var dsChatStopped = map[string]int64{}
+
+func markDsChatStopped(requestID string) {
+	dsChatStopMu.Lock()
+	now := time.Now().UnixMilli()
+	for id, at := range dsChatStopped {
+		if now-at > 10*60*1000 || len(dsChatStopped) > 512 {
+			delete(dsChatStopped, id)
+		}
+	}
+	dsChatStopped[requestID] = now
+	dsChatStopMu.Unlock()
+}
+
+func consumeDsChatStopped(requestID string) bool {
+	dsChatStopMu.Lock()
+	defer dsChatStopMu.Unlock()
+	if _, ok := dsChatStopped[requestID]; !ok {
+		return false
+	}
+	delete(dsChatStopped, requestID)
+	return true
+}
+
+func dsEngineCurrentWindow() *mygo.Window {
+	dsEngine.mu.Lock()
+	defer dsEngine.mu.Unlock()
+	if dsEngine.win == nil || dsEngine.win.IsDestroyed() {
+		return nil
+	}
+	return dsEngine.win
+}
+
 func (e *dsEngineHolder) ensureWindowLocked() (win *mygo.Window, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -229,8 +269,8 @@ func (e *dsEngineHolder) ensureWindowLocked() (win *mygo.Window, err error) {
 		DisableFocus: true,
 		URL:          dsChatBase + "/",
 		Page: mygo.PageOptions{
-			TrustedOrigins:       []string{dsChatBase, "https://bridge.localhost", "http://bridge.localhost"},
-			PreloadScript:        dsChatPreload,
+			TrustedOrigins:       []string{dsChatBase},
+			PreloadScript:        dsLocalePreloadScript(appLocaleTag()) + dsChatShim,
 			BackgroundThrottling: mygo.ThrottlingOff,
 			UserAgent:            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 deeplink-app",
 		},
@@ -240,14 +280,7 @@ func (e *dsEngineHolder) ensureWindowLocked() (win *mygo.Window, err error) {
 }
 
 func dsEngineLocaleBoot() string {
-	runtimeBridge.mu.Lock()
-	locale := runtimeBridge.locale
-	runtimeBridge.mu.Unlock()
-	lang := "zh-CN"
-	if strings.HasPrefix(strings.ToLower(locale), "en") {
-		lang = "en-US"
-	}
-	return "(function(){window.__dsClientLocale=" + strconv.Quote(lang) + ";})();"
+	return dsLocalePreloadScript(appLocaleTag())
 }
 
 func (e *dsEngineHolder) ensureScript(page *mygo.Page) error {
@@ -272,7 +305,7 @@ func (e *dsEngineHolder) ensureScript(page *mygo.Page) error {
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
-	inject := `(function(){` + dsEngineLocaleBoot() + dsChatPreload + "\n" + dsWebChatScript + `
+	inject := `(function(){` + dsEngineLocaleBoot() + dsChatShim + "\n" + dsWebChatScript + `
 		return typeof window.__dsWebChat === 'function';
 	})()`
 	ctx3, cancel3 := context.WithTimeout(context.Background(), 15*time.Second)
@@ -282,7 +315,7 @@ func (e *dsEngineHolder) ensureScript(page *mygo.Page) error {
 		return err
 	}
 	if ok, _ := val.(bool); !ok {
-		return fmt.Errorf("DS 网页引擎注入失败")
+		return fmt.Errorf("%s", appText("DS 网页引擎注入失败", "Failed to inject the DS web engine"))
 	}
 	return nil
 }
@@ -307,11 +340,11 @@ func (e *dsEngineHolder) evalEngine(jsExpr string, needScript bool) error {
 	defer e.mu.Unlock()
 	win, err := e.ensureWindowLocked()
 	if err != nil || win == nil || win.IsDestroyed() {
-		return fmt.Errorf("DS 网页引擎不可用")
+		return fmt.Errorf("%s", appText("DS 网页引擎不可用", "DS web engine is unavailable"))
 	}
 	page := win.Page()
 	if page == nil {
-		return fmt.Errorf("DS 网页引擎不可用")
+		return fmt.Errorf("%s", appText("DS 网页引擎不可用", "DS web engine is unavailable"))
 	}
 	if needScript {
 		if err := e.ensureScript(page); err != nil {
@@ -335,7 +368,7 @@ func dsJSONArg(v any) string {
 func (s *accountStore) DsChatStart(requestID, accountID, sessionID, prompt string, thinking, search bool, refFileIDs string) {
 	token := s.TokenFor(accountID)
 	if strings.TrimSpace(token) == "" {
-		enqueueDsChatEvent(dsChatEvent{"error", requestID, "DS 登录已失效，请在接口管理里重新登录", ""})
+		enqueueDsChatEvent(dsChatEvent{"error", requestID, appText("DS 登录已失效，请在接口管理里重新登录", "DS sign-in has expired. Please sign in again in Account management"), ""})
 		return
 	}
 	var refs any = []any{}
@@ -355,6 +388,9 @@ func (s *accountStore) DsChatStart(requestID, accountID, sessionID, prompt strin
 		"refFileIds": refs,
 	}
 	go func() {
+		if consumeDsChatStopped(requestID) {
+			return
+		}
 		js := "window.__dsWebChat && window.__dsWebChat(" + dsJSONArg(payload) + ")"
 		if err := dsEngine.evalEngine(js, true); err != nil {
 			enqueueDsChatEvent(dsChatEvent{"error", requestID, err.Error(), ""})
@@ -365,11 +401,11 @@ func (s *accountStore) DsChatStart(requestID, accountID, sessionID, prompt strin
 func (s *accountStore) DsChatRegenerate(requestID, accountID, sessionID, chatMessageID, parentMessageID string, thinking, search bool) {
 	token := s.TokenFor(accountID)
 	if strings.TrimSpace(token) == "" {
-		enqueueDsChatEvent(dsChatEvent{"error", requestID, "DS 登录已失效，请在接口管理里重新登录", ""})
+		enqueueDsChatEvent(dsChatEvent{"error", requestID, appText("DS 登录已失效，请在接口管理里重新登录", "DS sign-in has expired. Please sign in again in Account management"), ""})
 		return
 	}
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(chatMessageID) == "" {
-		enqueueDsChatEvent(dsChatEvent{"error", requestID, "没有可重新生成的回答", ""})
+		enqueueDsChatEvent(dsChatEvent{"error", requestID, appText("没有可重新生成的回答", "No answer available to regenerate"), ""})
 		return
 	}
 	var parent any
@@ -386,6 +422,9 @@ func (s *accountStore) DsChatRegenerate(requestID, accountID, sessionID, chatMes
 		"search":          search,
 	}
 	go func() {
+		if consumeDsChatStopped(requestID) {
+			return
+		}
 		js := "window.__dsWebRegenerate && window.__dsWebRegenerate(" + dsJSONArg(payload) + ")"
 		if err := dsEngine.evalEngine(js, true); err != nil {
 			enqueueDsChatEvent(dsChatEvent{"error", requestID, err.Error(), ""})
@@ -396,11 +435,11 @@ func (s *accountStore) DsChatRegenerate(requestID, accountID, sessionID, chatMes
 func (s *accountStore) DsChatEdit(requestID, accountID, sessionID, messageID, prompt string, thinking, search bool) {
 	token := s.TokenFor(accountID)
 	if strings.TrimSpace(token) == "" {
-		enqueueDsChatEvent(dsChatEvent{"error", requestID, "DS 登录已失效，请在接口管理里重新登录", ""})
+		enqueueDsChatEvent(dsChatEvent{"error", requestID, appText("DS 登录已失效，请在接口管理里重新登录", "DS sign-in has expired. Please sign in again in Account management"), ""})
 		return
 	}
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(messageID) == "" || strings.TrimSpace(prompt) == "" {
-		enqueueDsChatEvent(dsChatEvent{"error", requestID, "没有可修改的消息", ""})
+		enqueueDsChatEvent(dsChatEvent{"error", requestID, appText("没有可修改的消息", "No message available to edit"), ""})
 		return
 	}
 	payload := map[string]any{
@@ -413,6 +452,9 @@ func (s *accountStore) DsChatEdit(requestID, accountID, sessionID, messageID, pr
 		"search":        search,
 	}
 	go func() {
+		if consumeDsChatStopped(requestID) {
+			return
+		}
 		js := "window.__dsWebEdit && window.__dsWebEdit(" + dsJSONArg(payload) + ")"
 		if err := dsEngine.evalEngine(js, true); err != nil {
 			enqueueDsChatEvent(dsChatEvent{"error", requestID, err.Error(), ""})
@@ -423,7 +465,7 @@ func (s *accountStore) DsChatEdit(requestID, accountID, sessionID, messageID, pr
 func (s *accountStore) DsChatUpload(requestID, accountID, base64Data, name, mime string) {
 	token := s.TokenFor(accountID)
 	if strings.TrimSpace(token) == "" {
-		enqueueDsChatEvent(dsChatEvent{"uploadError", requestID, "DS 登录已失效，请在接口管理里重新登录", ""})
+		enqueueDsChatEvent(dsChatEvent{"uploadError", requestID, appText("DS 登录已失效，请在接口管理里重新登录", "DS sign-in has expired. Please sign in again in Account management"), ""})
 		return
 	}
 	payload := map[string]any{
@@ -434,6 +476,9 @@ func (s *accountStore) DsChatUpload(requestID, accountID, base64Data, name, mime
 		"mime":      mime,
 	}
 	go func() {
+		if consumeDsChatStopped(requestID) {
+			return
+		}
 		js := "window.__dsWebUpload && window.__dsWebUpload(" + dsJSONArg(payload) + ")"
 		if err := dsEngine.evalEngine(js, true); err != nil {
 			enqueueDsChatEvent(dsChatEvent{"uploadError", requestID, err.Error(), ""})
@@ -442,19 +487,97 @@ func (s *accountStore) DsChatUpload(requestID, accountID, base64Data, name, mime
 }
 
 func (s *accountStore) DsChatStop(requestID string) {
+	markDsChatStopped(requestID)
 	go func() {
 		js := "window.__dsWebChatStop && window.__dsWebChatStop(" + dsJSONArg(requestID) + ")"
 		_ = dsEngine.evalEngine(js, false)
 	}()
 }
 
+func isSafeDialIP(ip net.IP) bool {
+	if ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		// 100.64.0.0/10 CGNAT（含部分云元数据地址）
+		if v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeDownloadURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return false
+	}
+	ips, err := net.LookupIP(host)
+	if err != nil || len(ips) == 0 {
+		return false
+	}
+	for _, ip := range ips {
+		if !isSafeDialIP(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+func safeDownloadClient() *http.Client {
+	dialer := &net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second}
+	transport := &http.Transport{
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		IdleConnTimeout:       60 * time.Second,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.LookupIP(host)
+			if err != nil || len(ips) == 0 {
+				return nil, fmt.Errorf("resolve failed")
+			}
+			for _, ip := range ips {
+				if !isSafeDialIP(ip) {
+					continue
+				}
+				return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			}
+			return nil, fmt.Errorf("blocked address")
+		},
+	}
+	return &http.Client{
+		Timeout:   60 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("too many redirects")
+			}
+			if !isSafeDownloadURL(req.URL.String()) {
+				return fmt.Errorf("unsafe redirect")
+			}
+			return nil
+		},
+	}
+}
+
 func (s *accountStore) DsChatDownload(urlStr, requestID string) {
 	if strings.TrimSpace(urlStr) == "" {
-		enqueueDsChatEvent(dsChatEvent{"downloadError", requestID, "附件地址为空", ""})
+		enqueueDsChatEvent(dsChatEvent{"downloadError", requestID, appText("附件地址为空", "Attachment URL is empty"), ""})
+		return
+	}
+	if !isSafeDownloadURL(urlStr) {
+		enqueueDsChatEvent(dsChatEvent{"downloadError", requestID, appText("附件地址无效", "Invalid attachment URL"), ""})
 		return
 	}
 	go func() {
-		client := &http.Client{Timeout: 60 * time.Second}
+		client := safeDownloadClient()
 		req, err := http.NewRequest("GET", urlStr, nil)
 		if err != nil {
 			enqueueDsChatEvent(dsChatEvent{"downloadError", requestID, err.Error(), ""})
@@ -474,11 +597,11 @@ func (s *accountStore) DsChatDownload(urlStr, requestID string) {
 		const maxSize = 24 * 1024 * 1024
 		data, err := io.ReadAll(io.LimitReader(resp.Body, maxSize+1))
 		if err != nil {
-			enqueueDsChatEvent(dsChatEvent{"downloadError", requestID, "读取附件失败", ""})
+			enqueueDsChatEvent(dsChatEvent{"downloadError", requestID, appText("读取附件失败", "Failed to read attachment"), ""})
 			return
 		}
 		if len(data) > maxSize {
-			enqueueDsChatEvent(dsChatEvent{"downloadError", requestID, "附件过大", ""})
+			enqueueDsChatEvent(dsChatEvent{"downloadError", requestID, appText("附件过大", "Attachment too large"), ""})
 			return
 		}
 		mime := resp.Header.Get("Content-Type")

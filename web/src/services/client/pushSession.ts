@@ -44,17 +44,20 @@ const fileBlob = async (file: UserMessage['files'][number]): Promise<Blob | null
  */
 const attachUploadedFiles = async (
   session: Session,
-  missing: { count: number }
+  missing: { count: number },
+  signal?: AbortSignal
 ): Promise<Session> => {
   const uploaded = new Map<string, { id: string; name?: string; mime?: string; size?: number }>()
   const messages = []
   for (const message of session.messages) {
+    signal?.throwIfAborted()
     if (message.role !== 'user') {
       messages.push(message)
       continue
     }
     const files = []
     for (const file of message.files) {
+      signal?.throwIfAborted()
       const cached = uploaded.get(file.id)
       if (cached) {
         files.push({
@@ -76,7 +79,8 @@ const attachUploadedFiles = async (
         const result = await uploadClientAttachment(
           new File([blob], file.name || 'file', {
             type: file.mimeType || blob.type || 'application/octet-stream',
-          })
+          }),
+          { signal }
         )
         uploaded.set(file.id, result)
         files.push({
@@ -104,12 +108,15 @@ const attachUploadedFiles = async (
  */
 export const pushLocalSessionsToRelay = async (
   source: string,
-  sessionIds: string[]
+  sessionIds: string[],
+  options: { signal?: AbortSignal } = {}
 ): Promise<PushResult> => {
+  const { signal } = options
   const missing = { count: 0 }
   const sessions = []
 
   for (const id of sessionIds) {
+    signal?.throwIfAborted()
     let session: Session | null = null
     try {
       session = await readSession(source, id)
@@ -121,7 +128,8 @@ export const pushLocalSessionsToRelay = async (
     }
     // 先转本地规范：统一 blocks / files / status，丢掉来源标记和临时字段
     const normalized = normalizeLocalSession(session, { dropSource: true })
-    const withFiles = await attachUploadedFiles(normalized, missing)
+    signal?.throwIfAborted()
+    const withFiles = await attachUploadedFiles(normalized, missing, signal)
     const wire = toWireSession(withFiles)
     if (wire.messages.length === 0) {
       continue
@@ -138,6 +146,7 @@ export const pushLocalSessionsToRelay = async (
     }
   }
 
+  signal?.throwIfAborted()
   const result = await clientRequest<{
     created: number
     updated: number
@@ -148,6 +157,7 @@ export const pushLocalSessionsToRelay = async (
     method: 'POST',
     body: JSON.stringify({ source: 'relay', onConflict: 'overwrite', sessions }),
     timeoutMs: 120000,
+    signal,
   })
 
   const missingFiles =

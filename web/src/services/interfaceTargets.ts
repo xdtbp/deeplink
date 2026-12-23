@@ -7,6 +7,7 @@ import {
   type InterfaceRef,
   type ServiceKind,
 } from './relay.js'
+import { translate } from '../i18n/index.js'
 import { getActiveLocalAccount, listLocalAccounts } from './localAccounts.js'
 import { isDsSource } from './client/dsWeb.js'
 import { useSources } from './client/sources.js'
@@ -150,12 +151,12 @@ export const authForInterface = async (
   style: 'anthropic' | 'bearer'
 ): Promise<{ base: string | null; headers: Record<string, string> }> => {
   if (ref.kind === 'local') {
-    throw new Error('本地 ASR 不走网络接口')
+    throw new Error(translate('interfaceLocalAsrNoNetwork'))
   }
   if (ref.kind === 'relay') {
     const server = useRelay.getState().servers.find((item) => item.id === ref.id)
     if (!server) {
-      throw new Error('中继服务器不存在')
+      throw new Error(translate('relayServerNotFound'))
     }
     const ready = await ensureRelayToken(server)
     return {
@@ -165,16 +166,16 @@ export const authForInterface = async (
   }
   const account = listLocalAccounts().find((item) => item.id === ref.id)
   if (!account || account.enabled === false) {
-    throw new Error('接口账号不可用')
+    throw new Error(translate('interfaceAccountUnavailable'))
   }
   if (ref.kind === 'dsh') {
     if (!account.token) {
-      throw new Error('DSH 账号未登录')
+      throw new Error(translate('dshAccountNotSignedIn'))
     }
     return { base: null, headers: { 'x-dsh-auth-token': account.token } }
   }
   if (!account.key) {
-    throw new Error('API Key 为空')
+    throw new Error(translate('apiKeyEmpty'))
   }
   const base = account.baseUrl ? account.baseUrl.trim().replace(/\/+$/, '') : null
   return {
