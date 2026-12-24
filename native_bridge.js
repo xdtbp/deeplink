@@ -219,7 +219,7 @@
   var lastImeAnchorSig = "";
 
   var app = window.AndroidApp || (window.AndroidApp = {});
-  app.version = function () { return "2.0.3"; };
+  app.version = function () { return call("app.version"); };
   app.safeArea = function () { return call("app.safeArea"); };
   app.renderShareImage = function (payload, requestId) {
     var data = String(payload || "");
@@ -482,6 +482,7 @@
 
   window.AndroidDsChat = window.AndroidDsChat || {};
   var chat = window.AndroidDsChat;
+  chat.prewarm = function (accountId) { return call("dschat.prewarm", [accountId || ""]); };
   chat.start = function (accountId, sessionId, prompt, thinking, search, refFileIds, requestId) {
     return call("dschat.start", [accountId, sessionId || "", prompt || "", !!thinking, !!search, refFileIds || "[]", requestId || ""]);
   };
@@ -512,9 +513,6 @@
   chat.stop = function (requestId) {
     return call("dschat.stop", [requestId || ""]);
   };
-  chat.prewarm = function () {
-    try { return call("dschat.prewarm"); } catch (e) { return false; }
-  };
 
-  console.log("MYGO_BRIDGE_READY", call("ping"));
+  console.log("MYGO_BRIDGE_READY");
 })();

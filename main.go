@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +24,78 @@ var bridgeScript string
 var nativeBridgeMu sync.Mutex
 var appWindow *mygo.Window
 var evalMu sync.Mutex
+
+var webRecoveryMu sync.Mutex
+var webRecoveryPending bool
+var webRecoveryTimer *time.Timer
+var webRecoveryTimes []time.Time
+
+func requestWebPageRecovery(reason string) {
+	nativeLogf("webview", "render process gone reason=%s", reason)
+	webRecoveryMu.Lock()
+	webRecoveryPending = true
+	webRecoveryMu.Unlock()
+	scheduleWebPageRecovery()
+}
+
+func recoverWebPageIfPending() {
+	webRecoveryMu.Lock()
+	pending := webRecoveryPending
+	webRecoveryMu.Unlock()
+	if pending {
+		scheduleWebPageRecovery()
+	}
+}
+
+func scheduleWebPageRecovery() {
+	if !runtimeBridge.updateIsForeground() {
+		return
+	}
+	webRecoveryMu.Lock()
+	if !webRecoveryPending || webRecoveryTimer != nil {
+		webRecoveryMu.Unlock()
+		return
+	}
+	now := time.Now()
+	recent := webRecoveryTimes[:0]
+	for _, at := range webRecoveryTimes {
+		if now.Sub(at) < 30*time.Second {
+			recent = append(recent, at)
+		}
+	}
+	webRecoveryTimes = recent
+	if len(webRecoveryTimes) >= 3 {
+		webRecoveryPending = false
+		webRecoveryMu.Unlock()
+		nativeLogf("webview", "render process gone repeatedly; skip reload")
+		return
+	}
+	webRecoveryTimes = append(webRecoveryTimes, now)
+	webRecoveryTimer = time.AfterFunc(120*time.Millisecond, func() {
+		webRecoveryMu.Lock()
+		if !runtimeBridge.updateIsForeground() {
+			webRecoveryTimer = nil
+			webRecoveryMu.Unlock()
+			return
+		}
+		pending := webRecoveryPending
+		webRecoveryPending = false
+		webRecoveryTimer = nil
+		webRecoveryMu.Unlock()
+		if !pending {
+			return
+		}
+		win := appWindow
+		if win == nil || win.IsDestroyed() {
+			return
+		}
+		if page := win.Page(); page != nil {
+			nativeLogf("webview", "reloading page after render process loss")
+			page.Reload()
+		}
+	})
+	webRecoveryMu.Unlock()
+}
 
 func evalBridgeJS(code string) {
 	evalMu.Lock()
@@ -190,7 +263,7 @@ func nativeBridgeDispatch(method string, args []json.RawMessage) (any, error) {
 	case "ping":
 		return "pong", nil
 	case "app.version":
-		return "2.0.3", nil
+		return "2.0.5", nil
 	case "app.safeArea":
 		return runtimeBridge.AppSafeArea(), nil
 	case "app.setEventMode":
@@ -249,6 +322,9 @@ func nativeBridgeDispatch(method string, args []json.RawMessage) (any, error) {
 	case "accounts.loginDs":
 		go accounts.LoginDs(bridgeStr(args, 0))
 		return true, nil
+	case "dschat.prewarm":
+		go accounts.DsChatPrewarm(bridgeStr(args, 0))
+		return true, nil
 	case "dschat.start":
 		go accounts.DsChatStart(bridgeStr(args, 6), bridgeStr(args, 0), bridgeStr(args, 1), bridgeStr(args, 2), bridgeBool(args, 3), bridgeBool(args, 4), bridgeStr(args, 5))
 		return true, nil
@@ -274,9 +350,6 @@ func nativeBridgeDispatch(method string, args []json.RawMessage) (any, error) {
 		return true, nil
 	case "dschat.stop":
 		go accounts.DsChatStop(bridgeStr(args, 0))
-		return true, nil
-	case "dschat.prewarm":
-		go accounts.DsChatPrewarm()
 		return true, nil
 	case "app.haptic":
 		return runtimeBridge.AppHaptic(), nil
@@ -606,10 +679,6 @@ func appRequestAllowed(r *http.Request) bool {
 	return origin == "" || appOriginAllowed(origin)
 }
 
-func dsEngineRequestAllowed(r *http.Request) bool {
-	return mygo.CallerWindow(r.Context()) == dsEngineCurrentWindow()
-}
-
 func setAllowedCORS(w http.ResponseWriter, r *http.Request, allow func(string) bool) {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" || origin == "null" || !allow(origin) {
@@ -623,11 +692,7 @@ func setAllowedCORS(w http.ResponseWriter, r *http.Request, allow func(string) b
 
 func serveNativeBridge(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodOptions {
-		if r.URL.Path == "/dschat" {
-			setAllowedCORS(w, r, func(o string) bool { return o == dsChatBase })
-		} else {
-			setAllowedCORS(w, r, appOriginAllowed)
-		}
+		setAllowedCORS(w, r, appOriginAllowed)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -647,24 +712,6 @@ func serveNativeBridge(w http.ResponseWriter, r *http.Request) {
 	case "/bridge.js":
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		_, _ = io.WriteString(w, bridgeScript)
-	case "/dschat":
-		if !dsEngineRequestAllowed(r) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		if origin := requestOrigin(r); origin != "" && origin != dsChatBase {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		setAllowedCORS(w, r, func(o string) bool { return o == dsChatBase })
-		q := r.URL.Query()
-		enqueueDsChatEvent(dsChatEvent{
-			event:     q.Get("e"),
-			requestID: q.Get("r"),
-			a:         q.Get("a"),
-			b:         q.Get("b"),
-		})
-		w.WriteHeader(http.StatusNoContent)
 	case "/call":
 		if !appRequestAllowed(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
@@ -758,11 +805,6 @@ func serveNativeBridge(w http.ResponseWriter, r *http.Request) {
 }
 
 type NativeBridge struct{}
-
-func (NativeBridge) DsChatEvent(event, requestID, a, b string) bool {
-	enqueueDsChatEvent(dsChatEvent{event: event, requestID: requestID, a: a, b: b})
-	return true
-}
 
 type nativeOrderedState struct {
 	mu    sync.Mutex
@@ -907,9 +949,6 @@ func setupBridgeMethodGuard() {
 		if caller != nil && caller == appWindow {
 			return next(ctx)
 		}
-		if call.Method == "NativeBridge.DsChatEvent" && caller != nil && caller == dsEngineCurrentWindow() {
-			return next(ctx)
-		}
 		return nil, fmt.Errorf("method %s is not allowed from this page", call.Method)
 	})
 }
@@ -920,6 +959,10 @@ func main() {
 	go dsChatEventLoop()
 	mygo.App.OnOpenFile(handleIncomingFile)
 	mygo.App.OnOpenShare(handleIncomingShare)
+	mygo.App.OnMemoryWarning(func() {
+		emitNativeCall("__dsMemoryTrim", map[string]any{})
+		go debug.FreeOSMemory()
+	})
 	_ = mygo.Protocol.HandleFunc("bridge", serveNativeBridge)
 	setupNativePluginEvents()
 	runtimeBridge.loadSettings()
@@ -929,7 +972,7 @@ func main() {
 		previewCleanupOrphans()
 	}()
 	go migrateLegacyAsrModels()
-	nativeLogf("app", "DeepLink Go bridge starting version=2.0.3")
+	nativeLogf("app", "DeepLink Go bridge starting version=2.0.5")
 	mygo.App.WhenReady(func() {
 		syncNativeLocale()
 		pageOpts := mygo.PageOptions{}
@@ -958,6 +1001,7 @@ func main() {
 			Page:            pageOpts,
 		})
 		if page := appWindow.Page(); page != nil {
+			page.OnRenderProcessGone(requestWebPageRecovery)
 			page.OnWillNavigate(func(e *mygo.NavigateEvent) {
 				if strings.HasPrefix(e.URL, "https://mygo.localhost/") ||
 					strings.HasPrefix(e.URL, "http://mygo.localhost/") ||

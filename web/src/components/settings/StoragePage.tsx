@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { useTranslate } from '../../i18n/index.js'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
+import clsx from 'clsx'
+import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import {
   clearCachedFiles,
-  clearLocalChatData,
+  clearLocalChatRecords,
+  clearLocalOnlyFiles,
   estimateStorage,
   type StorageUsage,
 } from '../../services/chat/db.js'
-import { clearLocalChatMemory } from '../../services/chat/store.js'
+import { clearLocalChatMemory, dropLocalFilesFromMemory } from '../../services/chat/store.js'
 import {
   clearNativeTempCache,
   clearNativeWebCache,
@@ -15,9 +18,10 @@ import {
   type NativeStorage,
 } from '../../services/nativeStorage.js'
 import { clearLocalAsrModels } from '../../services/localAsr.js'
+import { IconCheckOutline16 } from '../base/icons.js'
 import { showToast } from '../base/toastState.js'
 import { SubPage } from './RelayPages.js'
-import styles from './Settings.module.css'
+import styles from './StoragePage.module.css'
 
 const UNITS = ['B', 'KB', 'MB', 'GB', 'TB']
 
@@ -27,28 +31,167 @@ const formatBytes = (bytes: number): string => {
   }
   let value = bytes
   let unit = 0
-  while (value >= 1024 && unit < UNITS.length - 1) {
-    value /= 1024
+  while (value >= 1000 && unit < UNITS.length - 1) {
+    value /= 1000
     unit += 1
   }
-  return `${unit === 0 || value >= 100 ? Math.round(value) : value.toFixed(1)} ${UNITS[unit]}`
+  if (unit === 0) {
+    return `${Math.round(value)} B`
+  }
+  const digits = value >= 100 ? 1 : 2
+  const text = value.toFixed(digits).replace(/\.?0+$/, '')
+  return `${text} ${UNITS[unit]}`
 }
 
-/** 比例条：聊天正文 / 附件缓存各一条 */
-const Bar = ({ ratio, tone }: { ratio: number; tone: 'brand' | 'cache' }) => (
-  <div className={styles.storageBar}>
-    <span
-      className={`${styles.storageBarFill} ${styles[`storageBar_${tone}`]}`}
-      style={{ width: `${Math.max(2, Math.min(100, ratio * 100))}%` }}
-    />
-  </div>
-)
+type CategoryKey =
+  | 'chats'
+  | 'localFiles'
+  | 'downloadable'
+  | 'temp'
+  | 'software'
+  | 'models'
+  | 'other'
 
-/**
- * 存储分析：只看本机。
- * 本机占用来自 `navigator.storage.estimate()` 与本地 IndexedDB 统计，
- * 保留清理缓存 / 清空本地两个动作。
- */
+type Category = {
+  key: CategoryKey
+  label: string
+  hint: string
+  size: number
+  color: string
+  cleanable: boolean
+  danger?: boolean
+}
+
+const buildCategories = (
+  usage: StorageUsage | null,
+  native: NativeStorage | null,
+  t: (key: TranslationKey, params?: Record<string, string | number>) => string
+): Category[] => {
+  const chats = usage?.sessions ?? 0
+  const localFiles = usage?.localFiles ?? 0
+  const downloadable = usage?.cachedFiles ?? 0
+  const appSize = native?.appSize ?? 0
+  const nativeSoftware = native ? Math.max(0, native.software - appSize) : 0
+  const models = native?.asr ?? 0
+  const hasSystemStats = Boolean(native && native.systemData >= 0 && native.systemCache >= 0)
+  const temp = hasSystemStats && native ? native.systemCache : (native?.tempCache ?? 0)
+  const other = hasSystemStats && native
+    ? Math.max(0, native.systemData - nativeSoftware - models - chats - localFiles - downloadable)
+    : native
+      ? native.other +
+        Math.max(0, native.webviewData - native.webviewCache - chats - localFiles - downloadable)
+      : 0
+  return [
+    {
+      key: 'chats',
+      label: t('storageLocalChats'),
+      hint: t('storageLocalChatsHint'),
+      size: chats,
+      color: '#4f7cff',
+      cleanable: true,
+      danger: true,
+    },
+    {
+      key: 'localFiles',
+      label: t('storageLocalFiles'),
+      hint: t('storageLocalFilesHint'),
+      size: localFiles,
+      color: '#f59e0b',
+      cleanable: true,
+      danger: true,
+    },
+    {
+      key: 'downloadable',
+      label: t('storageDownloadableFiles'),
+      hint: t('storageDownloadableFilesHint'),
+      size: downloadable,
+      color: '#10b981',
+      cleanable: true,
+    },
+    {
+      key: 'temp',
+      label: t('storageTempCache'),
+      hint: t('storageTempCacheHint'),
+      size: temp,
+      color: '#8b5cf6',
+      cleanable: true,
+    },
+    {
+      key: 'software',
+      label: t('storageSoftwareData'),
+      hint: native
+        ? t('storageSoftwareDataHint', { app: formatBytes(appSize) })
+        : t('storageSoftwareDataHint', { app: formatBytes(0) }),
+      size: appSize + nativeSoftware,
+      color: '#64748b',
+      cleanable: false,
+    },
+    {
+      key: 'models',
+      label: t('storageAsrModels'),
+      hint: t('storageAsrModelsHint'),
+      size: models,
+      color: '#ec4899',
+      cleanable: true,
+    },
+    {
+      key: 'other',
+      label: t('storageOtherData'),
+      hint: t('storageOtherDataHint'),
+      size: other,
+      color: '#94a3b8',
+      cleanable: false,
+    },
+  ]
+}
+
+const RingChart = ({
+  items,
+  total,
+  totalLabel,
+}: {
+  items: Category[]
+  total: number
+  totalLabel: string
+}) => {
+  const radius = 42
+  const circumference = 2 * Math.PI * radius
+  let offset = 0
+  const segments = items
+    .filter((item) => item.size > 0)
+    .map((item) => {
+      const length = total > 0 ? (item.size / total) * circumference : 0
+      const segment = (
+        <circle
+          key={item.key}
+          cx="60"
+          cy="60"
+          r={radius}
+          fill="none"
+          stroke={item.color}
+          strokeWidth="14"
+          strokeDasharray={`${length} ${circumference - length}`}
+          strokeDashoffset={-offset}
+          transform="rotate(-90 60 60)"
+        />
+      )
+      offset += length
+      return segment
+    })
+  return (
+    <div className={styles.ringWrap}>
+      <svg className={styles.ring} viewBox="0 0 120 120" aria-hidden>
+        <circle cx="60" cy="60" r={radius} fill="none" stroke="var(--dsw-alias-border-l2)" strokeWidth="14" />
+        {segments}
+      </svg>
+      <div className={styles.ringCenter}>
+        <strong>{formatBytes(total)}</strong>
+        <span>{totalLabel}</span>
+      </div>
+    </div>
+  )
+}
+
 export const StoragePage = ({
   onBack,
   closing,
@@ -60,330 +203,266 @@ export const StoragePage = ({
 }) => {
   const t = useTranslate()
   const [usage, setUsage] = useState<StorageUsage | null>(null)
-  const [quota, setQuota] = useState<{ usage: number; quota: number } | null>(null)
   const [native, setNative] = useState<NativeStorage | null>(null)
-  const [busy, setBusy] = useState<'cache' | 'local' | 'web' | 'temp' | 'asr' | null>(null)
-  const confirmRef = useRef<{
-    kind: 'cache' | 'local' | 'web' | 'temp' | 'asr' | null
-    timer: number | null
-  }>({
-    kind: null,
-    timer: null,
-  })
-  const [confirming, setConfirming] = useState<'cache' | 'local' | 'web' | 'temp' | 'asr' | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [selected, setSelected] = useState<Set<CategoryKey>>(() => new Set())
+  const [confirmOpen, setConfirmOpen] = useState(false)
 
   const loadDevice = useCallback(async () => {
-    const local = await estimateStorage()
+    const [local, device] = await Promise.all([
+      estimateStorage().catch(() => null),
+      nativeStorageSupported() ? readNativeStorage().catch(() => null) : Promise.resolve(null),
+    ])
     setUsage(local)
-    if (nativeStorageSupported()) {
-      setNative(await readNativeStorage())
-    }
-    try {
-      if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
-        const estimate = await navigator.storage.estimate()
-        setQuota({ usage: estimate.usage ?? 0, quota: estimate.quota ?? 0 })
-      }
-    } catch {
-      setQuota(null)
-    }
+    setNative(device)
+    setLoading(false)
+    return { local, device }
   }, [])
 
   useEffect(() => {
     void loadDevice()
   }, [loadDevice])
 
-  useEffect(
-    () => () => {
-      if (confirmRef.current.timer) {
-        window.clearTimeout(confirmRef.current.timer)
-        confirmRef.current.timer = null
-      }
-    },
-    []
+  const categories = useMemo(() => buildCategories(usage, native, t), [usage, native, t])
+  const total = useMemo(() => categories.reduce((sum, item) => sum + item.size, 0), [categories])
+  const selectedItems = useMemo(
+    () => categories.filter((item) => selected.has(item.key)),
+    [categories, selected]
   )
-
-  // 本机两档：聊天正文 / 附件原件与缓存
-  const localBytes = usage?.sessions ?? 0
-  const attachBytes = usage ? usage.localFiles + usage.cachedFiles : 0
-  const deviceTotal = localBytes + attachBytes
-  const webCacheBytes = native?.cache ?? 0
-  const tempCacheBytes = native?.tempCache ?? 0
-  const asrBytes = native?.asr ?? 0
-  const otherBytes = Math.max(
-    0,
-    (native?.total ?? deviceTotal) - localBytes - attachBytes - webCacheBytes - tempCacheBytes - asrBytes
+  const selectedBytes = useMemo(
+    () => selectedItems.reduce((sum, item) => sum + item.size, 0),
+    [selectedItems]
   )
+  const needsConfirm = selected.has('chats') || selected.has('localFiles')
 
-  /** 危险操作要连点两次：第一次变成「再点一次确认」，3 秒后自动复原 */
-  const armConfirm = (kind: 'cache' | 'local' | 'web' | 'temp' | 'asr') => {
-    if (confirmRef.current.timer) {
-      window.clearTimeout(confirmRef.current.timer)
-    }
-    confirmRef.current.kind = kind
-    setConfirming(kind)
-    confirmRef.current.timer = window.setTimeout(() => {
-      confirmRef.current.kind = null
-      setConfirming(null)
-    }, 3000)
-  }
-
-  const clearCache = async () => {
-    if (confirmRef.current.kind !== 'cache') {
-      armConfirm('cache')
+  const toggle = (item: Category) => {
+    if (busy || !item.cleanable) {
       return
     }
-    setConfirming(null)
-    confirmRef.current.kind = null
-    if (attachBytes === 0) {
-      showToast({ key: 'storageCacheEmpty' })
-      return
-    }
-    setBusy('cache')
-    try {
-      const result = await clearCachedFiles()
-      await loadDevice()
-      showToast({ key: 'storageClearCacheDone', params: { size: formatBytes(result.bytes) } })
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  const clearWeb = async () => {
-    if (confirmRef.current.kind !== 'web') {
-      armConfirm('web')
-      return
-    }
-    setConfirming(null)
-    confirmRef.current.kind = null
-    setBusy('web')
-    try {
-      const result = await clearNativeWebCache()
-      await loadDevice()
-      if (!result) {
-        showToast({ key: 'storageClearWebCacheFailed' })
-      } else if (result.cache > 64 * 1024) {
-        showToast({
-          key: 'storageClearWebCachePartial',
-          params: { size: formatBytes(result.freed), remain: formatBytes(result.cache) },
-        })
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(item.key)) {
+        next.delete(item.key)
       } else {
-        showToast({ key: 'storageClearWebCacheDone' })
+        next.add(item.key)
       }
-    } finally {
-      setBusy(null)
-    }
+      return next
+    })
   }
 
-  const clearTemp = async () => {
-    if (confirmRef.current.kind !== 'temp') {
-      armConfirm('temp')
+  const runClean = async () => {
+    if (busy || selected.size === 0) {
       return
     }
-    setConfirming(null)
-    confirmRef.current.kind = null
-    if (!native?.tempCache) {
-      showToast({ key: 'storageCacheEmpty' })
-      return
-    }
-    setBusy('temp')
+    const keys = new Set(selected)
+    setConfirmOpen(false)
+    const planned = new Map(selectedItems.map((item) => [item.key, item.size]))
+    let freed = 0
+    setBusy(true)
     try {
-      const result = await clearNativeTempCache()
-      await loadDevice()
-      if (!result) {
-        showToast({ key: 'storageClearTempCacheFailed' })
-      } else if (result.tempCache > 64 * 1024) {
-        showToast({
-          key: 'storageClearTempCachePartial',
-          params: { size: formatBytes(result.freed), remain: formatBytes(result.tempCache) },
-        })
-      } else {
-        showToast({ key: 'storageClearTempCacheDone' })
+      if (keys.has('chats')) {
+        clearLocalChatMemory()
+        await clearLocalChatRecords()
+        freed += planned.get('chats') ?? 0
       }
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  const clearAsr = async () => {
-    if (confirmRef.current.kind !== 'asr') {
-      armConfirm('asr')
-      return
-    }
-    setConfirming(null)
-    confirmRef.current.kind = null
-    if (!native?.asr) {
-      showToast({ key: 'storageAsrEmpty' })
-      return
-    }
-    setBusy('asr')
-    try {
-      const freed = clearLocalAsrModels()
-      await new Promise((resolve) => window.setTimeout(resolve, 300))
+      if (keys.has('localFiles')) {
+        const result = await clearLocalOnlyFiles()
+        dropLocalFilesFromMemory(result.ids)
+        freed += result.bytes
+      }
+      if (keys.has('downloadable')) {
+        const result = await clearCachedFiles()
+        freed += result.bytes
+      }
+      if (keys.has('temp')) {
+        const [web, temp] = await Promise.all([clearNativeWebCache(), clearNativeTempCache()])
+        freed += (web?.freed ?? 0) + (temp?.freed ?? 0)
+      }
+      if (keys.has('models')) {
+        const cleared = Number(clearLocalAsrModels())
+        await new Promise((resolve) => window.setTimeout(resolve, 300))
+        freed += cleared > 0 ? cleared : (planned.get('models') ?? 0)
+      }
       await loadDevice()
+      setSelected(new Set())
       showToast({
-        key: 'storageClearAsrDone',
-        params: { size: formatBytes(freed || native.asr) },
+        key: 'storageCleanDone',
+        params: { size: formatBytes(freed) },
       })
+    } catch {
+      await loadDevice().catch(() => undefined)
+      showToast({ key: 'storageCleanFailed', type: 'error' })
     } finally {
-      setBusy(null)
+      setBusy(false)
     }
   }
 
-  const clearLocal = async () => {
-    if (confirmRef.current.kind !== 'local') {
-      armConfirm('local')
+  const onCleanClick = () => {
+    if (busy || selected.size === 0) {
       return
     }
-    setConfirming(null)
-    confirmRef.current.kind = null
-    setBusy('local')
-    try {
-      clearLocalChatMemory()
-      await clearLocalChatData()
-      await loadDevice()
-      showToast({ key: 'storageClearLocalDone' })
-    } finally {
-      setBusy(null)
+    if (needsConfirm) {
+      setConfirmOpen(true)
+      return
     }
+    void runClean()
   }
 
   return (
-    <SubPage title={t('settingsStorageUsage')} onBack={onBack} closing={closing} zIndex={zIndex}>
-      <div className={styles.subPageList}>
-        {/* 本机占用：合并成一个总计，下面只保留内容分类 */}
-        <div className={styles.storageSection}>
-          <div className={styles.storageHead}>
-            <span>{native ? t('storageAndroidTotal') : t('settingsStorageDevice')}</span>
-            <strong>{usage ? formatBytes(native?.total ?? deviceTotal) : '…'}</strong>
-          </div>
-          {quota && quota.quota > 0 ? (
-            <div className={styles.storageSub}>
-              {t('settingsStorageDeviceQuota', {
-                usage: formatBytes(quota.usage),
-                quota: formatBytes(quota.quota),
-              })}
-            </div>
-          ) : null}
-          <div className={styles.storageSub}>
-            {native ? t('storageAndroidTotalHint') : t('settingsStorageDeviceNote')}
-          </div>
-
-          <div className={styles.storageMetric}>
-            <div className={styles.storageMetricHead}>
-              <span>{t('storageChatData')}</span>
-              <b>{usage ? formatBytes(localBytes) : '…'}</b>
-            </div>
-            <Bar ratio={localBytes / Math.max(deviceTotal, 1)} tone="brand" />
-            <div className={styles.storageSub}>
-              {usage ? t('storageSessionCount', { count: String(usage.sessionCount) }) : ''}
-            </div>
-          </div>
-
-          <div className={styles.storageMetric}>
-            <div className={styles.storageMetricHead}>
-              <span>{t('storageAttachments')}</span>
-              <b>{usage ? formatBytes(attachBytes) : '…'}</b>
-            </div>
-            <Bar ratio={attachBytes / Math.max(deviceTotal, 1)} tone="cache" />
-            <div className={styles.storageSub}>
-              {usage ? t('storageFileCount', { count: String(usage.fileCount) }) : ''}
-            </div>
-            <div className={styles.storageSub}>{t('storageClearCacheHint')}</div>
-            <button
-              type="button"
-              className={styles.storageAction}
-              disabled={busy !== null}
-              onClick={() => void clearCache()}
-            >
-              {confirming === 'cache' ? t('storageConfirm') : t('storageClearAttachments')}
-              <span>{t('storageRun')}</span>
-            </button>
-          </div>
-
+    <SubPage
+      title={t('settingsStorageUsage')}
+      onBack={onBack}
+      closing={closing}
+      zIndex={zIndex}
+    >
+      <div className={styles.page}>
+        <div className={styles.chartCard}>
+          <RingChart items={categories} total={total} totalLabel={t('storageTotalLabel')} />
           {native ? (
-            <div className={styles.storageMetric}>
-              <div className={styles.storageMetricHead}>
-                <span>{t('storageWebCache')}</span>
-                <b>{formatBytes(native.cache)}</b>
-              </div>
-              <div className={styles.storageSub}>{t('storageWebCacheHint')}</div>
-              <button
-                type="button"
-                className={styles.storageAction}
-                disabled={busy !== null}
-                onClick={() => void clearWeb()}
+            <div className={styles.metaRow}>
+              <span>
+                {t('storageAppSize')} <b>{formatBytes(native.appSize)}</b>
+              </span>
+              <span>
+                {t('storageUserData')}{' '}
+                <b>
+                  {formatBytes(
+                    native.systemData >= 0
+                      ? native.systemData
+                      : Math.max(0, native.userData - native.tempCache)
+                  )}
+                </b>
+              </span>
+            </div>
+          ) : null}
+        </div>
+        <div className={styles.list}>
+          {categories.map((item) => {
+            const checked = selected.has(item.key)
+            const selectable = item.cleanable && !busy
+            return (
+              <div
+                key={item.key}
+                role={item.cleanable ? 'checkbox' : undefined}
+                aria-checked={item.cleanable ? checked : undefined}
+                aria-disabled={item.cleanable ? !selectable : undefined}
+                aria-label={item.label}
+                tabIndex={selectable ? 0 : -1}
+                className={clsx(
+                  styles.row,
+                  checked && styles.rowSelected,
+                  !item.cleanable && styles.rowStatic,
+                  item.cleanable && !selectable && styles.rowDisabled
+                )}
+                onClick={() => {
+                  if (item.cleanable) {
+                    toggle(item)
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (!item.cleanable) {
+                    return
+                  }
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault()
+                    toggle(item)
+                  }
+                }}
               >
-                {confirming === 'web' ? t('storageConfirm') : t('storageClearWebCache')}
-                <span>{t('storageRun')}</span>
-              </button>
-            </div>
-          ) : null}
-
-          {native ? (
-            <div className={styles.storageMetric}>
-              <div className={styles.storageMetricHead}>
-                <span>{t('storageTempCache')}</span>
-                <b>{formatBytes(native.tempCache)}</b>
+                <span className={styles.checkSlot}>
+                  {item.cleanable ? (
+                    <span
+                      className={clsx(
+                        styles.checkbox,
+                        checked && styles.checkboxChecked,
+                        item.danger && checked && styles.checkboxDanger
+                      )}
+                    >
+                      {checked ? <IconCheckOutline16 /> : null}
+                    </span>
+                  ) : (
+                    <span className={styles.checkPlaceholder} />
+                  )}
+                </span>
+                <span className={styles.rowInfo}>
+                  <span className={styles.rowTitle}>
+                    <span className={styles.dot} style={{ backgroundColor: item.color }} />
+                    <span>{item.label}</span>
+                    {!item.cleanable ? (
+                      <span className={styles.tag}>{t('storageNotCleanable')}</span>
+                    ) : null}
+                  </span>
+                  <span className={styles.hint}>{item.hint}</span>
+                </span>
+                <span className={styles.size}>
+                  {loading && !usage && !native ? '…' : formatBytes(item.size)}
+                </span>
               </div>
-              <div className={styles.storageSub}>{t('storageTempCacheHint')}</div>
-              <button
-                type="button"
-                className={styles.storageAction}
-                disabled={busy !== null}
-                onClick={() => void clearTemp()}
-              >
-                {confirming === 'temp' ? t('storageConfirm') : t('storageClearTempCache')}
-                <span>{t('storageRun')}</span>
-              </button>
-            </div>
-          ) : null}
-
-          {native ? (
-            <div className={styles.storageMetric}>
-              <div className={styles.storageMetricHead}>
-                <span>{t('storageAsrModels')}</span>
-                <b>{formatBytes(native.asr)}</b>
-              </div>
-              <div className={styles.storageSub}>{t('storageAsrModelsHint')}</div>
-              <button
-                type="button"
-                className={styles.storageAction}
-                disabled={busy !== null}
-                onClick={() => void clearAsr()}
-              >
-                {confirming === 'asr' ? t('storageConfirm') : t('storageClearAsrModels')}
-                <span>{t('storageRun')}</span>
-              </button>
-            </div>
-          ) : null}
-
-          {native && usage ? (
-            <div className={styles.storageMetric}>
-              <div className={styles.storageMetricHead}>
-                <span>{t('storageOtherData')}</span>
-                <b>{formatBytes(otherBytes)}</b>
-              </div>
-              <div className={styles.storageSub}>{t('storageOtherDataHint')}</div>
-            </div>
-          ) : null}
-
-          <div className={styles.storageMetric}>
-            <div className={styles.storageMetricHead}>
-              <span>{t('storageClearLocal')}</span>
-            </div>
-            <div className={styles.storageSub}>{t('storageClearLocalHint')}</div>
-            <button
-              type="button"
-              className={`${styles.storageAction} ${styles.storageActionDanger}`}
-              disabled={busy !== null}
-              onClick={() => void clearLocal()}
-            >
-              {confirming === 'local' ? t('storageConfirm') : t('storageClearLocal')}
-              <span>{t('storageRun')}</span>
-            </button>
+            )
+          })}
+        </div>
+        <div className={styles.footer}>
+          <div className={styles.footerInfo}>
+            {selected.size > 0
+              ? t('storageSelectedSummary', {
+                  count: selected.size,
+                  size: formatBytes(selectedBytes),
+                })
+              : t('storageSelectHint')}
           </div>
+          <button
+            type="button"
+            className={styles.cleanButton}
+            disabled={busy || selected.size === 0}
+            onClick={onCleanClick}
+          >
+            {busy ? t('storageCleaning') : t('storageCleanSelected')}
+          </button>
         </div>
       </div>
+      {confirmOpen
+        ? createPortal(
+            <div
+              className={styles.confirmMask}
+              onClick={() => {
+                if (!busy) {
+                  setConfirmOpen(false)
+                }
+              }}
+            >
+              <div
+                className={styles.confirmDialog}
+                role="dialog"
+                aria-modal="true"
+                aria-label={t('storageConfirmCleanTitle')}
+                onClick={(event) => event.stopPropagation()}
+              >
+                <div className={styles.confirmTitle}>{t('storageConfirmCleanTitle')}</div>
+                <div className={styles.confirmDesc}>{t('storageConfirmCleanDesc')}</div>
+                <div className={styles.confirmActions}>
+                  <button
+                    type="button"
+                    className={styles.confirmCancel}
+                    disabled={busy}
+                    onClick={() => setConfirmOpen(false)}
+                  >
+                    {t('storageConfirmCancel')}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.confirmDanger}
+                    disabled={busy}
+                    onClick={() => void runClean()}
+                  >
+                    {t('storageConfirmClean')}
+                  </button>
+                </div>
+              </div>
+            </div>,
+            document.body
+          )
+        : null}
     </SubPage>
   )
 }

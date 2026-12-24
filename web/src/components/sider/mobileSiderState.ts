@@ -53,7 +53,6 @@ let pendingPaint: number | null = null
 /** 上一帧已写入的样式缓存，拖动时只改变动的属性 */
 let lastValue = Number.NaN
 let lastAnimate: boolean | null = null
-let lastProgress = Number.NaN
 let lastPointerDragging: boolean | null = null
 
 export const bindSiderElements = (parts: { drawer?: HTMLElement | null; main?: HTMLElement | null }) => {
@@ -65,7 +64,6 @@ export const bindSiderElements = (parts: { drawer?: HTMLElement | null; main?: H
   }
   lastValue = Number.NaN
   lastAnimate = null
-  lastProgress = Number.NaN
   lastPointerDragging = null
 }
 
@@ -120,15 +118,6 @@ const paint = (value: number, animate: boolean) => {
         drawerEl.dataset.dragging = 'true'
       }
     }
-    // 只有液体玻璃模式会读取进度变量，普通模式下跳过，避免每帧样式重算
-    if (document.documentElement.hasAttribute('data-liquid-glass')) {
-      const progress = Math.min(1, Math.max(0, value / width))
-      const rounded = Math.round(progress * 1000) / 1000
-      if (rounded !== lastProgress) {
-        lastProgress = rounded
-        drawerEl.style.setProperty('--sider-p', rounded.toFixed(3))
-      }
-    }
   }
   if (mainEl) {
     if (animateChanged || mainEl.style.transition !== transition) {
@@ -163,7 +152,6 @@ const paint = (value: number, animate: boolean) => {
       }
       lastValue = Number.NaN
       lastAnimate = null
-      lastProgress = Number.NaN
       lastPointerDragging = null
       settleTimer = null
     }, ANIM_MS)
@@ -199,7 +187,6 @@ export const snapMobileSiderClosed = () => {
     drawerEl.style.transition = 'none'
     drawerEl.style.transform = `translateX(${-mobileSiderWidth()}px)`
     drawerEl.style.willChange = ''
-    drawerEl.style.setProperty('--sider-p', '0')
     delete drawerEl.dataset.dragging
   }
   if (mainEl) {
@@ -209,7 +196,6 @@ export const snapMobileSiderClosed = () => {
   }
   lastValue = Number.NaN
   lastAnimate = null
-  lastProgress = Number.NaN
   lastPointerDragging = null
   window.requestAnimationFrame(() => {
     if (liveOffset !== 0) {

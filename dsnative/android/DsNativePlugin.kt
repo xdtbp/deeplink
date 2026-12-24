@@ -350,6 +350,52 @@ class DsNativePlugin : MyGoPlugin {
         reply.success(JSONObject().put("bytes", bytes))
     }
 
+    private fun packageStorageInfo(reply: PluginReply) {
+        val ctx = PluginHost.context
+        var appBytes = 0L
+        var dataBytes = -1L
+        var cacheBytes = -1L
+        try {
+            val ssm = ctx.getSystemService(Context.STORAGE_STATS_SERVICE) as? android.app.usage.StorageStatsManager
+            if (ssm != null) {
+                val stats = ssm.queryStatsForUid(
+                    android.os.storage.StorageManager.UUID_DEFAULT,
+                    android.os.Process.myUid()
+                )
+                appBytes = stats.appBytes
+                dataBytes = stats.dataBytes
+                cacheBytes = stats.cacheBytes
+            }
+        } catch (_: Throwable) {
+        }
+        if (appBytes <= 0L) {
+            try {
+                val ai = ctx.packageManager.getPackageInfo(ctx.packageName, 0).applicationInfo
+                if (ai != null) {
+                    val apks = mutableSetOf<String>()
+                    ai.sourceDir?.let { apks.add(it) }
+                    ai.splitSourceDirs?.forEach { apks.add(it) }
+                    ai.splitPublicSourceDirs?.forEach { apks.add(it) }
+                    apks.forEach { appBytes += File(it).length() }
+                    ai.nativeLibraryDir?.let { appBytes += dirBytes(File(it)) }
+                    val installDir = ai.sourceDir?.let { File(it).parentFile }
+                    if (installDir != null) {
+                        val oat = File(installDir, "oat")
+                        if (oat.exists()) appBytes += dirBytes(oat)
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        reply.success(
+            JSONObject()
+                .put("ok", true)
+                .put("appBytes", appBytes)
+                .put("dataBytes", dataBytes)
+                .put("cacheBytes", cacheBytes)
+        )
+    }
+
     /* ---------- native picker / camera ---------- */
     private val pickerLock = Any()
     private var pickerStateJson = "{\"state\":\"idle\"}"
@@ -512,6 +558,7 @@ class DsNativePlugin : MyGoPlugin {
             }
             "clearWebCache" -> io.execute { clearWebCache(reply) }
             "webViewCacheSize" -> io.execute { webViewCacheSize(reply) }
+            "packageStorageInfo" -> io.execute { packageStorageInfo(reply) }
             "pickerReset" -> {
                 pickerReset()
                 reply.success(true)

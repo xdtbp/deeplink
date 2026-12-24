@@ -96,72 +96,6 @@ type Settings = {
   tabletAltEnterAction: TabletKeyAction
   /** 按键自定义总开关：关闭时所有自定义 Enter 行为失效，Enter 仅换行 */
   keyCustomizationEnabled: boolean
-  /** 实验性液态玻璃界面（仅开发者选项，默认不开启） */
-  liquidGlass: boolean
-  /** 仅对指定控件启用液态玻璃样式（开发者选项） */
-  liquidGlassControls: LiquidGlassControls
-  /** 每个液态玻璃控件的完整视觉参数（开发者调试悬浮窗） */
-  liquidGlassParams: LiquidGlassControlParams
-}
-
-export type LiquidGlassControlKey = 'think' | 'search' | 'sendButton' | 'settingsIcons'
-export type LiquidGlassControls = Record<LiquidGlassControlKey, boolean>
-export const LIQUID_GLASS_CONTROL_KEYS: readonly LiquidGlassControlKey[] = [
-  'think',
-  'search',
-  'sendButton',
-  'settingsIcons',
-]
-
-export type LiquidGlassParamKey =
-  | 'opacity'
-  | 'brightness'
-  | 'contrast'
-  | 'saturate'
-  | 'hue'
-  | 'blur'
-  | 'radius'
-  | 'glow'
-  | 'borderWidth'
-  | 'borderAlpha'
-export type LiquidGlassParams = Record<LiquidGlassParamKey, number>
-export type LiquidGlassControlParams = Record<LiquidGlassControlKey, LiquidGlassParams>
-export const LIQUID_GLASS_PARAM_KEYS: readonly LiquidGlassParamKey[] = [
-  'opacity',
-  'brightness',
-  'contrast',
-  'saturate',
-  'hue',
-  'blur',
-  'radius',
-  'glow',
-  'borderWidth',
-  'borderAlpha',
-]
-export const LIQUID_GLASS_PARAM_DEFS: Record<
-  LiquidGlassParamKey,
-  { min: number; max: number; step: number; default: number }
-> = {
-  opacity: { min: 0, max: 100, step: 1, default: 100 },
-  brightness: { min: 20, max: 250, step: 1, default: 100 },
-  contrast: { min: 20, max: 250, step: 1, default: 100 },
-  saturate: { min: 0, max: 300, step: 1, default: 100 },
-  hue: { min: 0, max: 360, step: 1, default: 0 },
-  blur: { min: 0, max: 12, step: 0.5, default: 0 },
-  radius: { min: 0, max: 40, step: 1, default: 18 },
-  glow: { min: 0, max: 200, step: 1, default: 100 },
-  borderWidth: { min: 0, max: 4, step: 0.5, default: 1 },
-  borderAlpha: { min: 0, max: 100, step: 1, default: 100 },
-}
-const defaultLiquidGlassParams = (control: LiquidGlassControlKey): LiquidGlassParams => {
-  const params = {} as LiquidGlassParams
-  for (const key of LIQUID_GLASS_PARAM_KEYS) {
-    params[key] = LIQUID_GLASS_PARAM_DEFS[key].default
-  }
-  if (control === 'settingsIcons') {
-    params.radius = 10
-  }
-  return params
 }
 
 const KEYS = {
@@ -194,9 +128,6 @@ const KEYS = {
   tabletShiftEnterAction: 'chat-demo:tablet-shift-enter-action',
   tabletAltEnterAction: 'chat-demo:tablet-alt-enter-action',
   keyCustomizationEnabled: 'chat-demo:key-customization-enabled',
-  liquidGlass: 'chat-demo:liquid-glass',
-  liquidGlassControls: 'chat-demo:liquid-glass-controls',
-  liquidGlassParams: 'chat-demo:liquid-glass-params',
 } as const
 
 const read = (key: string) => {
@@ -288,63 +219,6 @@ const initialUiElements = (): UiElements => {
     return defaults
   } catch {
     return defaults
-  }
-}
-
-const initialLiquidGlassControls = (): LiquidGlassControls => {
-  const defaults: LiquidGlassControls = {
-    think: false,
-    search: false,
-    sendButton: false,
-    settingsIcons: false,
-  }
-  try {
-    const parsed = JSON.parse(read(KEYS.liquidGlassControls) ?? 'null') as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return defaults
-    }
-    const source = parsed as Record<string, unknown>
-    // 兼容旧的整体思考/搜索开关
-    if (typeof source.thinkSearch === 'boolean') {
-      defaults.think = source.thinkSearch as boolean
-      defaults.search = source.thinkSearch as boolean
-    }
-    for (const key of LIQUID_GLASS_CONTROL_KEYS) {
-      if (typeof source[key] === 'boolean') {
-        defaults[key] = source[key] as boolean
-      }
-    }
-    return defaults
-  } catch {
-    return defaults
-  }
-}
-
-const initialLiquidGlassParams = (): LiquidGlassControlParams => {
-  const result = {} as LiquidGlassControlParams
-  for (const control of LIQUID_GLASS_CONTROL_KEYS) {
-    result[control] = defaultLiquidGlassParams(control)
-  }
-  try {
-    const parsed = JSON.parse(read(KEYS.liquidGlassParams) ?? 'null') as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return result
-    }
-    const source = parsed as Record<string, unknown>
-    for (const control of LIQUID_GLASS_CONTROL_KEYS) {
-      const raw = source[control]
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
-      const values = raw as Record<string, unknown>
-      for (const key of LIQUID_GLASS_PARAM_KEYS) {
-        const value = values[key]
-        if (typeof value !== 'number' || !Number.isFinite(value)) continue
-        const def = LIQUID_GLASS_PARAM_DEFS[key]
-        result[control][key] = Math.min(def.max, Math.max(def.min, value))
-      }
-    }
-    return result
-  } catch {
-    return result
   }
 }
 
@@ -535,9 +409,6 @@ export const useSettings = create<Settings>(() => ({
   tabletShiftEnterAction: initialTabletKeyAction(KEYS.tabletShiftEnterAction, 'newline'),
   tabletAltEnterAction: initialTabletKeyAction(KEYS.tabletAltEnterAction, 'newline'),
   keyCustomizationEnabled: read(KEYS.keyCustomizationEnabled) === 'true',
-  liquidGlass: read(KEYS.liquidGlass) === 'true',
-  liquidGlassControls: initialLiquidGlassControls(),
-  liquidGlassParams: initialLiquidGlassParams(),
 }))
 
 export const setLocale = (locale: Locale) => {
@@ -634,25 +505,6 @@ export const setSiderCollapsed = (siderCollapsed: boolean) => {
 export const setThinkingDisplay = (thinkingDisplay: ThinkingDisplay) => {
   write(KEYS.thinkingDisplay, thinkingDisplay)
   useSettings.setState({ thinkingDisplay })
-}
-
-export const setLiquidGlass = (liquidGlass: boolean) => {
-  write(KEYS.liquidGlass, String(liquidGlass))
-  useSettings.setState({ liquidGlass })
-}
-
-export const applyLiquidGlassRootAttributes = () => {
-  const state = useSettings.getState()
-  const root = document.documentElement
-  if (state.liquidGlass) {
-    root.setAttribute('data-liquid-glass', '')
-  } else {
-    root.removeAttribute('data-liquid-glass')
-  }
-  // 旧版四个 CSS 假控件已移除，清理历史激活时留下的根属性
-  for (const attr of ['data-lg-controls', 'data-lg-think', 'data-lg-search', 'data-lg-send', 'data-lg-icons']) {
-    root.removeAttribute(attr)
-  }
 }
 
 export const setDesktopMode = (desktopMode: boolean) => {

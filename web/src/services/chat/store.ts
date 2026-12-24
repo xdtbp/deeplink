@@ -1055,6 +1055,37 @@ export const clearLocalChatMemory = () => {
   })
 }
 
+/** 清理本地附件后同步内存中的会话，避免继续显示已删除的附件卡片 */
+export const dropLocalFilesFromMemory = (fileIds: string[]) => {
+  if (fileIds.length === 0) {
+    return
+  }
+  const ids = new Set(fileIds)
+  set((state) => {
+    let changed = false
+    const sessionCache = { ...state.sessionCache }
+    for (const [id, session] of Object.entries(sessionCache)) {
+      let sessionChanged = false
+      const messages = session.messages.map((message) => {
+        if (message.role !== 'user' || message.files.length === 0) {
+          return message
+        }
+        const files = message.files.filter((file) => !ids.has(file.id))
+        if (files.length === message.files.length) {
+          return message
+        }
+        sessionChanged = true
+        return { ...message, files }
+      })
+      if (sessionChanged) {
+        changed = true
+        sessionCache[id] = { ...session, messages }
+      }
+    }
+    return changed ? { sessionCache } : {}
+  })
+}
+
 /* ------------------------------------------------------------------ v3 远端源（relay / ds） */
 
 /** 当前是否在非本地源（relay / ds:<id>）：界面与本地完全共用，只是数据来源不同 */
@@ -1207,6 +1238,18 @@ const sameMergeBlocks = (local: AssistantMessage['blocks'], official: AssistantM
     }
     if (a.type === 'thinking' && b.type === 'thinking') {
       if ((a.thinking ?? '') !== (b.thinking ?? '')) {
+        return false
+      }
+      continue
+    }
+    if (a.type === 'server_tool_use' && b.type === 'server_tool_use') {
+      if (a.name !== b.name || a.kind !== b.kind || JSON.stringify(a.input) !== JSON.stringify(b.input)) {
+        return false
+      }
+      continue
+    }
+    if (a.type === 'web_search_tool_result' && b.type === 'web_search_tool_result') {
+      if (a.kind !== b.kind || JSON.stringify(a.content) !== JSON.stringify(b.content)) {
         return false
       }
       continue

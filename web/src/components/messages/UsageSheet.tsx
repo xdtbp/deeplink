@@ -210,7 +210,7 @@ export const UsageSheet = ({
           </div>
         ))}
         {(breakdown.sections ?? []).map((section, sectionIndex) => (
-          <div key={sectionIndex} className={styles.card} data-ds-usage-card="">
+          <div key={sectionIndex} className={styles.card}>
             {section.title ? <div className={styles.sectionTitle}>{section.title}</div> : null}
             {(section.items ?? []).map((item, itemIndex) => (
               <div key={itemIndex} className={styles.row}>
@@ -312,7 +312,7 @@ export const UsageSheet = ({
           </span>
         </div>
         {peak ? <div className={styles.note}>{t('usagePeakNote')}</div> : null}
-        <div className={styles.card} data-ds-usage-card="">
+        <div className={styles.card}>
           {rows.map((row, index) => (
             <div key={`${row.title}-${row.sub ?? ''}`} className={styles.row}>
               {index > 0 ? <div className={styles.divider} /> : null}
@@ -368,8 +368,7 @@ export const UsageSheet = ({
           bubble && bubblePos?.placement === 'top' ? styles.bubbleAbove : styles.bubbleBelow
         }`}
         role="dialog"
-        aria-label={t('usageTitle')}
-        data-ds-usage-sheet=""
+        aria-label={t('usageTitle')}
         style={
           isMobile
             ? undefined
@@ -402,7 +401,7 @@ export const UsageSheet = ({
                 <span className={styles.sub}>{t('usageNoBreakdown')}</span>
               </div>
             </div>
-            <div className={styles.card} data-ds-usage-card="">
+            <div className={styles.card}>
               <div className={styles.row}>
                 <div className={styles.rowGrid}>
                   <div className={styles.rowTitle}>

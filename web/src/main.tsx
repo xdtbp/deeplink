@@ -33,7 +33,7 @@ const boot = async () => {
     return
   }
 
-  const [{ App }, { setupTheme }, { installImeHook, installKeyboardPolicy }, { installSafeAreaHook }, { logStartup }, { applyLayoutModeAttributes, applyLiquidGlassRootAttributes }] =
+  const [{ App }, { setupTheme }, { installImeHook, installKeyboardPolicy }, { installSafeAreaHook }, { logStartup }, { applyLayoutModeAttributes }] =
     await Promise.all([
       import('./app/App.js'),
       import('./app/theme.js'),
@@ -69,13 +69,14 @@ const boot = async () => {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
     }
   ).requestIdleCallback
-  if (typeof idle === 'function') {
-    idle(prefetchKatex, { timeout: 3000 })
-  } else {
-    window.setTimeout(prefetchKatex, 1500)
-  }
+  window.setTimeout(() => {
+    if (typeof idle === 'function') {
+      idle(prefetchKatex, { timeout: 2000 })
+    } else {
+      prefetchKatex()
+    }
+  }, 5000)
   applyLayoutModeAttributes()
-  applyLiquidGlassRootAttributes()
   const root = createRoot(document.getElementById('root') as HTMLElement)
   root.render(<App />)
 }

@@ -162,8 +162,7 @@ export const HoverCard = ({
         ? createPortal(
             <div
               ref={floatingRef}
-              className={clsx(styles.card, closing && styles.closing)}
-              data-ds-hover-card=""
+              className={clsx(styles.card, closing && styles.closing)}
               style={position ?? { top: 0, left: 0, visibility: 'hidden' }}
               onPointerEnter={(event) => {
                 if (event.pointerType === 'mouse') {

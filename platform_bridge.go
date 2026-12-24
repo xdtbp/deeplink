@@ -61,6 +61,12 @@ type runtimeBridgeState struct {
 
 var runtimeBridge = &runtimeBridgeState{importState: `{"state":"idle"}`, keyboardResize: true, updateForeground: true}
 
+func (s *runtimeBridgeState) updateIsForeground() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.updateForeground
+}
+
 func appLocaleCode() string {
 	runtimeBridge.mu.Lock()
 	value := strings.TrimSpace(runtimeBridge.locale)
@@ -254,7 +260,6 @@ func (s *runtimeBridgeState) AppSetLocale(locale string) bool {
 	s.locale = locale
 	s.saveSettingsLocked()
 	s.mu.Unlock()
-	go dsEngine.updateLocaleIfRunning()
 	go syncNativeLocale()
 	return true
 }
@@ -782,6 +787,22 @@ func nativeWebViewCacheSize() int64 {
 	return out.Bytes
 }
 
+type dsPackageStorageInfo struct {
+	AppBytes   int64 `json:"appBytes"`
+	DataBytes  int64 `json:"dataBytes"`
+	CacheBytes int64 `json:"cacheBytes"`
+}
+
+func nativePackageStorageInfo() dsPackageStorageInfo {
+	var out dsPackageStorageInfo
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := dsnative.Call(ctx, "packageStorageInfo", map[string]any{}, &out); err != nil {
+		return dsPackageStorageInfo{}
+	}
+	return out
+}
+
 func (s *runtimeBridgeState) FileStorageInfo(requestID string) {
 	go func() {
 		defer func() {
@@ -791,43 +812,169 @@ func (s *runtimeBridgeState) FileStorageInfo(requestID string) {
 		}()
 		dataDir := userDataDir()
 		cacheDir := cacheDataDir()
-		userBytes := walkSize(dataDir)
+		filesDir := filepath.Dir(dataDir)
+		cacheRoot := filepath.Dir(cacheDir)
+		appRoot := filepath.Dir(filesDir)
+		nativeRoot := strings.EqualFold(filepath.Base(filesDir), "files") &&
+			filepath.Dir(cacheRoot) == appRoot
+		if !nativeRoot {
+			if alt := filepath.Dir(cacheRoot); alt != "" {
+				if info, err := os.Stat(filepath.Join(alt, "app_webview")); err == nil && info.IsDir() {
+					appRoot = alt
+					nativeRoot = true
+				}
+			}
+		}
+
+		userTotal := walkSize(dataDir)
+		tmpDir := filepath.Join(dataDir, "tmp")
+		updateDir := filepath.Join(dataDir, "update")
+		asrDir := filepath.Join(dataDir, "asr")
+		tmpBytes := walkSize(tmpDir)
+		updateBytes := walkSize(updateDir)
+		asrBytes := walkSize(asrDir)
+		softwareBytes := userTotal - tmpBytes - updateBytes - asrBytes
+		if softwareBytes < 0 {
+			softwareBytes = 0
+		}
+
 		appCacheBytes := walkSize(cacheDir)
 		for _, p := range hostCacheCopyDirs() {
 			appCacheBytes += walkSize(p)
 		}
-		webviewBytes := nativeWebViewCacheSize()
-		cacheBytes := appCacheBytes + webviewBytes
-		tempBytes := walkSize(filepath.Join(dataDir, "tmp"))
-		asrBytes := walkSize(filepath.Join(dataDir, "asr"))
+
+		var webviewDataBytes int64
+		var webviewCacheInData int64
+		var cacheOutside int64
+		var otherBytes int64
+		var tempBytes int64
+		if nativeRoot {
+			webviewRoot := filepath.Join(appRoot, "app_webview")
+			webviewDataBytes = walkSize(webviewRoot)
+			webviewDefault := filepath.Join(webviewRoot, "Default")
+			for _, rel := range []string{
+				"HTTP Cache",
+				"Code Cache",
+				"GPUCache",
+				"DawnCache",
+				"DawnGraphiteCache",
+				"DawnWebGPUCache",
+				"Cache",
+				"Service Worker/CacheStorage",
+				"Service Worker/ScriptCache",
+			} {
+				webviewCacheInData += walkSize(filepath.Join(webviewDefault, filepath.FromSlash(rel)))
+			}
+			cacheOutside = walkSize(filepath.Join(cacheRoot, "WebView")) +
+				walkSize(filepath.Join(cacheRoot, "org.chromium.android_webview"))
+			tempBytes = appCacheBytes + cacheOutside + webviewCacheInData + tmpBytes + updateBytes
+
+			sharedPrefs := walkSize(filepath.Join(appRoot, "shared_prefs"))
+			mygoResources := walkSize(filepath.Join(filesDir, "mygo-resources"))
+			extraFiles := walkSize(filesDir) - userTotal - mygoResources
+			if extraFiles > 0 {
+				softwareBytes += extraFiles
+			}
+			softwareBytes += mygoResources + sharedPrefs
+
+			cacheRootTotal := walkSize(cacheRoot)
+			if residual := cacheRootTotal - appCacheBytes - cacheOutside; residual > 0 {
+				otherBytes += residual
+			}
+			codeCache := walkSize(filepath.Join(appRoot, "code_cache"))
+			appTextures := walkSize(filepath.Join(appRoot, "app_textures"))
+			otherBytes += codeCache + appTextures
+			accounted := webviewDataBytes + cacheRootTotal + walkSize(filesDir) + sharedPrefs + codeCache + appTextures
+			if unknown := walkSize(appRoot) - accounted; unknown > 0 {
+				otherBytes += unknown
+			}
+		} else {
+			tempBytes = appCacheBytes + tmpBytes + updateBytes
+		}
+
+		pkgInfo := nativePackageStorageInfo()
+		appSize := pkgInfo.AppBytes
+		if appSize < 0 {
+			appSize = 0
+		}
+		softwareWithApp := softwareBytes + appSize
+		physicalUser := softwareBytes + tempBytes + asrBytes + otherBytes + webviewDataBytes - webviewCacheInData
 		emitJSCall("__dsStorageInfo", map[string]any{
-			"requestId": requestID,
-			"ok":        true,
-			"total":     userBytes + cacheBytes,
-			"webview":   webviewBytes,
-			"cache":     cacheBytes,
-			"tempCache": tempBytes,
-			"asr":       asrBytes,
+			"requestId":    requestID,
+			"ok":           true,
+			"total":        appSize + physicalUser,
+			"appSize":      appSize,
+			"userData":     physicalUser,
+			"systemData":   pkgInfo.DataBytes,
+			"systemCache":  pkgInfo.CacheBytes,
+			"webview":      cacheOutside + webviewCacheInData,
+			"cache":        tempBytes,
+			"tempCache":    tempBytes,
+			"asr":          asrBytes,
+			"software":     softwareWithApp,
+			"webviewData":  webviewDataBytes,
+			"webviewCache": webviewCacheInData,
+			"other":        otherBytes,
 		})
 	}()
+}
+
+func webviewCacheRootDirs() []string {
+	dataDir := userDataDir()
+	cacheDir := cacheDataDir()
+	filesDir := filepath.Dir(dataDir)
+	cacheRoot := filepath.Dir(cacheDir)
+	appRoot := filepath.Dir(filesDir)
+	nativeRoot := strings.EqualFold(filepath.Base(filesDir), "files") &&
+		filepath.Dir(cacheRoot) == appRoot
+	if !nativeRoot {
+		if alt := filepath.Dir(cacheRoot); alt != "" {
+			if info, err := os.Stat(filepath.Join(alt, "app_webview")); err == nil && info.IsDir() {
+				appRoot = alt
+				nativeRoot = true
+			}
+		}
+	}
+	dirs := []string{
+		filepath.Join(cacheRoot, "WebView"),
+		filepath.Join(cacheRoot, "org.chromium.android_webview"),
+	}
+	if nativeRoot {
+		webviewDefault := filepath.Join(appRoot, "app_webview", "Default")
+		for _, rel := range []string{
+			"HTTP Cache",
+			"Code Cache",
+			"GPUCache",
+			"DawnCache",
+			"DawnGraphiteCache",
+			"DawnWebGPUCache",
+			"Cache",
+			"Service Worker/CacheStorage",
+			"Service Worker/ScriptCache",
+		} {
+			dirs = append(dirs, filepath.Join(webviewDefault, filepath.FromSlash(rel)))
+		}
+	}
+	return dirs
 }
 
 func (s *runtimeBridgeState) FileClearWebCache(requestID string) {
 	go func() {
 		dir := cacheDataDir()
 		hostCopies := hostCacheCopyDirs()
+		clearDirs := append([]string{dir}, hostCopies...)
+		clearDirs = append(clearDirs, webviewCacheRootDirs()...)
 		sizeAll := func() int64 {
-			total := walkSize(dir)
-			for _, p := range hostCopies {
+			total := int64(0)
+			for _, p := range clearDirs {
 				total += walkSize(p)
 			}
-			return total + nativeWebViewCacheSize()
+			return total
 		}
 		before := sizeAll()
 		_ = dsnative.Call(context.Background(), "clearWebCache", map[string]any{}, nil)
 		for attempt := 0; attempt < 4; attempt++ {
-			clearDirChildren(dir)
-			for _, p := range hostCopies {
+			for _, p := range clearDirs {
 				clearDirChildren(p)
 			}
 			time.Sleep(120 * time.Millisecond)
@@ -2019,6 +2166,7 @@ func setupNativePluginEvents() {
 		s.mu.Lock()
 		s.updateForeground = true
 		s.mu.Unlock()
+		recoverWebPageIfPending()
 		go s.handleUpdateResume()
 	})
 	native.On("updatePause", func(_ []byte) {

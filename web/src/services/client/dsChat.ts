@@ -1,9 +1,10 @@
 import { translate } from '../../i18n/index.js'
-import { nativeDsAccountId } from './dsWeb.js'
+import { isNativeDsSource, nativeDsAccountId } from './dsWeb.js'
 
-/** 本地 DS 网页聊天：隐藏 WebView 引擎执行 PoW + SSE，这里配对事件。 */
+/** 本地 DS 网页聊天：原生的 Go PoW + SSE 引擎负责请求，这里配对事件。 */
 
 type Bridge = {
+  prewarm?: (accountId: string) => void
   start?: (
     accountId: string,
     sessionId: string,
@@ -32,7 +33,6 @@ type Bridge = {
     requestId: string
   ) => void
   stop?: (requestId: string) => void
-  prewarm?: () => void
   upload?: (
     accountId: string,
     base64: string,
@@ -178,18 +178,21 @@ const installSinks = () => {
 }
 installSinks()
 
-/** 预启动隐藏的 DS 网页引擎并预编译 PoW WASM，缩短首条消息等待 */
-export const prewarmDsWebChat = () => {
-  try {
-    bridge()?.prewarm?.()
-  } catch {
-    // 预启动失败不影响正常发送
-  }
-}
-
 /**
  * 发送一轮 DS 网页消息。sessionId 为空表示新建会话，原生会通过 onMeta 返回官方 id。
  */
+/** 用户聚焦/输入时提前申请并求解下一次发送要用的 PoW，缩短首字等待 */
+export const prewarmDsWebChat = (sourceId: string) => {
+  if (!isNativeDsSource(sourceId)) {
+    return
+  }
+  try {
+    bridge()?.prewarm?.(nativeDsAccountId(sourceId))
+  } catch {
+    // 预热失败不影响正常发送
+  }
+}
+
 export const streamDsWebChat = ({
   source,
   sessionId,
@@ -249,7 +252,7 @@ const blobToBase64 = (blob: Blob): Promise<string> =>
     reader.readAsDataURL(blob)
   })
 
-/** 通过隐藏 DS 网页 WebView 下载附件（绕开 WebView 的跨域限制） */
+/** 通过原生层下载附件（绕开 WebView 的跨域限制） */
 export const downloadDsWebUrl = async (url: string): Promise<Blob> => {
   const api = bridge()
   if (!api?.download) {

@@ -44,10 +44,15 @@ export const flattenFragmentText = (value: unknown): string => {
 
 /** 三种上游（中继 SSE / 服务器历史 / 官方 DS 片段）的工具名归一 */
 const searchKindOf = (type: string): SearchBlockKind | null => {
-  if (type === 'search' || type === 'TOOL_SEARCH') {
+  const normalized = type.trim().toUpperCase()
+  if (normalized === 'SEARCH' || normalized === 'TOOL_SEARCH') {
     return 'search'
   }
-  if (type === 'image_search' || type === 'TOOL_IMAGE_SEARCH') {
+  if (
+    normalized === 'IMAGE_SEARCH' ||
+    normalized === 'TOOL_IMAGE_SEARCH' ||
+    normalized === 'TOOL_SEARCH_IMAGE'
+  ) {
     return 'image_search'
   }
   return null

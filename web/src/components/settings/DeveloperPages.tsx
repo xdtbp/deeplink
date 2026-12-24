@@ -1,11 +1,7 @@
 import { useRef, useState } from 'react'
 import clsx from 'clsx'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
-import { setLiquidGlass, useSettings } from '../../services/settings.js'
 import { useDeveloper } from '../../services/developer.js'
-import { useGlassLab } from '../../services/liquidGlassLab.js'
-import { useCatalogStore } from '../../app/hooks/use-catalog-state.js'
-import { t as labT } from '../liquid-glass/catalog/i18n.js'
 import {
   setWebviewDebug,
   webviewDebugEnabled,
@@ -61,53 +57,11 @@ const Switch = ({
   </button>
 )
 
-const RangeSetting = ({
-  label,
-  hint,
-  valueText,
-  min,
-  max,
-  step,
-  value,
-  onChange,
-}: {
-  label: string
-  hint?: string
-  valueText: string
-  min: number
-  max: number
-  step: number
-  value: number
-  onChange: (value: number) => void
-}) => (
-  <div className={styles.row}>
-    <div className={styles.rowText}>
-      <div className={styles.label}>{label}</div>
-      <div className={styles.hint}>{hint ?? valueText}</div>
-    </div>
-    <div className={styles.rangeBox}>
-      <input
-        className={styles.range}
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        aria-label={label}
-        onChange={(event) => onChange(Number(event.target.value))}
-      />
-      <span className={styles.rangeValue}>{valueText}</span>
-    </div>
-  </div>
-)
-
 /** 开发者选项主页面 */
 export const DeveloperMainPage = () => {
   const t = useTranslate()
   const supported = webviewDebugSupported()
   const [debugOn, setDebugOn] = useState(() => webviewDebugEnabled())
-  const liquidFloat = useDeveloper((state) => state.liquidFloatEnabled)
-  const setLiquidFloat = useDeveloper((state) => state.setLiquidFloatEnabled)
   const perfEnabled = usePerfTest((state) => state.enabled)
   const togglePerfTest = () => {
     const next = !perfEnabled
@@ -173,7 +127,6 @@ export const DeveloperMainPage = () => {
           checked
           label={t('devDisableTitle')}
           onChange={() => {
-            useGlassLab.getState().setOpen(false)
             useDeveloper.getState().lockDeveloper()
             showToast({ key: 'devDisabledToast' })
             closeSettings()
@@ -188,41 +141,6 @@ export const DeveloperMainPage = () => {
           </div>
         </div>
         <Switch checked={debugOn} disabled={!supported} label={t('debugWebviewTitle')} onChange={toggleDebug} />
-      </div>
-
-      <div className={styles.row}>
-        <div className={styles.rowText}>
-          <div className={styles.label}>{t('devLiquidLabTitle')}</div>
-          <div className={styles.hint}>{t('devLiquidLabDesc')}</div>
-        </div>
-        <Button size="s" onClick={() => useGlassLab.getState().setOpen(true)}>
-          {t('devLiquidLabOpen')}
-        </Button>
-      </div>
-
-      <button
-        type="button"
-        className={styles.row}
-        style={{ cursor: 'pointer', textAlign: 'left', color: 'inherit' }}
-        onClick={() => pushSettingsPage({ key: 'dev-liquid' })}
-      >
-        <div className={styles.rowText}>
-          <div className={styles.label}>{t('devLiquidGlassPageTitle')}</div>
-          <div className={styles.hint}>{t('devLiquidGlassDesc')}</div>
-        </div>
-        <span className={styles.chevron}>›</span>
-      </button>
-
-      <div className={styles.row}>
-        <div className={styles.rowText}>
-          <div className={styles.label}>{t('devLiquidFloatTitle')}</div>
-          <div className={styles.hint}>{t('devLiquidFloatDesc')}</div>
-        </div>
-        <Switch
-          checked={liquidFloat}
-          label={t('devLiquidFloatTitle')}
-          onChange={() => setLiquidFloat(!liquidFloat)}
-        />
       </div>
 
       <button
@@ -317,141 +235,6 @@ export const DeveloperMainPage = () => {
         </Button>
       </div>
       <pre className={styles.output}>{output || t('debugOutputEmpty')}</pre>
-    </div>
-  )
-}
-
-/** 液态玻璃二级页：真实 WebGL 渲染特性选项 */
-export const DevLiquidGlassPage = () => {
-  const t = useTranslate()
-  const liquidGlass = useSettings((state) => state.liquidGlass)
-  const locale = useSettings((state) => state.locale)
-  const labLocale: 'zh' | 'en' = String(locale).startsWith('zh') ? 'zh' : 'en'
-  const liquidFloat = useDeveloper((state) => state.liquidFloatEnabled)
-  const setLiquidFloat = useDeveloper((state) => state.setLiquidFloatEnabled)
-  const catalogState = useCatalogStore((store) => store.state)
-  const catalogSetState = useCatalogStore((store) => store.setState)
-  const deviceDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
-  const toggles: { key: keyof typeof catalogState; labelKey: string }[] = [
-    { key: 'globalSeparableBlur', labelKey: 'settings_blur_title' },
-    { key: 'dynamicBlurDownsample', labelKey: 'settings_dynamic_downsample' },
-    { key: 'useKawaseBlur', labelKey: 'settings_kawase_blur' },
-    { key: 'useBlurCache', labelKey: 'settings_blur_cache' },
-    { key: 'usePerElementFbo', labelKey: 'settings_per_element_fbo' },
-    { key: 'directBackdropSample', labelKey: 'settings_direct_backdrop_sample' },
-    { key: 'capsuleShape', labelKey: 'settings_capsule' },
-    { key: 'noContinuousSdf', labelKey: 'settings_no_continuous_sdf' },
-    { key: 'highlightAa', labelKey: 'settings_highlight_aa' },
-    { key: 'showFps', labelKey: 'settings_fps' },
-    { key: 'showPerfMonitor', labelKey: 'settings_perf_monitor' },
-    { key: 'pageTransition', labelKey: 'settings_transition' },
-  ]
-  return (
-    <div className={styles.page}>
-      <div className={styles.row}>
-        <div className={styles.rowText}>
-          <div className={styles.label}>{t('devLiquidGlassToggleEnable')}</div>
-          <div className={styles.hint}>{t('debugLiquidGlassHint')}</div>
-        </div>
-        <Switch
-          checked={liquidGlass}
-          label={t('devLiquidGlassToggleEnable')}
-          onChange={() => {
-            const next = !liquidGlass
-            setLiquidGlass(next)
-            showToast({ key: next ? 'debugLiquidGlassOn' : 'debugLiquidGlassOff' })
-          }}
-        />
-      </div>
-      <div className={styles.row}>
-        <div className={styles.rowText}>
-          <div className={styles.label}>{t('devLiquidFloatTitle')}</div>
-          <div className={styles.hint}>{t('devLiquidFloatDesc')}</div>
-        </div>
-        <Switch
-          checked={liquidFloat}
-          label={t('devLiquidFloatTitle')}
-          onChange={() => setLiquidFloat(!liquidFloat)}
-        />
-      </div>
-      <div className={styles.row}>
-        <div className={styles.rowText}>
-          <div className={styles.label}>{t('devLiquidLabTitle')}</div>
-          <div className={styles.hint}>{t('devLiquidLabDesc')}</div>
-        </div>
-        <Button size="s" onClick={() => useGlassLab.getState().setOpen(true)}>
-          {t('devLiquidLabOpen')}
-        </Button>
-      </div>
-      <div className={styles.sectionTitle}>{t('floatRenderFeatures')}</div>
-      <RangeSetting
-        label={labT('settings_dpr_label', labLocale)}
-        hint={labT('settings_dpr_desc', labLocale)}
-        valueText={
-          catalogState.customDpr > 0
-            ? catalogState.customDpr.toFixed(2)
-            : `${t('floatDprAuto')} ${deviceDpr.toFixed(2)}`
-        }
-        min={0}
-        max={Math.max(2, Math.min(3, deviceDpr))}
-        step={0.05}
-        value={catalogState.customDpr}
-        onChange={(value) => catalogSetState({ customDpr: value })}
-      />
-      <RangeSetting
-        label={labT('settings_tap_cap_label', labLocale)}
-        hint={labT('settings_tap_cap_hint', labLocale)}
-        valueText={String(catalogState.blurTapCap)}
-        min={1}
-        max={33}
-        step={1}
-        value={catalogState.blurTapCap}
-        onChange={(value) => catalogSetState({ blurTapCap: Math.round(value) })}
-      />
-      <RangeSetting
-        label={labT('settings_downsample_label', labLocale)}
-        hint={labT('settings_downsample_hint', labLocale)}
-        valueText={`${catalogState.blurDownsample}x`}
-        min={1}
-        max={8}
-        step={0.5}
-        value={catalogState.blurDownsample}
-        onChange={(value) => catalogSetState({ blurDownsample: value })}
-      />
-      <RangeSetting
-        label={labT('settings_kawase_quality_label', labLocale)}
-        hint={labT('settings_kawase_quality_hint', labLocale)}
-        valueText={`${Math.round(catalogState.kawaseQuality * 100)}%`}
-        min={0}
-        max={1}
-        step={0.05}
-        value={catalogState.kawaseQuality}
-        onChange={(value) => catalogSetState({ kawaseQuality: value })}
-      />
-      <RangeSetting
-        label={labT('settings_capsule_quality_label', labLocale)}
-        hint={labT('settings_capsule_quality_hint', labLocale)}
-        valueText={`${Math.round(catalogState.capsuleSdfQuality * 100)}%`}
-        min={0.25}
-        max={1}
-        step={0.05}
-        value={catalogState.capsuleSdfQuality}
-        onChange={(value) => catalogSetState({ capsuleSdfQuality: value })}
-      />
-      {toggles.map((item) => (
-        <div key={item.key} className={styles.row}>
-          <div className={styles.rowText}>
-            <div className={styles.label}>{labT(item.labelKey, labLocale)}</div>
-          </div>
-          <Switch
-            checked={Boolean(catalogState[item.key])}
-            label={labT(item.labelKey, labLocale)}
-            onChange={() =>
-              catalogSetState({ [item.key]: !catalogState[item.key] } as never)
-            }
-          />
-        </div>
-      ))}
     </div>
   )
 }
@@ -877,12 +660,6 @@ export const DevPreviewsPage = () => {
           label: 'previewDevTitle',
           desc: 'previewDevDesc',
           onOpen: () => openSettingsPage({ key: 'dev' }),
-        },
-        {
-          key: 'dev-liquid',
-          label: 'previewDevLiquidTitle',
-          desc: 'previewDevLiquidDesc',
-          onOpen: () => openSettingsPage({ key: 'dev-liquid' }),
         },
         {
           key: 'dev-tokens',

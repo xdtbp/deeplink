@@ -220,6 +220,16 @@ export const logError = (tag: string, text: string, error: unknown, data?: unkno
 
 const appVersion = (): string => {
   try {
+    const meta = document
+      .querySelector('meta[name="application-version"]')
+      ?.getAttribute('content')
+    if (meta && meta.trim()) {
+      return meta.trim()
+    }
+  } catch {
+    // 忽略
+  }
+  try {
     const bridge = (window as unknown as { AndroidApp?: { version?: () => string } }).AndroidApp
     return bridge?.version?.() ?? 'web'
   } catch {

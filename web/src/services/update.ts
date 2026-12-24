@@ -15,8 +15,16 @@ const TIMEOUT_MS = 6000
 
 const SKIP_KEY = 'chat-demo:skip-version'
 
-/** 当前版本号：优先从原生壳读取 versionName，回退到固定值 */
+/** 当前版本号：优先读取构建写入的 meta，回退到原生壳 versionName */
 export const getAppVersion = (): string => {
+  try {
+    const meta = document.querySelector('meta[name="application-version"]')?.getAttribute('content')
+    if (meta && meta.trim()) {
+      return meta.trim()
+    }
+  } catch {
+    /* 忽略 */
+  }
   const bridge = (window as unknown as { AndroidApp?: { version?: () => string } }).AndroidApp
   try {
     const version = bridge?.version?.()
@@ -26,15 +34,7 @@ export const getAppVersion = (): string => {
   } catch {
     /* 回退到默认 */
   }
-  try {
-    const meta = document.querySelector('meta[name="application-version"]')?.getAttribute('content')
-    if (meta && meta.trim()) {
-      return meta.trim()
-    }
-  } catch {
-    /* 忽略 */
-  }
-  return '2.0.3'
+  return '2.0.5'
 }
 
 /** 语义化版本比较：a > b 返回正数，a < b 返回负数，相等返回 0 */

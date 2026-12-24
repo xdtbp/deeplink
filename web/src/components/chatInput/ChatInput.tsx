@@ -57,6 +57,7 @@ import { IconButton } from '../base/IconButton.js'
 import { Tooltip } from '../base/Tooltip.js'
 import { ensureApiKey } from '../settings/settingsDialogState.js'
 import { useSources } from '../../services/client/sources.js'
+import { prewarmDsWebChat } from '../../services/client/dsChat.js'
 import { LOCAL_ACCOUNTS_EVENT } from '../../services/localAccounts.js'
 import { useGuide } from '../../services/guide.js'
 const ImageEditor = lazy(() =>
@@ -553,6 +554,16 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     return true
   }
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const prewarmAtRef = useRef(0)
+  const prewarmNativeChat = () => {
+    const now = Date.now()
+    if (now - prewarmAtRef.current < 8000) {
+      return
+    }
+    prewarmAtRef.current = now
+    const source = activeSource
+    window.setTimeout(() => prewarmDsWebChat(source), 0)
+  }
   const wrapperRef = useRef<HTMLDivElement>(null)
   const textareaWrapperRef = useRef<HTMLDivElement>(null)
   const mirrorRef = useRef<HTMLDivElement>(null)
@@ -1701,7 +1712,13 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
           tabIndex={inputMode === 'voice' ? -1 : undefined}
           disabled={importingHistory}
           value={text}
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => {
+            const next = event.target.value
+            setText(next)
+            if (next) {
+              prewarmNativeChat()
+            }
+          }}
           onKeyDown={handleEditorKeyDown}
           onMouseDown={(event) => {
             // 输入框获得焦点时收起快捷面板，避免键盘把面板顶得过高
@@ -1723,6 +1740,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
               return
             }
             setInputFocused(true)
+            prewarmNativeChat()
           }}
           onBlur={() => setInputFocused(false)}
           onPaste={(event) => {

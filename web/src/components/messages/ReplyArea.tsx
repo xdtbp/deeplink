@@ -87,8 +87,13 @@ export const ReplyArea = memo(function ReplyArea({
   const title = hasThinking ? getAreaTitle(view, streaming, Date.now(), hasResponse) : null
   const stopped = !streaming && !hasResponse
   // 「仅展示最新部分」：只在 AI 输出过程中显示 6 行最新思考，输出完成后折叠不展示；
+  // 「折叠」在思考阶段同样显示最新几行思考，正文开始后折叠，避免等待正文时一片空白；
   // 用户点击标题展开时展示完整思考内容，而不是 6 行预览。
-  const preview = latestOnly && streaming && !expanded && title !== null
+  const preview =
+    streaming &&
+    !expanded &&
+    title !== null &&
+    (latestOnly || (thinkingDisplay === 'collapsed' && !hasResponse))
   // 生成结束后保留预览节点做折叠高度动画，动画完成再卸载，避免一闪直接消失
   const wasPreviewRef = useRef(false)
   const [previewClosing, setPreviewClosing] = useState(false)

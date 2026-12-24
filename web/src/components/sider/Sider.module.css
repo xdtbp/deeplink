@@ -457,7 +457,7 @@ html[data-desktop-mode] {
   gap: 0;
   box-sizing: border-box;
   height: 38px;
-  margin: 2px 0 5px;
+  margin: 2px 0 16px;
   border-radius: 12px;
   background: transparent;
 }
@@ -779,7 +779,7 @@ html[data-desktop-mode] {
 
   .footerDock {
     height: 40px;
-    margin: 2px 0 6px;
+    margin: 2px 0 18px;
   }
 
   .footerSettings {

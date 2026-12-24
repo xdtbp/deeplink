@@ -123,7 +123,9 @@ const pump = () => {
  * 与相册比对一次：只做「查 id + 排队」，真正的解码分帧进行。
  * @returns 是否有新增（调用方据此播动画）
  */
-export const refreshPhotos = async (): Promise<boolean> => {
+let refreshInFlight: Promise<boolean> | null = null
+
+const refreshPhotosInner = async (): Promise<boolean> => {
   const api = bridge()
   if (!api) {
     return false
@@ -190,6 +192,17 @@ export const refreshPhotos = async (): Promise<boolean> => {
   return missing.length > 0
 }
 
+export const refreshPhotos = (): Promise<boolean> => {
+  if (refreshInFlight) {
+    return refreshInFlight
+  }
+  const task = refreshPhotosInner()
+  refreshInFlight = task.finally(() => {
+    refreshInFlight = null
+  })
+  return refreshInFlight
+}
+
 /** 打开面板前调用：把当前列表读进缓存（解码同样分帧） */
 export const hydratePhotos = (): void => {
   void refreshPhotos()
@@ -237,8 +250,7 @@ export const startPhotoWatcher = (intervalMs = 8_000) => {
   if (timer !== null || !bridge()) {
     return
   }
-  // 首屏刚出来时不要解码相册：等页面空下来再跑，避免和首帧抢主线程
-  // 首屏后先等 1.5s，再挑空闲时段预热，别和任何启动工作抢
+  // 常驻预加载：尽早把最近照片缩略图填进缓存，打开「+」面板时直接显示
   window.setTimeout(() => {
     const warmup = () => {
       void refreshPhotos()
@@ -249,11 +261,11 @@ export const startPhotoWatcher = (intervalMs = 8_000) => {
       }
     ).requestIdleCallback
     if (idle) {
-      idle(warmup, { timeout: 4000 })
+      idle(warmup, { timeout: 1200 })
     } else {
       warmup()
     }
-  }, 1500)
+  }, 200)
   timer = window.setInterval(() => {
     if (!document.hidden) {
       void refreshPhotos()

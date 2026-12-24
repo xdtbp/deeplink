@@ -25,7 +25,6 @@ export type SettingsPage =
   | { key: 'interfaces' }
   | { key: 'guide' }
   | { key: 'dev' }
-  | { key: 'dev-liquid' }
   | { key: 'dev-tokens' }
   | { key: 'dev-keyboard' }
   | { key: 'dev-previews' }

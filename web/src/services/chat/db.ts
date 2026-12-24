@@ -11,6 +11,8 @@ export type StoredFile = {
   blob: Blob
   /** 压缩过的时间戳；有值说明这张图已经被压过，批量压缩可以跳过 */
   compressedAt?: number
+  /** 仅存于本机、无法重新下载；清空聊天记录后仍保留该分类 */
+  localOnly?: boolean
 }
 
 /** 文件引用留在摘要中，删除会话时通过索引判断原件是否仍被引用。 */
@@ -331,6 +333,11 @@ const collectLocalOnlyFileIds = async (): Promise<Set<string>> => {
       }
     }
   }
+  for (const file of await db.getAll('files')) {
+    if (file.localOnly === true) {
+      keep.add(file.id)
+    }
+  }
   return keep
 }
 
@@ -384,14 +391,80 @@ export const clearCachedFiles = async (): Promise<{ removed: number; bytes: numb
   return { removed, bytes }
 }
 
-/** 清除本地保存的聊天记录（不碰服务器，下次同步会重新拉回） */
-export const clearLocalChatData = async (): Promise<void> => {
+/** 清除仅本地保存的附件（不可重新下载）；同时移除本地会话里的附件引用 */
+export const clearLocalOnlyFiles = async (): Promise<{
+  removed: number
+  bytes: number
+  ids: string[]
+}> => {
   const db = await getDB()
+  const keep = await collectLocalOnlyFileIds()
+  if (keep.size === 0) {
+    return { removed: 0, bytes: 0, ids: [] }
+  }
+  const files = await db.getAll('files')
+  const targets = files.filter((file) => keep.has(file.id))
+  if (targets.length === 0) {
+    return { removed: 0, bytes: 0, ids: [] }
+  }
+  const ids = new Set(targets.map((file) => file.id))
+  const sessions = await db.getAll('sessions')
+  const changed: Session[] = []
+  for (const session of sessions) {
+    let touched = false
+    const messages = session.messages.map((message) => {
+      if (message.role !== 'user' || message.files.length === 0) {
+        return message
+      }
+      const nextFiles = message.files.filter((file) => !ids.has(file.id))
+      if (nextFiles.length === message.files.length) {
+        return message
+      }
+      touched = true
+      return { ...message, files: nextFiles }
+    })
+    if (touched) {
+      changed.push({ ...session, messages })
+    }
+  }
+  const tx = db.transaction(['files', 'sessions', 'sessionSummaries'], 'readwrite')
   await Promise.all([
-    db.clear('sessions'),
-    db.clear('sessionSummaries'),
-    db.clear('files'),
-    db.clear('filesStaging'),
-    db.clear('sessionsStaging'),
+    ...targets.map((file) => tx.objectStore('files').delete(file.id)),
+    ...changed.map((session) => tx.objectStore('sessions').put(session)),
+    ...changed.map((session) =>
+      tx.objectStore('sessionSummaries').put(storedSummary(session))
+    ),
+    tx.done,
+  ])
+  return {
+    removed: targets.length,
+    bytes: targets.reduce((total, file) => total + file.blob.size, 0),
+    ids: [...ids],
+  }
+}
+
+/** 只清聊天记录：保留附件，并把附件标记为本地/可下载，避免清空会话后无法分类 */
+export const clearLocalChatRecords = async (): Promise<void> => {
+  const db = await getDB()
+  const keep = await collectLocalOnlyFileIds()
+  const files = await db.getAll('files')
+  const updates: StoredFile[] = []
+  for (const file of files) {
+    const localOnly = file.localOnly === true || keep.has(file.id)
+    if (file.localOnly !== localOnly) {
+      updates.push({ ...file, localOnly })
+    }
+  }
+  const tx = db.transaction(
+    ['files', 'sessions', 'sessionSummaries', 'sessionsStaging', 'filesStaging'],
+    'readwrite'
+  )
+  await Promise.all([
+    ...updates.map((file) => tx.objectStore('files').put(file)),
+    tx.objectStore('sessions').clear(),
+    tx.objectStore('sessionSummaries').clear(),
+    tx.objectStore('sessionsStaging').clear(),
+    tx.objectStore('filesStaging').clear(),
+    tx.done,
   ])
 }

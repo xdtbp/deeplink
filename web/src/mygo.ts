@@ -6,7 +6,6 @@ import { bind, event } from "mygo-runtime";
 
 export const NativeBridge = {
   applyTheme: bind<[string, number, string, boolean], boolean>("NativeBridge.ApplyTheme", (epoch: string, seq: number, background: string, dark: boolean) => [epoch, seq, background, dark]),
-  dsChatEvent: bind<[string, string, string, string], boolean>("NativeBridge.DsChatEvent", (event: string, requestID: string, a: string, b: string) => [event, requestID, a, b]),
   haptic: bind<[], boolean>("NativeBridge.Haptic", () => []),
   listRecentPhotos: bind<[number], string>("NativeBridge.ListRecentPhotos", (limit: number) => [limit]),
   photoData: bind<[string], string>("NativeBridge.PhotoData", (id: string) => [id]),

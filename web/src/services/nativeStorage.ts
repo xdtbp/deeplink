@@ -17,6 +17,14 @@ type Payload = {
   cache?: number
   tempCache?: number
   asr?: number
+  software?: number
+  webviewData?: number
+  webviewCache?: number
+  other?: number
+  appSize?: number
+  userData?: number
+  systemData?: number
+  systemCache?: number
   error?: string
 }
 
@@ -26,6 +34,14 @@ export type NativeStorage = {
   cache: number
   tempCache: number
   asr: number
+  software: number
+  webviewData: number
+  webviewCache: number
+  other: number
+  appSize: number
+  userData: number
+  systemData: number
+  systemCache: number
 }
 
 const bridge = (): Bridge | undefined =>
@@ -115,6 +131,14 @@ export const readNativeStorage = (): Promise<NativeStorage | null> =>
         cache: Number(payload.cache) || 0,
         tempCache: Number(payload.tempCache) || 0,
         asr: Number(payload.asr) || 0,
+        software: Number(payload.software) || 0,
+        webviewData: Number(payload.webviewData) || 0,
+        webviewCache: Number(payload.webviewCache) || 0,
+        other: Number(payload.other) || 0,
+        appSize: Number(payload.appSize) || 0,
+        userData: Number(payload.userData) || 0,
+        systemData: typeof payload.systemData === 'number' ? payload.systemData : -1,
+        systemCache: typeof payload.systemCache === 'number' ? payload.systemCache : -1,
       })
     })
     api.storageInfo?.(requestId)

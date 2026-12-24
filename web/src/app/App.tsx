@@ -5,7 +5,7 @@ import { useTranslate } from '../i18n/index.js'
 import { haptic } from '../services/haptics.js'
 import { isVoiceInputActive } from '../services/voiceInputState.js'
 import { installMessageSelection } from '../services/messageSelection.js'
-import { applyLayoutModeAttributes, applyLiquidGlassRootAttributes, COMPACT_DESKTOP_MAX_WIDTH, setAuthRoute, setSiderCollapsed, useSettings } from '../services/settings.js'
+import { applyLayoutModeAttributes, COMPACT_DESKTOP_MAX_WIDTH, setAuthRoute, setSiderCollapsed, useSettings } from '../services/settings.js'
 import { useAccount } from '../services/account.js'
 import { setupAccount } from '../services/account.js'
 import {
@@ -76,10 +76,7 @@ import { MobileSider, Sider } from '../components/sider/Sider.js'
 import { SYNC_DISABLED, syncServer, useRelay } from '../services/relay.js'
 import { resetSourcesForServerChange, useSources } from '../services/client/sources.js'
 import { isNativeDsSource } from '../services/client/dsWeb.js'
-import { prewarmDsWebChat } from '../services/client/dsChat.js'
 import { LOCAL_ACCOUNTS_EVENT, syncAmbientLocalAuth } from '../services/localAccounts.js'
-import { AppGlassPartsSync } from '../components/developer/AppGlassPartsSync.js'
-import { useGlassLab } from '../services/liquidGlassLab.js'
 import { useShareSelection } from '../services/client/shareSelection.js'
 import { closeSharePreview, installSharePreviewBridge, useSharePreview } from '../services/client/sharePreview.js'
 import { useClientUi } from '../services/client/ui.js'
@@ -88,14 +85,6 @@ import styles from './App.module.css'
 
 const SessionView = lazy(() =>
   import('../components/session/SessionView.js').then((module) => ({ default: module.SessionView }))
-)
-const LiquidGlassBackdrop = lazy(() =>
-  import('../liquid-glass/LiquidGlassBackdrop.js').then((module) => ({
-    default: module.LiquidGlassBackdrop,
-  }))
-)
-const GlassLab = lazy(() =>
-  import('../components/developer/GlassLab.js').then((module) => ({ default: module.GlassLab }))
 )
 const SettingsDialog = lazy(() =>
   import('../components/settings/SettingsDialog.js').then((module) => ({ default: module.SettingsDialog }))
@@ -132,9 +121,6 @@ const BalanceSheet = lazy(() =>
 )
 const KeyFloatWindow = lazy(() =>
   import('../components/developer/FloatingWindows.js').then((module) => ({ default: module.KeyFloatWindow }))
-)
-const LiquidGlassFloatWindow = lazy(() =>
-  import('../components/developer/FloatingWindows.js').then((module) => ({ default: module.LiquidGlassFloatWindow }))
 )
 
 /** 分享图片预览需要保留退出动画：首次打开后再保持挂载，关闭动画结束后内部会卸载 */
@@ -201,10 +187,8 @@ export const App = () => {
   const rawTourActive = useGuide((state) => state.tour)
   // 移动端侧边栏以独立抽屉管理开合状态
   const siderCollapsed = useSettings((state) => state.siderCollapsed) && !isMobile
-  const liquidGlass = useSettings((state) => state.liquidGlass)
   // 界面引导仅适配手机模式；平板模式直接隐藏并结束已开启的引导
   const tourActive = rawTourActive && !desktopMode
-  const glassLabOpen = useGlassLab((state) => state.open)
   const settingsOpen = useSettingsDialog((state) => state.open)
   const shareSheetOpen = useShareSelection((state) => state.active || state.closing)
   const sharePreviewOpen = useSharePreview((state) => state.item !== null)
@@ -212,7 +196,6 @@ export const App = () => {
   const transferOpen = useClientUi((state) => state.transfer !== null)
   const balanceOpen = useClientUi((state) => state.balance !== null)
   const keyFloatEnabled = useDeveloper((state) => state.keyFloatEnabled)
-  const liquidFloatEnabled = useDeveloper((state) => state.liquidFloatEnabled)
   const ready = useChatStore((state) => state.ready)
   /** 同步服务器换了、或第一次配置中继后，都要重连 SSE */
   const syncServerId = useRelay((state) => state.syncServerId)
@@ -266,7 +249,6 @@ export const App = () => {
 
   useEffect(() => {
     applyLayoutModeAttributes()
-    applyLiquidGlassRootAttributes()
     syncPageBackground()
     // 平板模式点击输入框时 IME 会报出极小的底部 inset，导致 WebView 底部缩小 1~2px；
     // 普通安卓窗口缩放/键盘抬起通常超过 24px，忽略这个阈值内的抖动可避免输入框上抬。
@@ -299,7 +281,7 @@ export const App = () => {
       window.removeEventListener('resize', onResize)
       window.removeEventListener('orientationchange', onResize)
     }
-  }, [desktopMode, tabletUiScale, liquidGlass])
+  }, [desktopMode, tabletUiScale])
 
   useEffect(() => {
     if (!loading) {
@@ -652,44 +634,26 @@ export const App = () => {
   useEffect(closeMobileSider, [activeId, isMobile])
 
   useEffect(() => {
-    // 会话列表可能上千条（读库 + 排序 ≈ 100ms+），等首屏画完再做，
-    // 别和「欢迎页第一帧」抢主线程
-    // 账号是同步读原生缓存的：必须立刻挂上，否则「是否已登录」判断会误判成未登录
+    // 账号缓存与本地会话读取都是异步/轻量操作，立即启动，不再额外等首帧空闲
     setupAccount()
-    const start = () => {
-      void initChat()
-      // 首屏绘制后空闲时预加载对话页，点开会话时不再等脚本解析
-      const preload = () => {
-        void import('../components/session/SessionView.js').catch(() => {})
-        void import('../components/settings/SettingsDialog.js').catch(() => {})
-      }
-      const idle = (
-        window as unknown as {
-          requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
-        }
-      ).requestIdleCallback
-      if (idle) {
-        idle(preload, { timeout: 2500 })
-      } else {
-        window.setTimeout(preload, 1200)
-      }
+    void initChat()
+    // 会话页体积较大，延后到空闲时预加载，不跟启动抢主线程
+    const preload = () => {
+      void import('../components/session/SessionView.js').catch(() => {})
     }
-    let raf = 0
-    let timer = 0
-    raf = window.requestAnimationFrame(() => {
+    const timer = window.setTimeout(() => {
       const idle = (
         window as unknown as {
           requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
         }
       ).requestIdleCallback
       if (idle) {
-        idle(start, { timeout: 400 })
+        idle(preload, { timeout: 1800 })
       } else {
-        timer = window.setTimeout(start, 0)
+        preload()
       }
-    })
+    }, 1200)
     return () => {
-      cancelAnimationFrame(raf)
       window.clearTimeout(timer)
     }
   }, [])
@@ -737,43 +701,6 @@ export const App = () => {
     }
     useSources.getState().syncNativeSources()
   }, [disclaimerAccepted])
-
-  // 预启动隐藏 DS 网页引擎（仅在使用本地 DS 账号时），缩短首次发送等待
-  useEffect(() => {
-    if (!disclaimerAccepted) {
-      return
-    }
-    let cancelled = false
-    let timer = 0
-    let idleId = 0
-    const prewarm = () => {
-      if (cancelled) {
-        return
-      }
-      const state = useSources.getState()
-      if (isNativeDsSource(state.activeSource) || state.sources.some((item) => isNativeDsSource(item.id))) {
-        prewarmDsWebChat()
-      }
-    }
-    const idle = window.requestIdleCallback?.bind(window)
-    timer = window.setTimeout(() => {
-      if (cancelled) {
-        return
-      }
-      if (idle) {
-        idleId = idle(prewarm, { timeout: 2000 })
-      } else {
-        prewarm()
-      }
-    }, 900)
-    return () => {
-      cancelled = true
-      window.clearTimeout(timer)
-      if (idleId) {
-        window.cancelIdleCallback?.(idleId)
-      }
-    }
-  }, [disclaimerAccepted, activeSource])
 
   // 启动时如果停在本地 DS 账号，立即独立拉一次历史列表。
   // 不能等 connect/bootstrap：中继慢或离线时会把 DS 列表一直拖成空白。
@@ -1436,11 +1363,6 @@ export const App = () => {
           } as CSSProperties
         }
       >
-        {liquidGlass ? (
-          <Suspense fallback={null}>
-            <LiquidGlassBackdrop />
-          </Suspense>
-        ) : null}
         {isMobile ? (
           <MobileSider />
         ) : (
@@ -1562,20 +1484,9 @@ export const App = () => {
           <BalanceSheet />
         </Suspense>
       ) : null}
-      {glassLabOpen ? (
-        <Suspense fallback={null}>
-          <GlassLab />
-        </Suspense>
-      ) : null}
-      <AppGlassPartsSync />
       {keyFloatEnabled ? (
         <Suspense fallback={null}>
           <KeyFloatWindow />
-        </Suspense>
-      ) : null}
-      {liquidFloatEnabled ? (
-        <Suspense fallback={null}>
-          <LiquidGlassFloatWindow />
         </Suspense>
       ) : null}
       {updateInfo ? (

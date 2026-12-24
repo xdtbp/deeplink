@@ -113,6 +113,9 @@ const installSink = () => {
     if (waiter) {
       waiters.delete(payload.requestId)
       waiter(payload)
+      if (waiters.size === 0 && document.visibilityState === 'hidden') {
+        releaseLocalAsrEngine()
+      }
     }
   }
   w.__dsLocalAsrStatus = (payload) => {
@@ -129,6 +132,32 @@ const installSink = () => {
   }
 }
 installSink()
+
+const releaseLocalAsrEngine = () => {
+  if (waiters.size > 0) {
+    return
+  }
+  try {
+    bridge()?.localAsrRelease?.()
+  } catch {
+    // ignore
+  }
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      releaseLocalAsrEngine()
+    }
+  })
+  window.addEventListener('pagehide', releaseLocalAsrEngine)
+  const memoryHolder = window as unknown as { __dsMemoryTrim?: () => void }
+  const previousTrim = memoryHolder.__dsMemoryTrim
+  memoryHolder.__dsMemoryTrim = () => {
+    previousTrim?.()
+    releaseLocalAsrEngine()
+  }
+}
 
 /** 用户首次主动使用语音识别且当前出口为本地模型时，才启动模型下载 */
 export const prepareLocalAsrOnUse = (): void => {
