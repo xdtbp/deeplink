@@ -836,45 +836,69 @@ html:not([data-desktop-mode]) {
   transform: rotate(45deg);
 }
 
-/* 移动端：加大开关与发送按钮的触摸区 */
+/* 移动端：更紧凑的输入框和功能栏，按钮贴近底部 */
 html:not([data-desktop-mode]) {
+  .wrapper {
+    --ds-composer-radius: 22px;
+    --line-height: 22px;
+    --input-padding-top: 8px;
+    font-size: 15px;
+  }
+
+  .textarea,
+  .mirror {
+    padding-left: 14px;
+    padding-right: 11px;
+  }
+
+  .mirror {
+    font-size: 15px;
+    line-height: 22px;
+  }
+
+  .voiceModeWrapper {
+    min-height: 46px;
+  }
+
   .toggles {
     gap: 6px;
-    padding-right: 2px;
+    padding: 1px 2px;
+    margin: -1px -2px;
   }
 
   .toggle {
-    height: 37px;
-    padding: 0 10px;
+    height: 30px;
+    padding: 0 9px;
     gap: 3px;
-    font-size: 13px;
+    border-radius: 15px;
+    font-size: 12.5px;
+    line-height: 18px;
+  }
+
+  .toggle svg {
+    width: 13px;
+    height: 13px;
+  }
+
+  .right {
+    gap: 2px;
+  }
+
+  .right :global([data-ds-icon-button]) {
+    width: 34px;
+    height: 34px;
   }
 
   .sendButton {
-    width: 40px;
-    height: 40px;
+    width: 34px;
+    height: 34px;
+    margin-left: 4px;
   }
 
   .functionRow {
     gap: 6px;
-    padding: 10px 12px 12px;
-  }
-}
-
-/* 移动端输入框整体再放大一档 */
-html:not([data-desktop-mode]) {
-  .wrapper {
-    font-size: 16px;
-    --line-height: 25px;
-  }
-
-  .toggle {
-    font-size: 14px;
-  }
-
-  .mirror {
-    font-size: 16px;
-    line-height: 25px;
+    margin-top: 2px;
+    padding: 6px 10px 7px;
   }
 }
 

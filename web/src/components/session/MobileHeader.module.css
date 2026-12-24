@@ -138,6 +138,12 @@
   }
 }
 
+.jumpItemActive {
+  background: var(--dsw-specific-selector);
+  color: var(--dsw-alias-brand-text);
+  font-weight: 500;
+}
+
 @keyframes jumpPanelIn {
   from {
     opacity: 0;

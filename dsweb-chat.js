@@ -294,6 +294,7 @@
     var batch = { THINK: '', RESPONSE: '' }
     var receivedCount = 0
     var timer = null
+    var firstDelta = true
     function flush() {
       timer = null
       if (batch.THINK) AndroidDsChat.onDelta(requestId, 'THINK', batch.THINK)
@@ -304,7 +305,12 @@
     function delta(kind, text) {
       receivedCount += 1
       batch[kind === 'THINK' ? 'THINK' : 'RESPONSE'] += text
-      if (!timer) timer = setTimeout(flush, 35)
+      if (firstDelta) {
+        firstDelta = false
+        flush()
+        return
+      }
+      if (!timer) timer = setTimeout(flush, 16)
     }
     try {
       if (!sessionId) {
@@ -465,23 +471,34 @@
     }
   }
 
-  function base64ToBlob(base64, mime) {
+  function base64ToBytes(base64) {
     var binary = atob(base64)
     var bytes = new Uint8Array(binary.length)
     for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-    return new Blob([bytes], { type: mime || 'application/octet-stream' })
+    return bytes
   }
 
-  async function uploadOne(payload) {
+  function base64ToBlob(base64, mime) {
+    return new Blob([base64ToBytes(base64)], { type: mime || 'application/octet-stream' })
+  }
+
+  var uploadBuffers = {}
+
+  function uploadErrorText(e) {
+    return (e && e.message) || L('附件上传失败', 'Attachment upload failed')
+  }
+
+  async function uploadOne(payload, overrideBlob) {
     var requestId = payload.requestId
     var token = payload.token
     var uploadController = new AbortController()
     uploads[requestId] = uploadController
     try {
+      if (!overrideBlob && typeof payload.base64 !== 'string') throw new Error(L('附件数据无效', 'Invalid attachment data'))
       var pow = await createPow(token, '/api/v0/file/upload_file', uploadController.signal)
       if (uploadController.signal.aborted) throw new DOMException('Aborted', 'AbortError')
       var form = new FormData()
-      var blob = base64ToBlob(payload.base64, payload.mime)
+      var blob = overrideBlob || base64ToBlob(payload.base64, payload.mime)
       form.append('file', blob, payload.name || 'file')
       var uploadHeaders = clientHeaders(token)
       uploadHeaders['user-agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'
@@ -514,7 +531,7 @@
       }
       AndroidDsChat.onUploaded(requestId, id)
     } catch (e) {
-      AndroidDsChat.onUploadError(requestId, (e && e.message) || L('附件上传失败', 'Attachment upload failed'))
+      AndroidDsChat.onUploadError(requestId, uploadErrorText(e))
     } finally {
       if (uploads[requestId] === uploadController) delete uploads[requestId]
     }
@@ -530,6 +547,55 @@
     run(payload)
   }
   window.__dsWebUpload = function (payload) { uploadOne(payload) }
+  window.__dsWebPrewarm = function () {
+    try {
+      if (typeof WebAssembly === 'object') compileWasm().catch(function () {})
+    } catch (e) {}
+    return true
+  }
+  window.__dsWebUploadBegin = function (payload) {
+    if (!payload || !payload.requestId) return false
+    uploadBuffers[payload.requestId] = {
+      token: payload.token,
+      name: payload.name || 'file',
+      mime: payload.mime || 'application/octet-stream',
+      chunks: []
+    }
+    return true
+  }
+  window.__dsWebUploadChunk = function (requestId, base64) {
+    var entry = uploadBuffers[requestId]
+    if (!entry) return false
+    try {
+      entry.chunks.push(base64ToBytes(String(base64 || '')))
+      return true
+    } catch (e) {
+      delete uploadBuffers[requestId]
+      return false
+    }
+  }
+  window.__dsWebUploadEnd = function (requestId) {
+    var entry = uploadBuffers[requestId]
+    if (!entry) return false
+    delete uploadBuffers[requestId]
+    try {
+      var blob = new Blob(entry.chunks, { type: entry.mime })
+      uploadOne({ requestId: requestId, token: entry.token, name: entry.name, mime: entry.mime }, blob)
+      return true
+    } catch (e) {
+      AndroidDsChat.onUploadError(requestId, uploadErrorText(e))
+      return false
+    }
+  }
+  window.__dsWebUploadAbort = function (requestId) {
+    delete uploadBuffers[requestId]
+    var upload = uploads[requestId]
+    if (upload) {
+      try { upload.abort() } catch (e) {}
+      delete uploads[requestId]
+    }
+    return true
+  }
   async function stopOfficialStream(entry) {
     try {
       if (!entry || !entry.token || !entry.sessionId || entry.responseMessageId == null) return

@@ -73,14 +73,53 @@ type dsChatEvent struct {
 	b         string
 }
 
-var dsChatEventQueue = make(chan dsChatEvent, 512)
+var dsChatEventMu sync.Mutex
+var dsChatEventBacklog []dsChatEvent
+var dsChatEventHead int
+var dsChatEventNotify = make(chan struct{}, 1)
 
+// 无界有序队列：页面高频回调超过处理速度时不丢事件，也不会像 goroutine 兜底那样让
+// done/error 抢在 delta 前面到达；相邻同请求增量顺带合并以控制内存。
 func enqueueDsChatEvent(ev dsChatEvent) {
-	select {
-	case dsChatEventQueue <- ev:
-	default:
-		go func() { dsChatEventQueue <- ev }()
+	dsChatEventMu.Lock()
+	if dsChatEventHead > 0 && (dsChatEventHead >= 1024 && dsChatEventHead*2 >= len(dsChatEventBacklog)) {
+		remaining := append([]dsChatEvent(nil), dsChatEventBacklog[dsChatEventHead:]...)
+		dsChatEventBacklog = remaining
+		dsChatEventHead = 0
 	}
+	if ev.event == "delta" && len(dsChatEventBacklog) > dsChatEventHead {
+		last := &dsChatEventBacklog[len(dsChatEventBacklog)-1]
+		if last.event == "delta" && last.requestID == ev.requestID && last.a == ev.a && len(last.b)+len(ev.b) <= 32*1024 {
+			last.b += ev.b
+			dsChatEventMu.Unlock()
+			return
+		}
+	}
+	dsChatEventBacklog = append(dsChatEventBacklog, ev)
+	dsChatEventMu.Unlock()
+	select {
+	case dsChatEventNotify <- struct{}{}:
+	default:
+	}
+}
+
+func dequeueDsChatEvent() (dsChatEvent, bool) {
+	dsChatEventMu.Lock()
+	defer dsChatEventMu.Unlock()
+	if dsChatEventHead >= len(dsChatEventBacklog) {
+		if dsChatEventBacklog != nil {
+			dsChatEventBacklog = nil
+			dsChatEventHead = 0
+		}
+		return dsChatEvent{}, false
+	}
+	ev := dsChatEventBacklog[dsChatEventHead]
+	dsChatEventHead++
+	if dsChatEventHead >= len(dsChatEventBacklog) {
+		dsChatEventBacklog = nil
+		dsChatEventHead = 0
+	}
+	return ev, true
 }
 
 type dsChatPageEvent struct {
@@ -170,38 +209,48 @@ func dsChatEventLoop() {
 		})
 	}
 
+	handle := func(ev dsChatEvent) {
+		item, ok := dsChatEventPage(ev)
+		if !ok {
+			return
+		}
+		if item.delta {
+			if n := len(pending); n > 0 {
+				last := &pending[n-1]
+				if last.delta && last.requestID == item.requestID && last.kind == item.kind && len(last.text)+len(item.text) <= 32*1024 {
+					last.text += item.text
+					last.payload["text"] = last.text
+					pendingBytes += len(item.text)
+					if pendingBytes >= maxBatchBytes {
+						flush()
+					} else {
+						schedule()
+					}
+					return
+				}
+			}
+			pending = append(pending, item)
+			pendingBytes += len(item.text)
+			if pendingBytes >= maxBatchBytes {
+				flush()
+			} else {
+				schedule()
+			}
+			return
+		}
+		pending = append(pending, item)
+		flush()
+	}
+
 	for {
 		select {
-		case ev := <-dsChatEventQueue:
-			item, ok := dsChatEventPage(ev)
-			if !ok {
-				continue
-			}
-			if item.delta {
-				if n := len(pending); n > 0 {
-					last := &pending[n-1]
-					if last.delta && last.requestID == item.requestID && last.kind == item.kind && len(last.text)+len(item.text) <= 32*1024 {
-						last.text += item.text
-						last.payload["text"] = last.text
-						pendingBytes += len(item.text)
-						if pendingBytes >= maxBatchBytes {
-							flush()
-						} else {
-							schedule()
-						}
-						continue
-					}
+		case <-dsChatEventNotify:
+			for {
+				ev, ok := dequeueDsChatEvent()
+				if !ok {
+					break
 				}
-				pending = append(pending, item)
-				pendingBytes += len(item.text)
-				if pendingBytes >= maxBatchBytes {
-					flush()
-				} else {
-					schedule()
-				}
-			} else {
-				pending = append(pending, item)
-				flush()
+				handle(ev)
 			}
 		case <-flushTimer:
 			scheduled = false
@@ -211,8 +260,9 @@ func dsChatEventLoop() {
 }
 
 type dsEngineHolder struct {
-	mu  sync.Mutex
-	win *mygo.Window
+	mu       sync.Mutex
+	scriptMu sync.Mutex
+	win      *mygo.Window
 }
 
 var dsEngine = &dsEngineHolder{}
@@ -322,11 +372,12 @@ func (e *dsEngineHolder) ensureScript(page *mygo.Page) error {
 
 func (e *dsEngineHolder) updateLocaleIfRunning() {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.win == nil || e.win.IsDestroyed() {
+	win := e.win
+	e.mu.Unlock()
+	if win == nil || win.IsDestroyed() {
 		return
 	}
-	page := e.win.Page()
+	page := win.Page()
 	if page == nil {
 		return
 	}
@@ -337,8 +388,8 @@ func (e *dsEngineHolder) updateLocaleIfRunning() {
 
 func (e *dsEngineHolder) evalEngine(jsExpr string, needScript bool) error {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	win, err := e.ensureWindowLocked()
+	e.mu.Unlock()
 	if err != nil || win == nil || win.IsDestroyed() {
 		return fmt.Errorf("%s", appText("DS 网页引擎不可用", "DS web engine is unavailable"))
 	}
@@ -347,14 +398,43 @@ func (e *dsEngineHolder) evalEngine(jsExpr string, needScript bool) error {
 		return fmt.Errorf("%s", appText("DS 网页引擎不可用", "DS web engine is unavailable"))
 	}
 	if needScript {
-		if err := e.ensureScript(page); err != nil {
+		// 注入/等待页面加载期间不占住 e.mu，停止等请求可以立即到达页面
+		e.scriptMu.Lock()
+		err = e.ensureScript(page)
+		e.scriptMu.Unlock()
+		if err != nil {
 			return err
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	_, err = page.EvalContext(ctx, jsExpr)
-	return err
+	val, err := page.EvalContext(ctx, jsExpr)
+	if err != nil {
+		return err
+	}
+	if needScript {
+		switch v := val.(type) {
+		case bool:
+			if !v {
+				return fmt.Errorf("%s", appText("DS 网页引擎未就绪", "DS web engine is not ready"))
+			}
+		case string:
+			if strings.TrimSpace(v) != "" {
+				return fmt.Errorf("%s", v)
+			}
+			return fmt.Errorf("%s", appText("DS 网页引擎未就绪", "DS web engine is not ready"))
+		default:
+			return fmt.Errorf("%s", appText("DS 网页引擎未就绪", "DS web engine is not ready"))
+		}
+	}
+	return nil
+}
+
+// dsWebInvokeScript calls one of the injected engine entry points and reports
+// whether it actually ran, so a reloaded/missing page never leaves a request
+// waiting forever.
+func dsWebInvokeScript(fn string, payload any) string {
+	return "(function(){if(typeof window." + fn + "!=='function'){return false;}try{window." + fn + "(" + dsJSONArg(payload) + ");return true;}catch(e){return String(e&&e.message||e);}})()"
 }
 
 func dsJSONArg(v any) string {
@@ -391,7 +471,7 @@ func (s *accountStore) DsChatStart(requestID, accountID, sessionID, prompt strin
 		if consumeDsChatStopped(requestID) {
 			return
 		}
-		js := "window.__dsWebChat && window.__dsWebChat(" + dsJSONArg(payload) + ")"
+		js := dsWebInvokeScript("__dsWebChat", payload)
 		if err := dsEngine.evalEngine(js, true); err != nil {
 			enqueueDsChatEvent(dsChatEvent{"error", requestID, err.Error(), ""})
 		}
@@ -425,7 +505,7 @@ func (s *accountStore) DsChatRegenerate(requestID, accountID, sessionID, chatMes
 		if consumeDsChatStopped(requestID) {
 			return
 		}
-		js := "window.__dsWebRegenerate && window.__dsWebRegenerate(" + dsJSONArg(payload) + ")"
+		js := dsWebInvokeScript("__dsWebRegenerate", payload)
 		if err := dsEngine.evalEngine(js, true); err != nil {
 			enqueueDsChatEvent(dsChatEvent{"error", requestID, err.Error(), ""})
 		}
@@ -455,7 +535,7 @@ func (s *accountStore) DsChatEdit(requestID, accountID, sessionID, messageID, pr
 		if consumeDsChatStopped(requestID) {
 			return
 		}
-		js := "window.__dsWebEdit && window.__dsWebEdit(" + dsJSONArg(payload) + ")"
+		js := dsWebInvokeScript("__dsWebEdit", payload)
 		if err := dsEngine.evalEngine(js, true); err != nil {
 			enqueueDsChatEvent(dsChatEvent{"error", requestID, err.Error(), ""})
 		}
@@ -479,17 +559,74 @@ func (s *accountStore) DsChatUpload(requestID, accountID, base64Data, name, mime
 		if consumeDsChatStopped(requestID) {
 			return
 		}
-		js := "window.__dsWebUpload && window.__dsWebUpload(" + dsJSONArg(payload) + ")"
+		js := dsWebInvokeScript("__dsWebUpload", payload)
 		if err := dsEngine.evalEngine(js, true); err != nil {
 			enqueueDsChatEvent(dsChatEvent{"uploadError", requestID, err.Error(), ""})
 		}
 	}()
 }
 
+func (s *accountStore) DsChatUploadBegin(requestID, accountID, name, mime string) bool {
+	token := s.TokenFor(accountID)
+	if strings.TrimSpace(token) == "" {
+		enqueueDsChatEvent(dsChatEvent{"uploadError", requestID, appText("DS 登录已失效，请在接口管理里重新登录", "DS sign-in has expired. Please sign in again in Account management"), ""})
+		return false
+	}
+	payload := map[string]any{
+		"requestId": requestID,
+		"token":     token,
+		"name":      name,
+		"mime":      mime,
+	}
+	js := dsWebInvokeScript("__dsWebUploadBegin", payload)
+	if err := dsEngine.evalEngine(js, true); err != nil {
+		enqueueDsChatEvent(dsChatEvent{"uploadError", requestID, err.Error(), ""})
+		return false
+	}
+	return true
+}
+
+func (s *accountStore) DsChatUploadChunk(requestID, base64Data string) bool {
+	if strings.TrimSpace(requestID) == "" {
+		return false
+	}
+	js := "(function(){if(typeof window.__dsWebUploadChunk!=='function'){return false;}try{return window.__dsWebUploadChunk(" +
+		strconv.Quote(requestID) + "," + strconv.Quote(base64Data) + ")===true;}catch(e){return false;}})()"
+	return dsEngine.evalEngine(js, true) == nil
+}
+
+func (s *accountStore) DsChatUploadEnd(requestID string) bool {
+	js := "(function(){if(typeof window.__dsWebUploadEnd!=='function'){return false;}try{return window.__dsWebUploadEnd(" +
+		strconv.Quote(requestID) + ")===true;}catch(e){return false;}})()"
+	if err := dsEngine.evalEngine(js, true); err != nil {
+		enqueueDsChatEvent(dsChatEvent{"uploadError", requestID, err.Error(), ""})
+		return false
+	}
+	return true
+}
+
+func (s *accountStore) DsChatUploadAbort(requestID string) bool {
+	js := "(function(){if(typeof window.__dsWebUploadAbort!=='function'){return false;}try{return window.__dsWebUploadAbort(" +
+		strconv.Quote(requestID) + ");}catch(e){return false;}})()"
+	_ = dsEngine.evalEngine(js, false)
+	return true
+}
+
+// DsChatPrewarm starts the hidden DS web engine and kicks off the PoW WASM
+// download/compile before the first message, so the first send does not wait
+// for WebView creation + script injection + WASM compilation.
+func (s *accountStore) DsChatPrewarm() {
+	if err := dsEngine.evalEngine("true", true); err != nil {
+		return
+	}
+	js := "(function(){if(typeof window.__dsWebPrewarm==='function'){try{window.__dsWebPrewarm();}catch(e){}}return true;})()"
+	_ = dsEngine.evalEngine(js, true)
+}
+
 func (s *accountStore) DsChatStop(requestID string) {
 	markDsChatStopped(requestID)
 	go func() {
-		js := "window.__dsWebChatStop && window.__dsWebChatStop(" + dsJSONArg(requestID) + ")"
+		js := dsWebInvokeScript("__dsWebChatStop", requestID)
 		_ = dsEngine.evalEngine(js, false)
 	}()
 }

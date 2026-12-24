@@ -29,9 +29,8 @@ import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { HistoryProgress } from '../history/HistoryProgress.js'
 import { useHistoryImport } from '../history/useHistoryImport.js'
+import { markOnboarded } from './onboardingState.js'
 import styles from './Onboarding.module.css'
-
-const ONBOARDED_KEY = 'chat-demo:onboarded'
 
 /** 引导里可逐项申请的权限 */
 const PERMISSIONS: { key: AppPermission; title: TranslationKey; desc: TranslationKey }[] = [
@@ -39,23 +38,6 @@ const PERMISSIONS: { key: AppPermission; title: TranslationKey; desc: Translatio
   { key: 'camera', title: 'permCameraTitle', desc: 'permCameraDesc' },
   { key: 'media', title: 'permMediaTitle', desc: 'permMediaDesc' },
 ]
-
-/** 是否已经完成首次引导 */
-export const isOnboarded = (): boolean => {
-  try {
-    return localStorage.getItem(ONBOARDED_KEY) === 'true'
-  } catch {
-    return false
-  }
-}
-
-const markOnboarded = () => {
-  try {
-    localStorage.setItem(ONBOARDED_KEY, 'true')
-  } catch {
-    /* 隐私模式下写入失败时，本次会话内仍可正常使用 */
-  }
-}
 
 const AccountLine = ({ account }: { account: LocalAccount }) => (
   <div className={styles.accountLine}>

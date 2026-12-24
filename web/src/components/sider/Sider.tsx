@@ -10,7 +10,7 @@ import {
 } from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
-import { newChat, removeSession, revealSessionMessage, selectRemoteSession, selectSession, setSessionsPinned, useChatStore } from '../../services/chat/store.js'
+import { clearSearchExtraSessions, newChat, removeSession, revealSessionMessage, selectRemoteSession, selectSession, setSessionsPinned, useChatStore } from '../../services/chat/store.js'
 import { searchHistory, type SearchMatch } from '../../services/chat/search.js'
 import { isNativeDsSource } from '../../services/client/dsWeb.js'
 import { searchNativeDsHistory, searchRemoteHistory } from '../../services/client/remoteSearch.js'
@@ -42,7 +42,6 @@ import {
   SIDER_PAGE_SIZE,
   useSiderListControl,
 } from './siderListControl.js'
-import { AccountFooter } from './AccountFooter.js'
 import { SessionItem } from './SessionItem.js'
 import { SourceSwitcher } from './SourceSwitcher.js'
 import styles from './Sider.module.css'
@@ -121,7 +120,7 @@ export const Sider = memo(function Sider({
     if (extraSummaries.length === 0 || !activeId || extraIds.has(activeId)) {
       return
     }
-    useSources.getState().clearExtraSessions(activeSource)
+    clearSearchExtraSessions(activeSource)
   }, [activeId, activeSource, extraIds, extraSummaries.length])
   // 本地与远端共用同一个 activeId（ChatView 也只认这一份状态）
   const activeRowId = activeIdOverride ?? (tourActive ? TOUR_DEMO_SESSION_ID : activeId)
@@ -233,6 +232,7 @@ export const Sider = memo(function Sider({
   const refreshingRef = useRef(false)
   const listRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
+  const resultJumpTimerRef = useRef(0)
   /** 下拉刷新的回调挂在一次性事件监听里，用 ref 读最新的源与搜索词 */
   const activeSourceRef = useRef(activeSource)
   activeSourceRef.current = activeSource
@@ -442,7 +442,7 @@ export const Sider = memo(function Sider({
       return
     }
     // 新搜索先清掉上一次的结果和临时命中，避免旧内容继续显示
-    useSources.getState().clearExtraSessions(activeSource)
+    clearSearchExtraSessions(activeSource)
     setResults([])
     setSearching(true)
     const controller = new AbortController()
@@ -488,6 +488,16 @@ export const Sider = memo(function Sider({
     setSelectedIds([])
   }, [activeSource])
 
+  useEffect(
+    () => () => {
+      if (resultJumpTimerRef.current) {
+        window.clearTimeout(resultJumpTimerRef.current)
+        resultJumpTimerRef.current = 0
+      }
+    },
+    []
+  )
+
   const openResult = (match: SearchMatch) => {
     const source = useSources.getState().activeSource
     const state = useSources.getState()
@@ -523,7 +533,15 @@ export const Sider = memo(function Sider({
       const messageId = match.messageId
       const sessionId = match.sessionId
       let tries = 0
+      if (resultJumpTimerRef.current) {
+        window.clearTimeout(resultJumpTimerRef.current)
+        resultJumpTimerRef.current = 0
+      }
       const jump = () => {
+        resultJumpTimerRef.current = 0
+        if (useChatStore.getState().activeId !== sessionId) {
+          return
+        }
         // 旧分支/旧版本里的消息不在当前可见路径上，先切到包含它的分支再定位
         revealSessionMessage(sessionId, messageId)
         if (document.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`)) {
@@ -531,10 +549,10 @@ export const Sider = memo(function Sider({
           return
         }
         if (tries++ < 60) {
-          window.setTimeout(jump, 150)
+          resultJumpTimerRef.current = window.setTimeout(jump, 150)
         }
       }
-      window.setTimeout(jump, 150)
+      resultJumpTimerRef.current = window.setTimeout(jump, 150)
     }
     closeMobileSider()
     setQuery('')
@@ -831,12 +849,25 @@ export const Sider = memo(function Sider({
 
   /** 滚动到当前对话（平滑滚动，不直接跳） */
   const locateActive = () => {
-    const list = listRef.current
-    if (!list || !activeRowId) {
+    const id = activeRowId
+    if (!id) {
       return
     }
-    const target = list.querySelector<HTMLElement>(`[data-session-id="${activeRowId}"]`)
-    target?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    if (searchingMode) {
+      setQuery('')
+    }
+    const list = listRef.current
+    const target = list?.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(id)}"]`)
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      return
+    }
+    const index = orderedIdsRef.current.indexOf(id)
+    if (index < 0) {
+      return
+    }
+    setVisibleCount((prev) => Math.max(prev, index + 1 + Math.floor(SIDER_PAGE_SIZE / 2)))
+    setPendingReveal(id)
   }
 
   // 搜索结果 / 跳转消息后，侧边栏也同步定位到当前会话
@@ -1002,8 +1033,6 @@ export const Sider = memo(function Sider({
           <span>{t('newChat')}</span>
         </button>
       )}
-      {/* 搜索框下方：本地 / 中继名称 → API + DS 账号 的账号切换器 */}
-      <SourceSwitcher />
       {selectionMode ? (
         <div className={styles.selectionBar}>
           <div className={styles.selectionHead}>
@@ -1161,19 +1190,20 @@ export const Sider = memo(function Sider({
           </button>
         ) : null}
       </div>
-      <AccountFooter />
-      <div className={styles.bottom}>
+      <div className={styles.footerDock}>
         <button
           type="button"
-          className={styles.settings}
+          className={styles.footerSettings}
+          aria-label={t('settings')}
+          title={t('settings')}
           data-tour="open-settings"
           {...settingsTap}
         >
-          <span className={styles.settingsIcon}>
+          <span className={styles.footerSettingsIcon}>
             <IconSettingsOutline16 />
           </span>
-          <span className={styles.settingsLabel}>{t('settings')}</span>
         </button>
+        <SourceSwitcher />
       </div>
       {deleting ? (
         <Modal

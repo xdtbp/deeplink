@@ -1463,13 +1463,19 @@ const removeFailedReply = (sessionId: string, replyId: string) => {
     const parentId = reply.parentId ?? null
     const messages = session.messages.filter((message) => message.id !== replyId)
     const question = parentId ? messages.find((message) => message.id === parentId) : undefined
-    if (question?.role === 'user') {
-      const siblings = messages.filter(
-        (message) => message.role === 'assistant' && message.parentId === question.id
-      )
-      question.selectedChildId = siblings.at(-1)?.id
+    if (question?.role !== 'user') {
+      return { ...session, messages }
     }
-    return { ...session, messages }
+    const siblings = messages.filter(
+      (message) => message.role === 'assistant' && message.parentId === question.id
+    )
+    const selectedChildId = siblings.at(-1)?.id
+    return {
+      ...session,
+      messages: messages.map((message) =>
+        message.id === question.id ? { ...message, selectedChildId } : message
+      ),
+    }
   })
   return true
 }
@@ -1496,6 +1502,22 @@ export const selectRemoteSession = (source: string, id: string) => {
 
 /** 远端发消息：与本地走同一份消息/流式状态，只是请求换成 /client/chat */
 const pendingRemoteNewSessions = new Set<string>()
+
+/** 清掉搜索命中的临时摘要，但保留尚未拿到服务端 id 的新会话摘要 */
+export const clearSearchExtraSessions = (source?: string): void => {
+  const target = source ?? activeSourceId()
+  useSources.setState((state) => {
+    const extras = state.extraSessions[target] ?? []
+    if (extras.length === 0) {
+      return {}
+    }
+    const kept = extras.filter((item) => pendingRemoteNewSessions.has(item.id))
+    if (kept.length === extras.length) {
+      return {}
+    }
+    return { extraSessions: { ...state.extraSessions, [target]: kept } }
+  })
+}
 
 const sendRemoteMessage = (targetSessionId: string | null): boolean => {
   const source = activeSourceId()
@@ -1677,6 +1699,7 @@ const createReplyStream = (sessionId: string, initial: AssistantMessage) => {
       frame = requestAnimationFrame(flush)
     }
   }
+  let flushedFirst = false
   /** 新会话拿到服务端 id 后，后续增量继续写到真实 id 上 */
   const migrate = (nextId?: string) => {
     if (nextId && nextId !== currentId) {
@@ -1694,7 +1717,12 @@ const createReplyStream = (sessionId: string, initial: AssistantMessage) => {
     } else {
       pendingParts.push({ kind, text: delta })
     }
-    schedule()
+    if (!flushedFirst) {
+      flushedFirst = true
+      flush()
+    } else {
+      schedule()
+    }
   }
   const searchSeen = new Set<string>()
   const openSeen = new Set<string>()
@@ -2595,6 +2623,8 @@ export const selectMessageVersion = (sessionId: string, messageId: string) => {
     : undefined
   const questionKey = parent?.role === 'user' ? parent.remoteMessageId || parent.id : ''
   const previousSelected = parent?.selectedChildId
+  const previousRootMessageId = session.rootMessageId
+  const nextRootMessageId = selectVersion(session, messageId).rootMessageId
   if (isRemoteSource() && message.role === 'assistant' && message.remoteVersionId && questionKey) {
     setVersionPref(sessionId, questionKey, message.remoteVersionId)
   }
@@ -2613,15 +2643,30 @@ export const selectMessageVersion = (sessionId: string, messageId: string) => {
     }).catch((error) => {
       logError('chat', '切换远端回答版本失败', error)
       if (questionKey) {
-        setVersionPref(sessionId, questionKey, null)
+        const pref = loadVersionPrefs()[sessionId]?.[questionKey]
+        if (pref === undefined || pref === message.remoteVersionId) {
+          setVersionPref(sessionId, questionKey, null)
+        }
       }
-      updateSession(sessionId, (current) => ({
-        ...current,
-        rootMessageId: session.rootMessageId,
-        messages: current.messages.map((item) =>
-          item.id === parent?.id ? { ...item, selectedChildId: previousSelected } : item
-        ),
-      }))
+      updateSession(sessionId, (current) => {
+        const currentParent = parent
+          ? current.messages.find((item) => item.id === parent.id)
+          : undefined
+        // 用户已经再次切换版本时不要再把界面回滚到更旧的选择
+        if (!currentParent || currentParent.selectedChildId !== message.id) {
+          return current
+        }
+        return {
+          ...current,
+          rootMessageId:
+            current.rootMessageId === nextRootMessageId
+              ? previousRootMessageId
+              : current.rootMessageId,
+          messages: current.messages.map((item) =>
+            item.id === parent?.id ? { ...item, selectedChildId: previousSelected } : item
+          ),
+        }
+      })
     })
   }
 }
@@ -3108,6 +3153,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         const control: StreamControl = { streamId: makeStreamId(), cursor: 0 }
         let resumeAttempts = 0
         let completed = false
+        let flushedFirst = false
         for (;;) {
           try {
             const events = streamMessage(
@@ -3138,7 +3184,12 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
                 titleRequests.delete(controller)
               }
               reply = applyEvent(reply, event, Date.now(), blockIndexes)
-              if (document.visibilityState === 'hidden') {
+              const hasContent =
+                event.type === 'content_block_start' || event.type === 'content_block_delta'
+              if (!flushedFirst && hasContent) {
+                flushedFirst = true
+                flush()
+              } else if (document.visibilityState === 'hidden') {
                 flush()
               } else {
                 frame ||= requestAnimationFrame(flush)

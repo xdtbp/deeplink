@@ -2,7 +2,6 @@
 import './services/compat.js'
 import './app/theme.css'
 import './app/global.css'
-import './liquid-glass/liquid-glass.css'
 
 const shareRender = new URLSearchParams(window.location.search).has('shareRender')
 if (shareRender) {
@@ -11,7 +10,13 @@ if (shareRender) {
 
 // 动态加载业务模块：旧版本数据迁移需要先于 settings / chat store 的求值完成
 const boot = async () => {
-  if (!shareRender) {
+  let legacyDone = false
+  try {
+    legacyDone = localStorage.getItem('chat-demo:legacy-web-migrated-v1') === '1'
+  } catch {
+    legacyDone = false
+  }
+  if (!shareRender && !legacyDone) {
     try {
       const { runLegacyWebMigration } = await import('./services/legacyMigration.js')
       await runLegacyWebMigration()

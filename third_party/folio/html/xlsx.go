@@ -350,8 +350,8 @@ func (c *xlsx) sheetPart(part, name string) []byte {
 	if dimCols > maxPresentCol+50 {
 		cols = maxPresentCol + 50
 	}
-	if rows < 200 {
-		rows = 200
+	if rows < 60 {
+		rows = 60
 	}
 	if cols < 26 {
 		cols = 26
@@ -361,6 +361,14 @@ func (c *xlsx) sheetPart(part, name string) []byte {
 	}
 	if cols > 200 {
 		cols = 200
+	}
+	// 单页单元格上限，避免超大表格在 WebView 里一次铺出几十万节点。
+	const xlsxMaxPreviewCells = 60000
+	if rows > 0 && cols > 0 && rows*cols > xlsxMaxPreviewCells {
+		rows = xlsxMaxPreviewCells / cols
+		if rows < 20 {
+			rows = 20
+		}
 	}
 
 	b.WriteString(`<table class="xlsx-grid"><colgroup><col style="width:44px"/>`)

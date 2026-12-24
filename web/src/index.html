@@ -7,8 +7,15 @@
     <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#171717" media="(prefers-color-scheme: dark)" />
     <title>DeepSeek</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #f6f7f9; color-scheme: light dark; }
+      @media (prefers-color-scheme: dark) { html, body { background: #151517; } }
+      #ds-boot-splash { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+      #ds-boot-splash::after { content: ""; width: 24px; height: 24px; box-sizing: border-box; border: 2.5px solid rgba(125, 134, 150, 0.25); border-top-color: #4d6bfe; border-radius: 50%; animation: dsBootSpin .8s linear infinite; }
+      @keyframes dsBootSpin { to { transform: rotate(360deg); } }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><div id="ds-boot-splash" aria-hidden="true"></div></div>
   </body>
 </html>

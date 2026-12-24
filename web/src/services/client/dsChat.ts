@@ -32,6 +32,7 @@ type Bridge = {
     requestId: string
   ) => void
   stop?: (requestId: string) => void
+  prewarm?: () => void
   upload?: (
     accountId: string,
     base64: string,
@@ -39,6 +40,10 @@ type Bridge = {
     mime: string,
     requestId: string
   ) => void
+  uploadBegin?: (accountId: string, name: string, mime: string, requestId: string) => boolean
+  uploadChunk?: (requestId: string, base64: string) => boolean
+  uploadEnd?: (requestId: string) => boolean
+  uploadAbort?: (requestId: string) => boolean
   download?: (url: string, requestId: string) => void
 }
 
@@ -173,6 +178,15 @@ const installSinks = () => {
 }
 installSinks()
 
+/** 预启动隐藏的 DS 网页引擎并预编译 PoW WASM，缩短首条消息等待 */
+export const prewarmDsWebChat = () => {
+  try {
+    bridge()?.prewarm?.()
+  } catch {
+    // 预启动失败不影响正常发送
+  }
+}
+
 /**
  * 发送一轮 DS 网页消息。sessionId 为空表示新建会话，原生会通过 onMeta 返回官方 id。
  */
@@ -261,6 +275,8 @@ export const downloadDsWebUrl = async (url: string): Promise<Blob> => {
 }
 
 /** 上传一个附件到 DS 网页，返回官方 file id */
+const UPLOAD_CHUNK_SIZE = 256 * 1024
+
 export const uploadDsWebFile = async (
   source: string,
   blob: Blob,
@@ -269,50 +285,131 @@ export const uploadDsWebFile = async (
   signal?: AbortSignal
 ): Promise<string> => {
   const api = bridge()
-  if (!api?.upload) {
+  const beginUpload = api?.uploadBegin
+  const uploadChunk = api?.uploadChunk
+  const uploadEnd = api?.uploadEnd
+  const uploadAbort = api?.uploadAbort
+  const chunked = Boolean(beginUpload && uploadChunk && uploadEnd)
+  if (!chunked && !api?.upload) {
     throw new Error(translate('dsChatNativeUploadRequired'))
   }
   if (signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError')
   }
-  const base64 = await blobToBase64(blob)
+  const resolvedMime = mime || blob.type || 'application/octet-stream'
+  const legacyBase64 = chunked ? '' : await blobToBase64(blob)
   if (signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError')
   }
   const requestId = `ds-upload:${++seq}`
   return new Promise((resolve, reject) => {
+    let timer = 0
+    let settled = false
     const cleanup = () => {
       window.clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
     }
-    const timer = window.setTimeout(() => {
+    const settleResolve = (id: string) => {
+      if (settled) {
+        return
+      }
+      settled = true
       cleanup()
       uploadWaiters.delete(requestId)
-      reject(new Error(translate('dsChatUploadTimeout')))
-    }, 120_000)
+      resolve(id)
+    }
+    const settleReject = (error: Error) => {
+      if (settled) {
+        return
+      }
+      settled = true
+      cleanup()
+      uploadWaiters.delete(requestId)
+      reject(error)
+    }
     const onAbort = () => {
-      cleanup()
-      uploadWaiters.delete(requestId)
       try {
-        api.stop?.(requestId)
+        uploadAbort?.(requestId)
+        api?.stop?.(requestId)
       } catch {
         // ignore
       }
-      reject(new DOMException('Aborted', 'AbortError'))
+      settleReject(new DOMException('Aborted', 'AbortError'))
     }
+    timer = window.setTimeout(() => {
+      try {
+        uploadAbort?.(requestId)
+      } catch {
+        // ignore
+      }
+      settleReject(new Error(translate('dsChatUploadTimeout')))
+    }, 120_000)
     signal?.addEventListener('abort', onAbort, { once: true })
     uploadWaiters.set(requestId, {
-      resolve: (id) => {
-        cleanup()
-        resolve(id)
-      },
-      reject: (error) => {
-        cleanup()
-        reject(error)
-      },
+      resolve: settleResolve,
+      reject: settleReject,
       timer,
     })
-    api.upload?.(nativeDsAccountId(source), base64, name, mime || blob.type, requestId)
+    if (signal?.aborted) {
+      onAbort()
+      return
+    }
+    if (!chunked) {
+      try {
+        api?.upload?.(nativeDsAccountId(source), legacyBase64, name, resolvedMime, requestId)
+      } catch (error) {
+        settleReject(error instanceof Error ? error : new Error(String(error)))
+      }
+      return
+    }
+    try {
+      if (beginUpload?.(nativeDsAccountId(source), name, resolvedMime, requestId) === false) {
+        throw new Error(translate('dsChatUploadFailed'))
+      }
+    } catch (error) {
+      try {
+        uploadAbort?.(requestId)
+      } catch {
+        // ignore
+      }
+      settleReject(error instanceof Error ? error : new Error(String(error)))
+      return
+    }
+    void (async () => {
+      try {
+        for (let offset = 0; offset < blob.size; offset += UPLOAD_CHUNK_SIZE) {
+          if (settled) {
+            return
+          }
+          const base64 = await blobToBase64(blob.slice(offset, offset + UPLOAD_CHUNK_SIZE))
+          if (settled) {
+            return
+          }
+          if (signal?.aborted) {
+            throw new DOMException('Aborted', 'AbortError')
+          }
+          if (uploadChunk?.(requestId, base64) === false) {
+            throw new Error(translate('dsChatUploadFailed'))
+          }
+        }
+        if (settled) {
+          return
+        }
+        if (signal?.aborted) {
+          throw new DOMException('Aborted', 'AbortError')
+        }
+        if (uploadEnd?.(requestId) === false) {
+          throw new Error(translate('dsChatUploadFailed'))
+        }
+      } catch (error) {
+        try {
+          uploadAbort?.(requestId)
+        } catch {
+          // ignore
+        }
+        settleReject(error instanceof Error ? error : new Error(String(error)))
+      }
+    })()
   })
 }
 

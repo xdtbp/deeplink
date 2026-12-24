@@ -28,6 +28,9 @@ const POLL_INTERVAL = 300
 const POLL_TIMEOUT = 8 * 60 * 1000
 
 let handlers: ArchiveHandlers | null = null
+let handlersGen = 0
+let pickRun = 0
+let activePick: Promise<void> | null = null
 
 const bridge = (): AndroidFileBridge | undefined =>
   (window as unknown as { AndroidFile?: AndroidFileBridge }).AndroidFile
@@ -37,9 +40,14 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /** 原生是否提供归档选择能力 */
 export const hasNativeArchivePicker = () => typeof bridge()?.pickArchive === 'function'
 
-/** 设置面板打开时注册，关闭时传 null 注销 */
+/** 设置面板打开时注册，关闭时传 null 注销；注销会中止旧轮询 */
 export const registerArchiveHandlers = (next: ArchiveHandlers | null) => {
   handlers = next
+  handlersGen += 1
+  if (!next) {
+    pickRun += 1
+    activePick = null
+  }
 }
 
 const readArchive = async (name: string): Promise<File> => {
@@ -53,47 +61,82 @@ const readArchive = async (name: string): Promise<File> => {
 }
 
 /** 唤起原生选择器，并轮询等待它把文件复制好 */
-export const pickArchiveNative = async () => {
+export const pickArchiveNative = (): Promise<void> => {
   const native = bridge()
   if (!native?.pickArchive) {
-    return
+    return Promise.resolve()
   }
-  native.resetArchiveState?.()
-  native.pickArchive?.()
-  const deadline = Date.now() + POLL_TIMEOUT
-  while (Date.now() < deadline) {
-    await sleep(POLL_INTERVAL)
-    const raw = native.archiveState?.()
-    if (!raw) {
-      continue
-    }
-    let state: { state?: string; name?: string; message?: string } = {}
+  if (activePick) {
+    return activePick
+  }
+  const gen = handlersGen
+  const run = ++pickRun
+  const current = () => run === pickRun && gen === handlersGen
+  const promise = (async () => {
     try {
-      state = JSON.parse(raw) as typeof state
-    } catch {
-      continue
-    }
-    if (state.state === 'ready') {
-      try {
-        const file = await readArchive(state.name ?? 'deepseek_data.zip')
-        handlers?.onReady(file)
-      } catch (error) {
-        handlers?.onError(error instanceof Error ? error.message : String(error))
-      } finally {
-        // 删除原生私有目录里的导入包副本（可能上百 MB）
-        native.releaseArchive?.()
+      native.resetArchiveState?.()
+      native.pickArchive?.()
+      const deadline = Date.now() + POLL_TIMEOUT
+      while (Date.now() < deadline) {
+        await sleep(POLL_INTERVAL)
+        if (!current()) {
+          return
+        }
+        const raw = native.archiveState?.()
+        if (!raw) {
+          continue
+        }
+        let state: { state?: string; name?: string; message?: string } = {}
+        try {
+          state = JSON.parse(raw) as typeof state
+        } catch {
+          continue
+        }
+        if (state.state === 'ready') {
+          let file: File | null = null
+          let readError: unknown = null
+          try {
+            file = await readArchive(state.name ?? 'deepseek_data.zip')
+          } catch (error) {
+            readError = error
+          } finally {
+            // 删除原生私有目录里的导入包副本（可能上百 MB）
+            native.releaseArchive?.()
+          }
+          if (!current()) {
+            return
+          }
+          if (readError) {
+            handlers?.onError(readError instanceof Error ? readError.message : String(readError))
+          } else if (file) {
+            handlers?.onReady(file)
+          }
+          return
+        }
+        if (state.state === 'error') {
+          handlers?.onError(state.message ?? translate('fileReadFailed'))
+          native.releaseArchive?.()
+          return
+        }
+        if (state.state === 'cancelled') {
+          handlers?.onBusy(false)
+          return
+        }
       }
-      return
+      if (current()) {
+        handlers?.onError(translate('fileReadTimeout'))
+      }
+    } catch (error) {
+      if (current()) {
+        handlers?.onError(error instanceof Error ? error.message : String(error))
+      }
     }
-    if (state.state === 'error') {
-      handlers?.onError(state.message ?? translate('fileReadFailed'))
-      native.releaseArchive?.()
-      return
+  })()
+  activePick = promise
+  void promise.finally(() => {
+    if (activePick === promise) {
+      activePick = null
     }
-    if (state.state === 'cancelled') {
-      handlers?.onBusy(false)
-      return
-    }
-  }
-  handlers?.onError(translate('fileReadTimeout'))
+  })
+  return promise
 }

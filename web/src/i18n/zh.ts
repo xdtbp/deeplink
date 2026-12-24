@@ -376,6 +376,8 @@ export const zh = {
   attachFile: '文件',
   attachCameraFailed: '无法打开相机，请检查相机权限后重试',
   attachFileFailed: '无法读取所选文件，请重试',
+  attachFileTooLarge: '单个文件不能超过 64MB',
+  attachFilesSkippedTooLarge: '{count} 个文件超过 64MB，已跳过',
   settingsFontSize: '字体大小',
   settingsDesktopMode: '平板模式',
   settingsDesktopModeDesc: '开启使用平板布局与交互，关闭则使用手机模式',

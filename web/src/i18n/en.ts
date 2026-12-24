@@ -381,6 +381,8 @@ export const en = {
   attachFile: 'File',
   attachCameraFailed: "Couldn't open the camera. Check camera permission and try again.",
   attachFileFailed: "Couldn't read the selected file. Please try again.",
+  attachFileTooLarge: 'Each file must be 64 MB or smaller',
+  attachFilesSkippedTooLarge: '{count} files exceed the 64 MB limit and were skipped',
   settingsFontSize: 'Font size',
   settingsDesktopMode: 'Tablet mode',
   settingsDesktopModeDesc: 'Enable tablet layout and interactions; turn off for phone mode',

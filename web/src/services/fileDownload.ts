@@ -8,6 +8,14 @@ import { translate } from '../i18n/index.js'
 type SaveBridge = {
   saveFile?: (base64: string, name: string, mime: string) => boolean
   saveImageToAlbum?: (base64: string, name: string, mime?: string) => boolean
+  beginSave?: (name: string, mime: string) => boolean
+  appendSave?: (base64: string) => boolean
+  endSave?: () => boolean
+  abortSave?: () => boolean
+  beginAlbum?: (name: string, mime: string) => boolean
+  appendAlbum?: (base64: string) => boolean
+  endAlbum?: () => boolean
+  abortAlbum?: () => boolean
 }
 
 const bridge = (): SaveBridge | undefined =>
@@ -15,6 +23,8 @@ const bridge = (): SaveBridge | undefined =>
 
 export const safeFileName = (name: string): string =>
   name.replace(/[\\/:*?"<>|]/g, '_').trim() || 'file'
+
+const SAVE_CHUNK_SIZE = 256 * 1024
 
 const blobToBase64 = (blob: Blob): Promise<string> =>
   new Promise((resolve, reject) => {
@@ -27,6 +37,19 @@ const blobToBase64 = (blob: Blob): Promise<string> =>
     reader.onerror = () => reject(reader.error ?? new Error(translate('fileReadFailed')))
     reader.readAsDataURL(blob)
   })
+
+const sendChunks = async (
+  blob: Blob,
+  append: (base64: string) => boolean | undefined
+): Promise<boolean> => {
+  for (let offset = 0; offset < blob.size; offset += SAVE_CHUNK_SIZE) {
+    const base64 = await blobToBase64(blob.slice(offset, offset + SAVE_CHUNK_SIZE))
+    if (append(base64) === false) {
+      return false
+    }
+  }
+  return true
+}
 
 type SavePickerWindow = Window & {
   showSaveFilePicker?: (options: {
@@ -83,12 +106,48 @@ export const saveBlob = async (blob: Blob, name: string, mime = ''): Promise<voi
   const resolvedMime = mime || blob.type || ''
   // 图片统一直接存系统相册，不弹保存位置选择器
   if (api?.saveImageToAlbum && isImage) {
+    if (api.beginAlbum && api.appendAlbum && api.endAlbum) {
+      if (!api.beginAlbum(safeName, resolvedMime)) {
+        throw new Error(translate('imageSaveFailed'))
+      }
+      try {
+        if (!(await sendChunks(blob, (chunk) => api.appendAlbum?.(chunk))) || api.endAlbum() === false) {
+          throw new Error(translate('imageSaveFailed'))
+        }
+      } catch (error) {
+        try {
+          api.abortAlbum?.()
+        } catch {
+          // ignore cleanup failure
+        }
+        throw error
+      }
+      return
+    }
     if (api.saveImageToAlbum(await blobToBase64(blob), safeName, resolvedMime) === false) {
       throw new Error(translate('imageSaveFailed'))
     }
     return
   }
   if (api?.saveFile) {
+    if (api.beginSave && api.appendSave && api.endSave) {
+      if (!api.beginSave(safeName, resolvedMime)) {
+        throw new Error(translate('downloadFailed'))
+      }
+      try {
+        if (!(await sendChunks(blob, (chunk) => api.appendSave?.(chunk))) || api.endSave() === false) {
+          throw new Error(translate('downloadFailed'))
+        }
+      } catch (error) {
+        try {
+          api.abortSave?.()
+        } catch {
+          // ignore cleanup failure
+        }
+        throw error
+      }
+      return
+    }
     if (api.saveFile(await blobToBase64(blob), safeName, resolvedMime) === false) {
       throw new Error(translate('downloadFailed'))
     }

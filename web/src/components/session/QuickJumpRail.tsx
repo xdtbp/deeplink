@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { translate, useTranslate } from '../../i18n/index.js'
 import type { Message } from '../../services/chat/types.js'
@@ -48,7 +48,10 @@ export const QuickJumpRail = memo(function QuickJumpRail({ messages }: { message
   const closeTimerRef = useRef(0)
   const panelRef = useRef<HTMLDivElement>(null)
   const scrollRafRef = useRef(0)
+  const jumpTimerRef = useRef(0)
   const [panelScrollTop, setPanelScrollTop] = useState(0)
+  const panelCenteredRef = useRef(false)
+  const activeTickRef = useRef<HTMLElement | null>(null)
   const elementCacheRef = useRef<(HTMLElement | null)[]>([])
   const expanded = pinned || hovered
   const close = useCallback(() => {
@@ -67,9 +70,9 @@ export const QuickJumpRail = memo(function QuickJumpRail({ messages }: { message
       }
       setPanelClosing(false)
       setPanelMounted(true)
-      setPanelScrollTop(0)
       return
     }
+    panelCenteredRef.current = false
     if (!panelMounted) {
       return
     }
@@ -94,6 +97,9 @@ export const QuickJumpRail = memo(function QuickJumpRail({ messages }: { message
       }
       if (scrollRafRef.current) {
         window.cancelAnimationFrame(scrollRafRef.current)
+      }
+      if (jumpTimerRef.current) {
+        window.clearTimeout(jumpTimerRef.current)
       }
     },
     []
@@ -253,25 +259,26 @@ export const QuickJumpRail = memo(function QuickJumpRail({ messages }: { message
     if (!box) {
       return
     }
-    let activeEl: HTMLElement | null = null
-    const activeIndex = items.findIndex((item) => item.id === activeId)
-    const children = box.children
-    for (let i = 0; i < children.length; i += 1) {
-      const child = children[i] as HTMLElement
-      if (i === activeIndex) {
-        activeEl = child
-        if (child.dataset.active !== 'true') {
-          child.dataset.active = 'true'
-        }
-      } else if (child.dataset.active) {
-        delete child.dataset.active
-      }
+    const nextEl = activeId
+      ? box.querySelector<HTMLElement>(`[data-tick-id="${CSS.escape(activeId)}"]`)
+      : null
+    const previous = activeTickRef.current
+    if (previous && previous !== nextEl) {
+      delete previous.dataset.active
     }
-    if (!activeEl) {
+    if (nextEl) {
+      if (nextEl.dataset.active !== 'true') {
+        nextEl.dataset.active = 'true'
+      }
+      activeTickRef.current = nextEl
+    } else {
+      activeTickRef.current = null
+    }
+    if (!nextEl) {
       return
     }
     const boxRect = getLayoutRect(box)
-    const activeRect = getLayoutRect(activeEl)
+    const activeRect = getLayoutRect(nextEl)
     if (activeRect.top < boxRect.top) {
       box.scrollTop -= boxRect.top - activeRect.top + 8
     } else if (activeRect.bottom > boxRect.bottom) {
@@ -279,12 +286,47 @@ export const QuickJumpRail = memo(function QuickJumpRail({ messages }: { message
     }
   }, [activeId, items])
 
+  // 展开时把当前阅读位置的提问滚到面板中间，而不是每次都从第一条开始
+  useLayoutEffect(() => {
+    if (!expanded || !panelMounted || panelCenteredRef.current || !activeId) {
+      return
+    }
+    const panel = panelRef.current
+    if (!panel) {
+      return
+    }
+    const index = items.findIndex((item) => item.id === activeId)
+    if (index < 0) {
+      return
+    }
+    const viewportHeight = window.innerHeight > 0 ? window.innerHeight : FALLBACK_PANEL_HEIGHT / 0.52
+    const panelHeight =
+      panel.clientHeight || Math.min(viewportHeight * 0.52, items.length * ROW_HEIGHT + 12)
+    const scrollHeight = Math.max(panelHeight, items.length * ROW_HEIGHT + 12)
+    const target = Math.max(
+      0,
+      Math.min(
+        scrollHeight - panelHeight,
+        index * ROW_HEIGHT - panelHeight / 2 + ROW_HEIGHT / 2
+      )
+    )
+    panel.scrollTop = target
+    setPanelScrollTop(target)
+    panelCenteredRef.current = true
+  }, [expanded, panelMounted, activeId, items])
+
   const jumpTo = useCallback(
     (id: string) => {
       setActiveId(id)
       jumpLockRef.current = { id, until: performance.now() + 1200 }
       close()
-      window.setTimeout(() => scrollToMessage(id), 30)
+      if (jumpTimerRef.current) {
+        window.clearTimeout(jumpTimerRef.current)
+      }
+      jumpTimerRef.current = window.setTimeout(() => {
+        jumpTimerRef.current = 0
+        scrollToMessage(id)
+      }, 30)
     },
     [close]
   )

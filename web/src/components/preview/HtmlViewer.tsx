@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
+import { useTheme } from '../../app/theme.js'
 import styles from './FilePreview.module.css'
 
 type Props = {
@@ -20,8 +21,71 @@ const bridgeBase = () =>
 
 type SheetAnim = '' | 'out-left' | 'out-right' | 'in-left' | 'in-right'
 
+type DocMetrics = {
+  baseW: number
+  baseH: number
+  innerW: number
+  innerH: number
+  contentW: number
+  mode: 'doc' | 'sheet'
+}
+
+type SlideMetrics = {
+  slides: HTMLElement[]
+  sections: (HTMLElement | null)[]
+  sw: number
+  sh: number
+}
+
+const emptyDocMetrics = (): DocMetrics => ({
+  baseW: 0,
+  baseH: 0,
+  innerW: 0,
+  innerH: 0,
+  contentW: 0,
+  mode: 'doc',
+})
+
+const DARK_BG = '#1b1b1c'
+const DARK_TEXT = '#e8e8ea'
+
+const ensurePreviewThemeStyle = (doc: Document): HTMLStyleElement => {
+  let style = doc.getElementById('ds-preview-theme-style') as HTMLStyleElement | null
+  if (!style) {
+    style = doc.createElement('style')
+    style.id = 'ds-preview-theme-style'
+    ;(doc.head || doc.documentElement).appendChild(style)
+  }
+  return style
+}
+
+/** 深色模式：PPT 只把幻灯片之外的画布变深，电子书连正文背景文字一起切换；表格保持白底。 */
+const applyIframeTheme = (doc: Document, layout: string, dark: boolean) => {
+  const style = ensurePreviewThemeStyle(doc)
+  if (layout === 'slides') {
+    const bg = dark ? DARK_BG : '#ffffff'
+    doc.documentElement.style.background = bg
+    doc.body.style.background = bg
+    style.textContent = dark ? `.slide{background:#fff !important}` : ''
+    return
+  }
+  if (layout === 'epub' || layout === 'doc') {
+    const bg = dark ? DARK_BG : '#ffffff'
+    doc.documentElement.style.background = bg
+    doc.body.style.background = bg
+    style.textContent = dark
+      ? `html,body{background:${DARK_BG} !important;color:${DARK_TEXT} !important;}
+#ds-zoom-root,#ds-zoom-root *{color:${DARK_TEXT} !important;}
+#ds-zoom-root a,#ds-zoom-root a *{color:#8ab4ff !important;}
+#ds-zoom-root .ds-doc-part,#ds-zoom-root section,#ds-zoom-root article,#ds-zoom-root div,#ds-zoom-root p,#ds-zoom-root span,#ds-zoom-root li,#ds-zoom-root blockquote,#ds-zoom-root table,#ds-zoom-root td,#ds-zoom-root th,#ds-zoom-root pre,#ds-zoom-root code{background-color:transparent !important;}`
+      : ''
+  }
+}
+
 export const HtmlViewer = ({ sessionId, layout, sheets }: Props) => {
   const t = useTranslate()
+  const theme = useTheme()
+  const dark = theme === 'dark'
   const rootRef = useRef<HTMLDivElement>(null)
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const [viewportWidth, setViewportWidth] = useState(() => Math.max(240, window.innerWidth))
@@ -40,11 +104,32 @@ export const HtmlViewer = ({ sessionId, layout, sheets }: Props) => {
   const sheetLoadTimer = useRef(0)
   const sheetBusyRef = useRef(false)
   const swipeRef = useRef<{ x: number; y: number } | null>(null)
+  const zoomRootRef = useRef<HTMLElement | null>(null)
+  const zoomStageRef = useRef<HTMLElement | null>(null)
+  const docMetricsRef = useRef<DocMetrics>(emptyDocMetrics())
+  const slideMetricsRef = useRef<SlideMetrics | null>(null)
+  const frameObserverRef = useRef<ResizeObserver | null>(null)
+  const docMeasureRafRef = useRef(0)
 
   const sheetNames = sheets && sheets.length > 0 ? sheets : []
   const maxSheetStart = Math.max(0, sheetNames.length - SHEET_WINDOW)
   const visibleSheetStart = clamp(sheetStart, 0, maxSheetStart)
   const layoutWidth = Math.max(240, Math.min(viewportWidth - 16, layout === 'slides' ? 1200 : 900))
+
+  const cleanupFrame = useCallback(() => {
+    cleanupDocRef.current?.()
+    cleanupDocRef.current = null
+    frameObserverRef.current?.disconnect()
+    frameObserverRef.current = null
+    if (docMeasureRafRef.current) {
+      cancelAnimationFrame(docMeasureRafRef.current)
+      docMeasureRafRef.current = 0
+    }
+    zoomRootRef.current = null
+    zoomStageRef.current = null
+    slideMetricsRef.current = null
+    docMetricsRef.current = emptyDocMetrics()
+  }, [])
 
   useEffect(() => {
     const element = rootRef.current
@@ -126,129 +211,281 @@ export const HtmlViewer = ({ sessionId, layout, sheets }: Props) => {
     () => () => {
       window.clearTimeout(sheetSwitchTimer.current)
       window.clearTimeout(sheetLoadTimer.current)
-      cleanupDocRef.current?.()
-      cleanupDocRef.current = null
+      cleanupFrame()
     },
-    []
+    [cleanupFrame]
   )
 
-  const applyDocFrame = (iframe: HTMLIFrameElement, doc: Document, nextScale: number) => {
-    const win = doc.defaultView
-    const innerW = win?.innerWidth || iframe.clientWidth
-    try {
-      doc.body.style.maxWidth = 'none'
-      doc.body.style.boxSizing = 'border-box'
-      doc.body.style.zoom = String(nextScale)
-      doc.body.style.marginTop = '0px'
-      doc.body.style.marginBottom = '0px'
-      doc.body.style.paddingBottom = '64px'
-      if (layout === 'sheet') {
-        doc.body.style.width = `${innerW}px`
-        doc.body.style.marginLeft = '0px'
-        doc.body.style.marginRight = '0px'
-      } else {
-        const contentWidth = Math.max(240, Math.min(innerW - 16, 900))
-        doc.body.style.width = `${contentWidth}px`
-        const layoutViewportWidth = innerW / nextScale
-        const side = Math.max(0, (layoutViewportWidth - contentWidth) / 2)
-        doc.body.style.marginLeft = `${side}px`
-        doc.body.style.marginRight = `${side}px`
-      }
-      doc.documentElement.style.overscrollBehavior = 'contain'
-      doc.body.style.overscrollBehavior = 'contain'
-    } catch {
-      // ignore
+  useEffect(() => {
+    const doc = iframeRef.current?.contentDocument
+    if (!doc?.body) {
+      return
     }
-  }
+    applyIframeTheme(doc, layout, dark)
+  }, [dark, layout, blobUrl])
 
-  const applySlidesFrame = (iframe: HTMLIFrameElement, doc: Document, zoom: number) => {
-    const win = doc.defaultView
-    const slides = Array.from(doc.querySelectorAll<HTMLElement>('.slide'))
-    if (!win || slides.length === 0) {
+  const applyDocTransform = useCallback((nextScale: number) => {
+    const root = zoomRootRef.current
+    const stage = zoomStageRef.current
+    const metrics = docMetricsRef.current
+    if (!root || !stage || metrics.baseW <= 0) {
+      return
+    }
+    root.style.transform = `scale(${nextScale})`
+    stage.style.width = `${Math.ceil(metrics.baseW * nextScale)}px`
+    stage.style.height = `${Math.ceil(metrics.baseH * nextScale) + 64}px`
+  }, [])
+
+  const measureDocFrame = useCallback(() => {
+    const root = zoomRootRef.current
+    const stage = zoomStageRef.current
+    const win = iframeRef.current?.contentWindow
+    const iframe = iframeRef.current
+    if (!root || !stage || !win || !iframe) {
+      return
+    }
+    const innerW = win.innerWidth || iframe.clientWidth || Math.max(240, window.innerWidth)
+    const innerH = win.innerHeight || iframe.clientHeight || window.innerHeight
+    const mode: DocMetrics['mode'] = layout === 'sheet' ? 'sheet' : 'doc'
+    const contentW = Math.max(240, Math.min(innerW - 16, 900))
+    if (mode === 'sheet') {
+      root.style.width = `${innerW}px`
+      stage.style.margin = '0'
+    } else {
+      root.style.width = `${contentW}px`
+      stage.style.margin = '0 auto'
+    }
+    const baseW = mode === 'sheet' ? Math.max(innerW, root.scrollWidth) : contentW
+    const baseH = Math.max(1, root.scrollHeight || root.offsetHeight)
+    docMetricsRef.current = { baseW, baseH, innerW, innerH, contentW, mode }
+    applyDocTransform(scaleRef.current)
+  }, [applyDocTransform, layout])
+
+  const scheduleMeasureDoc = useCallback(() => {
+    if (docMeasureRafRef.current) {
+      return
+    }
+    docMeasureRafRef.current = requestAnimationFrame(() => {
+      docMeasureRafRef.current = 0
+      measureDocFrame()
+    })
+  }, [measureDocFrame])
+
+  const applySlidesFrame = useCallback((nextScale: number) => {
+    const metrics = slideMetricsRef.current
+    const iframe = iframeRef.current
+    const doc = iframe?.contentDocument
+    const win = iframe?.contentWindow
+    if (!metrics || !doc?.body || !win || !iframe || metrics.slides.length === 0) {
       return
     }
     const innerW = win.innerWidth || iframe.clientWidth
     const innerH = win.innerHeight || iframe.clientHeight
-    const first = slides[0]
-    const sw = first.offsetWidth || 1280
-    const sh = first.offsetHeight || 720
+    const { slides, sections, sw, sh } = metrics
     if (sw <= 0 || sh <= 0) {
       return
     }
     const fitBase = Math.min((innerW - 16) / sw, (innerH - 16) / sh)
-    const slideScale = Math.max(0.01, fitBase * zoom)
+    const slideScale = Math.max(0.01, fitBase * nextScale)
     const visualW = sw * slideScale
     const visualH = sh * slideScale
     const bodyW = Math.max(innerW, visualW)
-    try {
-      doc.body.style.width = `${bodyW}px`
-      doc.body.style.maxWidth = 'none'
-      doc.body.style.margin = '0'
-      doc.body.style.paddingBottom = '0px'
-      doc.body.style.boxSizing = 'border-box'
-      doc.body.style.zoom = '1'
-      doc.body.style.overscrollBehavior = 'contain'
-      doc.documentElement.style.overscrollBehavior = 'contain'
-      for (const slide of slides) {
-        const section = slide.closest<HTMLElement>('.ds-doc-part')
-        if (section) {
-          section.style.position = 'relative'
-          section.style.height = `${visualH}px`
-          section.style.width = '100%'
-          section.style.margin = '0 0 14px'
-          section.style.padding = '0'
-          section.style.overflow = 'hidden'
-        }
-        slide.style.position = 'absolute'
-        slide.style.left = '50%'
-        slide.style.top = '0'
-        slide.style.margin = '0'
-        slide.style.transformOrigin = 'top center'
-        slide.style.transform = `translateX(-50%) scale(${slideScale})`
+    const body = doc.body
+    body.style.width = `${bodyW}px`
+    body.style.maxWidth = 'none'
+    body.style.margin = '0'
+    body.style.paddingBottom = '0px'
+    body.style.boxSizing = 'border-box'
+    body.style.zoom = '1'
+    body.style.overscrollBehavior = 'contain'
+    for (let i = 0; i < slides.length; i += 1) {
+      const slide = slides[i]
+      const section = sections[i]
+      if (section) {
+        section.style.position = 'relative'
+        section.style.height = `${visualH}px`
+        section.style.width = '100%'
+        section.style.margin = '0 0 14px'
+        section.style.padding = '0'
+        section.style.overflow = 'hidden'
       }
-    } catch {
-      // ignore
+      slide.style.position = 'absolute'
+      slide.style.left = '50%'
+      slide.style.top = '0'
+      slide.style.margin = '0'
+      slide.style.transformOrigin = 'top center'
+      slide.style.transform = `translateX(-50%) scale(${slideScale})`
     }
-  }
+  }, [])
 
-  const applyFrame = (iframe: HTMLIFrameElement, doc: Document, nextScale: number) => {
-    if (layout === 'slides') {
-      applySlidesFrame(iframe, doc, nextScale)
-    } else {
-      applyDocFrame(iframe, doc, nextScale)
-    }
-  }
-
-  const applyScale = (next: number, focusX?: number, focusY?: number) => {
-    const clamped = clamp(next, MIN_SCALE, MAX_SCALE)
-    if (Math.abs(clamped - scaleRef.current) < 0.001) {
-      return
-    }
+  const applySheetFrame = useCallback((nextScale: number) => {
     const iframe = iframeRef.current
     const doc = iframe?.contentDocument
     const win = iframe?.contentWindow
-    const previous = scaleRef.current
-    if (iframe && win && doc?.body) {
-      const innerW = win.innerWidth || iframe.clientWidth
-      const innerH = win.innerHeight || iframe.clientHeight
-      const fx = focusX === undefined ? innerW / 2 : focusX
-      const fy = focusY === undefined ? innerH / 2 : focusY
-      const oldX = win.scrollX
-      const oldY = win.scrollY
-      const ratio = clamped / previous
-      applyFrame(iframe, doc, clamped)
-      const nextX = Math.max(0, (oldX + fx) * ratio - fx)
-      const nextY = Math.max(0, (oldY + fy) * ratio - fy)
-      requestAnimationFrame(() => {
-        try {
-          win.scrollTo(nextX, nextY)
-        } catch {
-          // ignore
-        }
-      })
+    if (!iframe || !doc?.body || !win) {
+      return
     }
-    scaleRef.current = clamped
-    setScale(clamped)
+    const innerW = win.innerWidth || iframe.clientWidth
+    const body = doc.body
+    doc.documentElement.style.overflow = 'auto'
+    doc.documentElement.style.overscrollBehavior = 'contain'
+    body.style.maxWidth = 'none'
+    body.style.boxSizing = 'border-box'
+    body.style.width = `${innerW}px`
+    body.style.margin = '0'
+    body.style.marginTop = '0'
+    body.style.marginBottom = '0'
+    body.style.padding = '0 0 64px'
+    body.style.zoom = String(nextScale)
+    body.style.overscrollBehavior = 'contain'
+  }, [])
+
+  const applyFrame = useCallback(
+    (nextScale: number) => {
+      if (layout === 'slides') {
+        applySlidesFrame(nextScale)
+      } else if (layout === 'sheet') {
+        applySheetFrame(nextScale)
+      } else {
+        applyDocTransform(nextScale)
+      }
+    },
+    [applyDocTransform, applySheetFrame, applySlidesFrame, layout]
+  )
+
+  const applyScale = useCallback(
+    (next: number, focusX?: number, focusY?: number) => {
+      const clamped = clamp(next, MIN_SCALE, MAX_SCALE)
+      if (Math.abs(clamped - scaleRef.current) < 0.001) {
+        return
+      }
+      const iframe = iframeRef.current
+      const win = iframe?.contentWindow
+      const previous = scaleRef.current
+      let nextX = 0
+      let nextY = 0
+      let shouldScroll = false
+      if (win) {
+        const innerW = win.innerWidth || iframe?.clientWidth || 0
+        const innerH = win.innerHeight || iframe?.clientHeight || 0
+        const fx = focusX === undefined ? innerW / 2 : focusX
+        const fy = focusY === undefined ? innerH / 2 : focusY
+        const oldX = win.scrollX
+        const oldY = win.scrollY
+        const ratio = clamped / previous
+        nextX = Math.max(0, (oldX + fx) * ratio - fx)
+        nextY = Math.max(0, (oldY + fy) * ratio - fy)
+        shouldScroll = true
+      }
+      applyFrame(clamped)
+      if (shouldScroll && win) {
+        requestAnimationFrame(() => {
+          try {
+            win.scrollTo(nextX, nextY)
+          } catch {
+            // ignore
+          }
+        })
+      }
+      scaleRef.current = clamped
+      setScale(clamped)
+    },
+    [applyFrame]
+  )
+
+  const setupSlides = (doc: Document) => {
+    doc.documentElement.style.overflow = 'auto'
+    doc.documentElement.style.overscrollBehavior = 'contain'
+    doc.body.style.margin = '0'
+    doc.body.style.padding = '0'
+    doc.body.style.overflow = 'visible'
+    doc.body.style.maxWidth = 'none'
+    doc.body.style.width = 'auto'
+    doc.body.style.boxSizing = 'border-box'
+    doc.body.style.zoom = '1'
+    doc.body.style.overscrollBehavior = 'contain'
+    applyIframeTheme(doc, 'slides', dark)
+    const slides = Array.from(doc.querySelectorAll<HTMLElement>('.slide'))
+    if (slides.length === 0) {
+      return
+    }
+    const first = slides[0]
+    const sw = first.offsetWidth || 1280
+    const sh = first.offsetHeight || 720
+    const sections = slides.map((slide) => slide.closest<HTMLElement>('.ds-doc-part'))
+    slideMetricsRef.current = { slides, sections, sw, sh }
+  }
+
+  const setupSheetFrame = (doc: Document, win: Window, iframe: HTMLIFrameElement) => {
+    doc.documentElement.style.overflow = 'auto'
+    doc.documentElement.style.overscrollBehavior = 'contain'
+    doc.body.style.margin = '0'
+    doc.body.style.padding = '0'
+    doc.body.style.maxWidth = 'none'
+    doc.body.style.boxSizing = 'border-box'
+    doc.body.style.background = '#fff'
+    doc.body.style.overscrollBehavior = 'contain'
+    void win
+    void iframe
+    applySheetFrame(scaleRef.current)
+  }
+
+  const setupDocZoom = (doc: Document, win: Window, iframe: HTMLIFrameElement) => {
+    let root = doc.getElementById('ds-zoom-root')
+    let stage = doc.getElementById('ds-zoom-stage')
+    if (!root || !stage) {
+      root = doc.createElement('div')
+      root.id = 'ds-zoom-root'
+      stage = doc.createElement('div')
+      stage.id = 'ds-zoom-stage'
+      const body = doc.body
+      while (body.firstChild) {
+        root.appendChild(body.firstChild)
+      }
+      stage.appendChild(root)
+      body.appendChild(stage)
+    }
+    const rootEl = root as HTMLElement
+    const stageEl = stage as HTMLElement
+    doc.documentElement.style.overflow = 'auto'
+    doc.documentElement.style.overscrollBehavior = 'contain'
+    doc.documentElement.style.width = '100%'
+    doc.body.style.margin = '0'
+    doc.body.style.padding = '0'
+    doc.body.style.width = 'auto'
+    doc.body.style.minWidth = '100%'
+    doc.body.style.maxWidth = 'none'
+    doc.body.style.boxSizing = 'border-box'
+    doc.body.style.zoom = '1'
+    doc.body.style.overflow = 'visible'
+    doc.body.style.overscrollBehavior = 'contain'
+    applyIframeTheme(doc, layout, dark)
+    rootEl.style.position = 'absolute'
+    rootEl.style.top = '0'
+    rootEl.style.left = '0'
+    rootEl.style.margin = '0'
+    rootEl.style.maxWidth = 'none'
+    rootEl.style.boxSizing = 'border-box'
+    rootEl.style.transformOrigin = 'top left'
+    rootEl.style.overflow = 'visible'
+    rootEl.style.zoom = '1'
+    stageEl.style.position = 'relative'
+    stageEl.style.boxSizing = 'border-box'
+    stageEl.style.margin = '0 auto'
+    zoomRootRef.current = rootEl
+    zoomStageRef.current = stageEl
+    docMetricsRef.current = {
+      ...emptyDocMetrics(),
+      mode: layout === 'sheet' ? 'sheet' : 'doc',
+      innerW: win.innerWidth || iframe.clientWidth,
+      innerH: win.innerHeight || iframe.clientHeight,
+    }
+    measureDocFrame()
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(() => scheduleMeasureDoc())
+      observer.observe(rootEl)
+      frameObserverRef.current = observer
+    }
   }
 
   const handleFrameLoad = () => {
@@ -262,9 +499,15 @@ export const HtmlViewer = ({ sessionId, layout, sheets }: Props) => {
       return
     }
     loadedUrlRef.current = blobUrl
-
-    cleanupDocRef.current?.()
-    applyFrame(iframe, doc, scaleRef.current)
+    cleanupFrame()
+    if (layout === 'slides') {
+      setupSlides(doc)
+      applySlidesFrame(scaleRef.current)
+    } else if (layout === 'sheet') {
+      setupSheetFrame(doc, win, iframe)
+    } else {
+      setupDocZoom(doc, win, iframe)
+    }
     try {
       win.scrollTo(0, 0)
     } catch {
@@ -281,7 +524,15 @@ export const HtmlViewer = ({ sessionId, layout, sheets }: Props) => {
     }
 
     const cleanups: (() => void)[] = []
-    const onResize = () => applyFrame(iframe, doc, scaleRef.current)
+    const onResize = () => {
+      if (layout === 'slides') {
+        applySlidesFrame(scaleRef.current)
+      } else if (layout === 'sheet') {
+        applySheetFrame(scaleRef.current)
+      } else {
+        scheduleMeasureDoc()
+      }
+    }
     win.addEventListener('resize', onResize)
     cleanups.push(() => win.removeEventListener('resize', onResize))
 
@@ -289,25 +540,55 @@ export const HtmlViewer = ({ sessionId, layout, sheets }: Props) => {
       const [a, b] = [touches[0], touches[1]]
       return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1
     }
-    let pinch: { distance: number; scale: number } | null = null
+    let pinch: { distance: number; scale: number; left: number; top: number } | null = null
+    let pinchRaf = 0
+    let pendingPinch: { scale: number; fx: number; fy: number } | null = null
+    const flushPinch = () => {
+      if (pinchRaf) {
+        cancelAnimationFrame(pinchRaf)
+        pinchRaf = 0
+      }
+      const pending = pendingPinch
+      pendingPinch = null
+      if (pending) {
+        applyScale(pending.scale, pending.fx, pending.fy)
+      }
+    }
     const onTouchStart = (event: TouchEvent) => {
       if (event.touches.length === 2) {
         event.preventDefault()
-        pinch = { distance: distanceOf(event.touches), scale: scaleRef.current }
+        const rect = iframe.getBoundingClientRect()
+        pinch = {
+          distance: distanceOf(event.touches),
+          scale: scaleRef.current,
+          left: rect.left,
+          top: rect.top,
+        }
       }
     }
     const onTouchMove = (event: TouchEvent) => {
       if (event.touches.length === 2 && pinch) {
         event.preventDefault()
         const [a, b] = [event.touches[0], event.touches[1]]
-        const midX = (a.clientX + b.clientX) / 2
-        const midY = (a.clientY + b.clientY) / 2
+        const midX = (a.clientX + b.clientX) / 2 - pinch.left
+        const midY = (a.clientY + b.clientY) / 2 - pinch.top
         const next = clamp(pinch.scale * (distanceOf(event.touches) / pinch.distance), MIN_SCALE, MAX_SCALE)
-        applyScale(next, midX, midY)
+        pendingPinch = { scale: next, fx: midX, fy: midY }
+        if (!pinchRaf) {
+          pinchRaf = requestAnimationFrame(() => {
+            pinchRaf = 0
+            const pending = pendingPinch
+            pendingPinch = null
+            if (pending) {
+              applyScale(pending.scale, pending.fx, pending.fy)
+            }
+          })
+        }
       }
     }
     const onTouchEnd = (event: TouchEvent) => {
       if (event.touches.length < 2) {
+        flushPinch()
         pinch = null
       }
     }
@@ -316,8 +597,9 @@ export const HtmlViewer = ({ sessionId, layout, sheets }: Props) => {
         return
       }
       event.preventDefault()
+      const rect = iframe.getBoundingClientRect()
       const factor = Math.exp(-event.deltaY * 0.002)
-      applyScale(scaleRef.current * factor, event.clientX, event.clientY)
+      applyScale(scaleRef.current * factor, event.clientX - rect.left, event.clientY - rect.top)
     }
     doc.addEventListener('touchstart', onTouchStart, { passive: false })
     doc.addEventListener('touchmove', onTouchMove, { passive: false })
@@ -330,6 +612,9 @@ export const HtmlViewer = ({ sessionId, layout, sheets }: Props) => {
       doc.removeEventListener('touchend', onTouchEnd)
       doc.removeEventListener('touchcancel', onTouchEnd)
       doc.removeEventListener('wheel', onWheel)
+      if (pinchRaf) {
+        cancelAnimationFrame(pinchRaf)
+      }
     })
     cleanupDocRef.current = () => {
       for (const fn of cleanups) {
@@ -344,9 +629,14 @@ export const HtmlViewer = ({ sessionId, layout, sheets }: Props) => {
     if (!iframe || !doc?.body) {
       return
     }
-    applyFrame(iframe, doc, scaleRef.current)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layoutWidth, blobUrl])
+    if (layout === 'slides') {
+      applySlidesFrame(scaleRef.current)
+    } else if (layout === 'sheet') {
+      applySheetFrame(scaleRef.current)
+    } else {
+      applyDocTransform(scaleRef.current)
+    }
+  }, [layoutWidth, blobUrl, layout, applyDocTransform, applySheetFrame, applySlidesFrame])
 
   useEffect(
     () => () => {
@@ -438,71 +728,75 @@ export const HtmlViewer = ({ sessionId, layout, sheets }: Props) => {
           <span>{error}</span>
         </div>
       ) : null}
-      {layout === 'sheet' && sheetNames.length > 0 ? (
-        <div
-          className={styles.sheetTabs}
-          role="tablist"
-          onPointerDown={onTabSwipeStart}
-          onPointerUp={onTabSwipeEnd}
-          onPointerCancel={() => {
-            swipeRef.current = null
-          }}
-          onWheel={(event) => {
-            if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
-              event.preventDefault()
-              shiftSheetWindow(event.deltaX > 0 ? 1 : -1)
-            }
-          }}
-        >
+      <div className={styles.htmlBottomDock}>
+        {layout === 'sheet' && sheetNames.length > 0 ? (
           <div
-            className={styles.sheetTrack}
-            style={{ transform: `translateX(-${(visibleSheetStart * 100) / SHEET_WINDOW}%)` }}
+            className={styles.sheetTabs}
+            role="tablist"
+            onPointerDown={onTabSwipeStart}
+            onPointerUp={onTabSwipeEnd}
+            onPointerCancel={() => {
+              swipeRef.current = null
+            }}
+            onWheel={(event) => {
+              if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+                event.preventDefault()
+                shiftSheetWindow(event.deltaX > 0 ? 1 : -1)
+              }
+            }}
           >
-            {sheetNames.map((name, index) => (
-              <button
-                key={`${name}-${index}`}
-                type="button"
-                role="tab"
-                aria-selected={index === sheetIndex}
-                className={
-                  index === sheetIndex
-                    ? `${styles.sheetTab} ${styles.sheetTabActive}`
-                    : styles.sheetTab
-                }
-                title={name}
-                onClick={() => selectSheet(index)}
-              >
-                {name}
-              </button>
-            ))}
+            <div
+              className={styles.sheetTrack}
+              style={{ transform: `translateX(-${(visibleSheetStart * 100) / SHEET_WINDOW}%)` }}
+            >
+              {sheetNames.map((name, index) => (
+                <button
+                  key={`${name}-${index}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={index === sheetIndex}
+                  className={
+                    index === sheetIndex
+                      ? `${styles.sheetTab} ${styles.sheetTabActive}`
+                      : styles.sheetTab
+                  }
+                  title={name}
+                  onClick={() => selectSheet(index)}
+                >
+                  {name}
+                </button>
+              ))}
+            </div>
           </div>
+        ) : (
+          <span className={styles.bottomSpacer} />
+        )}
+        <div className={styles.zoomBar}>
+          <button
+            type="button"
+            aria-label={t('filePreviewZoomOut')}
+            disabled={scale <= MIN_SCALE + 0.001}
+            onClick={() => applyScale(scaleRef.current - 0.25)}
+          >
+            −
+          </button>
+          <button
+            type="button"
+            className={styles.zoomValue}
+            aria-label={t('filePreviewResetZoom')}
+            onClick={() => applyScale(1)}
+          >
+            {Math.round(scale * 100)}%
+          </button>
+          <button
+            type="button"
+            aria-label={t('filePreviewZoomIn')}
+            disabled={scale >= MAX_SCALE - 0.001}
+            onClick={() => applyScale(scaleRef.current + 0.25)}
+          >
+            +
+          </button>
         </div>
-      ) : null}
-      <div className={styles.zoomBar}>
-        <button
-          type="button"
-          aria-label={t('filePreviewZoomOut')}
-          disabled={scale <= MIN_SCALE + 0.001}
-          onClick={() => applyScale(scaleRef.current - 0.25)}
-        >
-          −
-        </button>
-        <button
-          type="button"
-          className={styles.zoomValue}
-          aria-label={t('filePreviewResetZoom')}
-          onClick={() => applyScale(1)}
-        >
-          {Math.round(scale * 100)}%
-        </button>
-        <button
-          type="button"
-          aria-label={t('filePreviewZoomIn')}
-          disabled={scale >= MAX_SCALE - 0.001}
-          onClick={() => applyScale(scaleRef.current + 0.25)}
-        >
-          +
-        </button>
       </div>
     </div>
   )

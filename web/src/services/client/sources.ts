@@ -428,9 +428,15 @@ export const useSources = create<SourcesState>((set, get) => ({
   },
 
   ensureSessionSummary: (source, item) => {
-    set((state) => ({
-      extraSessions: { ...state.extraSessions, [source]: [item] },
-    }))
+    set((state) => {
+      const existing = state.extraSessions[source] ?? []
+      return {
+        extraSessions: {
+          ...state.extraSessions,
+          [source]: [item, ...existing.filter((entry) => entry.id !== item.id)],
+        },
+      }
+    })
   },
 
   refreshSessions: async (source, options) => {

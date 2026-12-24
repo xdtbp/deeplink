@@ -90,5 +90,4 @@ export const installSafeAreaHook = () => {
   window.addEventListener('resize', refresh)
   window.addEventListener('orientationchange', refresh)
   window.addEventListener('ds-layout-mode', reapply)
-  window.visualViewport?.addEventListener('resize', refresh)
 }

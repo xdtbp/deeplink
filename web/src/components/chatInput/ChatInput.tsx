@@ -1,6 +1,8 @@
 import clsx from 'clsx'
 import {
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -26,7 +28,6 @@ import {
   IconGalleryOutline20,
   IconPlusOutline20,
 } from '../base/icons-extra.js'
-import { ImageEditor } from './ImageEditor.js'
 import { pushBackHandler } from '../../services/backStack.js'
 import {
   setSearch,
@@ -58,6 +59,10 @@ import { ensureApiKey } from '../settings/settingsDialogState.js'
 import { useSources } from '../../services/client/sources.js'
 import { LOCAL_ACCOUNTS_EVENT } from '../../services/localAccounts.js'
 import { useGuide } from '../../services/guide.js'
+const ImageEditor = lazy(() =>
+  import('./ImageEditor.js').then((module) => ({ default: module.ImageEditor }))
+)
+
 /** 发送前是否需要本地凭证：本地源要账号/API Key，中继 / DS 账号由中继侧鉴权 */
 const clientReady = () => useSources.getState().activeSource !== 'local' || ensureApiKey()
 import { showToast } from '../base/toastState.js'
@@ -73,6 +78,7 @@ import { prepareUploadFile } from '../../services/imageCompress.js'
 import { ACCEPT, ACCEPTED_EXTS, useUploads } from '../../services/attachments.js'
 import {
   capturePhotoNative,
+  consumeNativePickerSkipped,
   hasNativeCamera,
   hasNativeFilePicker,
   hasNativeGalleryPicker,
@@ -325,6 +331,14 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
   const [editingAttachmentId, setEditingAttachmentId] = useState<string | null>(null)
   /** 缩略图大图预览 */
   const [previewItem, setPreviewItem] = useState<DraftAttachment | null>(null)
+  const pendingSendRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    return () => {
+      pendingSendRef.current?.()
+      pendingSendRef.current = null
+    }
+  }, [sessionId])
 
   // 返回键：先关闭附件预览，再关闭「+」面板
   useEffect(() => {
@@ -508,15 +522,31 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
           : mode === 'gallery'
             ? await pickImagesNative()
             : await pickFilesNative(ACCEPTED_EXTS)
+      const skipped = consumeNativePickerSkipped()
       if (files && files.length > 0) {
         acceptFiles(files)
       }
+      if (skipped > 0) {
+        showToast({ key: 'attachFilesSkippedTooLarge', params: { count: skipped } })
+      }
     } catch (error) {
       console.error('原生选择器失败', error)
-      showToast({
-        key: mode === 'camera' ? 'attachCameraFailed' : 'attachFileFailed',
-        type: 'error',
-      })
+      const message = error instanceof Error ? error.message : ''
+      const internal =
+        !message ||
+        message === 'timeout' ||
+        message === 'picker failed' ||
+        message === 'picker empty' ||
+        message === 'picker start failed' ||
+        /^(bridge |activity not ready)/i.test(message)
+      if (!internal) {
+        showToast(message)
+      } else {
+        showToast({
+          key: mode === 'camera' ? 'attachCameraFailed' : 'attachFileFailed',
+          type: 'error',
+        })
+      }
     } finally {
       pickerBusyRef.current = false
     }
@@ -1009,11 +1039,16 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
       return
     }
     const mirrorStyle = getComputedStyle(mirror)
-    const lineHeight = parseFloat(mirrorStyle.lineHeight) || (isMobile ? 25 : 23)
-    const paddingTop = parseFloat(mirrorStyle.paddingTop) || 12
+    const lineHeight = parseFloat(mirrorStyle.lineHeight) || (isMobile ? 22 : 23)
+    const paddingTop = parseFloat(mirrorStyle.paddingTop) || (isMobile ? 8 : 12)
     // 文字与语音模式共用同一套高度，切换时输入框高度保持不变
     const minMirror = parseFloat(mirrorStyle.minHeight) || Math.round(lineHeight * 2 + paddingTop)
-    const compactH = Math.max(56, Math.round(lineHeight + paddingTop + 12), minMirror)
+    const compactMin = isMobile ? 46 : 56
+    const compactH = Math.max(
+      compactMin,
+      Math.round(lineHeight + paddingTop + (isMobile ? 8 : 12)),
+      minMirror
+    )
     const expandedH = Math.max(compactH, mirror.offsetHeight)
     const expandedPadTop = Math.max(0, paddingTop)
     const compactPadTop = Math.max(0, (compactH - lineHeight) / 2)
@@ -1187,19 +1222,39 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     }
     // 会话列表还在后台初始化：等 ready 再发，别把用户刚打的字吞掉
     if (!useChatStore.getState().ready) {
-      const unsubscribe = useChatStore.subscribe((state) => {
-        if (state.ready) {
-          unsubscribe()
-          captureWelcomeMotion()
-          const createdFromNew = sessionId === null
-          if (sendMessage(sessionId)) {
-            if (createdFromNew) {
-              focusComposerOnNextMount = true
-            }
-            stopReadAloud()
+      pendingSendRef.current?.()
+      let unsubscribe: () => void = () => {}
+      let settled = false
+      const finish = () => {
+        if (settled) {
+          return
+        }
+        settled = true
+        unsubscribe()
+        if (pendingSendRef.current === unsubscribe) {
+          pendingSendRef.current = null
+        }
+        if (!useChatStore.getState().ready) {
+          return
+        }
+        captureWelcomeMotion()
+        const createdFromNew = sessionId === null
+        if (sendMessage(sessionId)) {
+          if (createdFromNew) {
+            focusComposerOnNextMount = true
           }
+          stopReadAloud()
+        }
+      }
+      unsubscribe = useChatStore.subscribe((state) => {
+        if (state.ready) {
+          finish()
         }
       })
+      pendingSendRef.current = unsubscribe
+      if (useChatStore.getState().ready) {
+        finish()
+      }
       return
     }
     captureWelcomeMotion()
@@ -2033,23 +2088,25 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
           )
         : null}
       {editingFile ? (
-        <ImageEditor
-          file={editingFile}
-          onCancel={() => {
-            setEditingFile(null)
-            setEditingAttachmentId(null)
-          }}
-          onDone={(edited) => {
-            const replaceId = editingAttachmentId
-            setEditingFile(null)
-            setEditingAttachmentId(null)
-            // 从预览进入编辑：用新图替换原附件，而不是再追加一张
-            if (replaceId) {
-              removeDraftAttachment(sessionId, replaceId)
-            }
-            addFiles([edited])
-          }}
-        />
+        <Suspense fallback={null}>
+          <ImageEditor
+            file={editingFile}
+            onCancel={() => {
+              setEditingFile(null)
+              setEditingAttachmentId(null)
+            }}
+            onDone={(edited) => {
+              const replaceId = editingAttachmentId
+              setEditingFile(null)
+              setEditingAttachmentId(null)
+              // 从预览进入编辑：用新图替换原附件，而不是再追加一张
+              if (replaceId) {
+                removeDraftAttachment(sessionId, replaceId)
+              }
+              addFiles([edited])
+            }}
+          />
+        </Suspense>
       ) : null}
       {recording && isMobile
         ? createPortal(

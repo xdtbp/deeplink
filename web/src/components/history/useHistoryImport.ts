@@ -50,7 +50,10 @@ export const useHistoryImport = () => {
         }
       },
     })
-    return () => registerArchiveHandlers(null)
+    return () => {
+      registerArchiveHandlers(null)
+      finishProgress()
+    }
   }, [])
 
   const confirm = async () => {

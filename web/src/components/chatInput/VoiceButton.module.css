@@ -265,3 +265,10 @@ html:not([data-desktop-mode]) {
 .panelRecording {
   color: var(--dsw-alias-brand-text);
 }
+
+/* 手机端语音输入面板跟随更矮的输入框 */
+html:not([data-desktop-mode]) .panelButton {
+  height: 44px;
+  border-radius: 15px;
+  font-size: 16px;
+}

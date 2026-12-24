@@ -204,11 +204,7 @@ export const uploadAttachment = (
       return serverId
     })
     .catch((error: unknown) => {
-      if (controller.signal.aborted) {
-        if (useUploads.getState().tasks[id]?.status === 'uploading') {
-          setTask(id, null)
-        }
-      } else {
+      if (!controller.signal.aborted) {
         setTask(id, {
           status: 'error',
           error: describeUploadError(error),
@@ -223,7 +219,11 @@ export const uploadAttachment = (
       }
       throw error
     })
-    .finally(() => pending.delete(id))
+    .finally(() => {
+      if (pending.get(id)?.controller === controller) {
+        pending.delete(id)
+      }
+    })
   pending.set(id, { promise, controller })
   return promise
 }
@@ -248,11 +248,7 @@ export const uploadImageForProOcr = (
     return ''
   })()
     .catch((error: unknown) => {
-      if (controller.signal.aborted) {
-        if (useUploads.getState().tasks[id]?.status === 'uploading') {
-          setTask(id, null)
-        }
-      } else {
+      if (!controller.signal.aborted) {
         setTask(id, {
           status: 'error',
           error: describeUploadError(error),
@@ -267,7 +263,11 @@ export const uploadImageForProOcr = (
       }
       throw error
     })
-    .finally(() => pending.delete(id))
+    .finally(() => {
+      if (pending.get(id)?.controller === controller) {
+        pending.delete(id)
+      }
+    })
   pending.set(id, { promise, controller })
   return promise
 }
@@ -281,12 +281,19 @@ export const markAttachmentReady = (id: string) => {
     } catch {
       // ignore
     }
+    if (pending.get(id)?.controller === current.controller) {
+      pending.delete(id)
+    }
   }
   setTask(id, { status: 'done', serverId: '' })
 }
 
 export const cancelUpload = (id: string) => {
-  pending.get(id)?.controller.abort()
+  const current = pending.get(id)
+  current?.controller.abort()
+  if (current && pending.get(id)?.controller === current.controller) {
+    pending.delete(id)
+  }
   setTask(id, null)
 }
 

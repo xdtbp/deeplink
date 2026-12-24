@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -36,6 +37,10 @@ type runtimeBridgeState struct {
 	importState              string
 	saveFile                 *os.File
 	saveFileName             string
+	downloadFile             *os.File
+	downloadName             string
+	downloadMime             string
+	downloadDir              string
 	albumFile                *os.File
 	albumName                string
 	albumMime                string
@@ -281,6 +286,10 @@ func (s *runtimeBridgeState) AppWebviewDebugEnabled() bool {
 	return s.webviewDebug
 }
 
+func (s *runtimeBridgeState) ApplyWebviewDebug(enabled bool) error {
+	return dsnative.Call(context.Background(), "setWebViewDebug", map[string]any{"enabled": enabled}, nil)
+}
+
 func (s *runtimeBridgeState) AppSetWebviewDebug(enabled bool) bool {
 	s.mu.Lock()
 	s.webviewDebug = enabled
@@ -363,6 +372,67 @@ func (s *runtimeBridgeState) AppShareText(text, title, target string) bool {
 	}
 	err := mygo.Share(mygo.ShareOptions{Text: text})
 	return err == nil
+}
+
+func sharePreviewFilePath(target string) string {
+	u, err := url.Parse(strings.TrimSpace(target))
+	if err != nil || !strings.EqualFold(u.Hostname(), "bridge.localhost") {
+		return ""
+	}
+	if !strings.HasPrefix(u.Path, "/share-preview/") {
+		return ""
+	}
+	base := filepath.Base(u.Path)
+	if base == "" || base == "." || base == "/" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(userDataDir()), "share-preview", base)
+}
+
+func (s *runtimeBridgeState) AppShareImage(target, name, mimeType, base64Data string) bool {
+	safe := safeFileName(name, "deepseek-share.png")
+	mime := strings.TrimSpace(mimeType)
+	if mime == "" {
+		mime = mimeForName(safe)
+	}
+	if mime == "" {
+		mime = "image/png"
+	}
+	path := sharePreviewFilePath(target)
+	if path != "" {
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+			path = ""
+		}
+	}
+	if path == "" {
+		if strings.TrimSpace(base64Data) == "" {
+			return false
+		}
+		raw, err := base64.StdEncoding.DecodeString(stripBase64Space(base64Data))
+		if err != nil {
+			return false
+		}
+		dir := filepath.Join(runtimeTempDir(), "share-image", fmt.Sprintf("%d", time.Now().UnixNano()))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return false
+		}
+		path = filepath.Join(dir, safe)
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			_ = os.RemoveAll(dir)
+			return false
+		}
+	}
+	err := dsnative.Call(context.Background(), "shareImage", map[string]any{
+		"path":  path,
+		"name":  safe,
+		"mime":  mime,
+		"title": appText("分享图片", "Share image"),
+	}, nil)
+	if err != nil {
+		nativeLogf("share", "shareImage failed: %v", err)
+		return false
+	}
+	return true
 }
 
 func permName(name string) permissionflow.Permission {
@@ -807,12 +877,11 @@ func (s *runtimeBridgeState) FileClearTempCache(requestID string) {
 			freed += walkSize(full)
 			_ = os.RemoveAll(full)
 		}
-		// 旧更新包永久清理（当前下载/待安装的包保留）
+		// 旧更新包永久清理（当前下载/待安装的包保留）；与 AppDownloadApk 共用
+		// s.mu，避免删除刚开始写入的更新包
 		s.mu.Lock()
-		downloading := s.updateDownloading
-		keepApk := filepath.Clean(s.updateApk)
-		s.mu.Unlock()
-		if !downloading {
+		if !s.updateDownloading {
+			keepApk := filepath.Clean(s.updateApk)
 			updateDir := filepath.Join(userDataDir(), "update")
 			if files, err := os.ReadDir(updateDir); err == nil {
 				for _, entry := range files {
@@ -828,6 +897,7 @@ func (s *runtimeBridgeState) FileClearTempCache(requestID string) {
 				}
 			}
 		}
+		s.mu.Unlock()
 		after := walkSize(dir)
 		emitJSCall("__dsTempCacheCleared", map[string]any{
 			"requestId": requestID,
@@ -854,13 +924,7 @@ func decodeToTempFile(b64, name string) (string, error) {
 	return target, nil
 }
 
-func (s *runtimeBridgeState) FileSaveFile(b64, name, mimeType string) bool {
-	safe := safeFileName(name, "file")
-	path, err := decodeToTempFile(b64, safe)
-	if err != nil {
-		return false
-	}
-	defer os.RemoveAll(filepath.Dir(path))
+func resolveSaveMime(safe, mimeType string) string {
 	mime := strings.TrimSpace(mimeType)
 	if mime == "" || strings.EqualFold(mime, "application/octet-stream") {
 		if byName := mimeForName(safe); byName != "application/octet-stream" {
@@ -870,7 +934,12 @@ func (s *runtimeBridgeState) FileSaveFile(b64, name, mimeType string) bool {
 	if mime == "" {
 		mime = mimeForName(safe)
 	}
-	err = dsnative.Call(context.Background(), "saveDownload", map[string]any{
+	return mime
+}
+
+func (s *runtimeBridgeState) callSaveDownload(path, safe, mimeType string) bool {
+	mime := resolveSaveMime(safe, mimeType)
+	err := dsnative.Call(context.Background(), "saveDownload", map[string]any{
 		"path": path,
 		"name": safe,
 		"mime": mime,
@@ -880,6 +949,94 @@ func (s *runtimeBridgeState) FileSaveFile(b64, name, mimeType string) bool {
 		return false
 	}
 	return true
+}
+
+func (s *runtimeBridgeState) FileSaveFile(b64, name, mimeType string) bool {
+	safe := safeFileName(name, "file")
+	path, err := decodeToTempFile(b64, safe)
+	if err != nil {
+		return false
+	}
+	defer os.RemoveAll(filepath.Dir(path))
+	return s.callSaveDownload(path, safe, mimeType)
+}
+
+func (s *runtimeBridgeState) closeDownloadStreamLocked() {
+	if s.downloadFile != nil {
+		_ = s.downloadFile.Close()
+		s.downloadFile = nil
+	}
+	if s.downloadDir != "" {
+		_ = os.RemoveAll(s.downloadDir)
+		s.downloadDir = ""
+	}
+	s.downloadName = ""
+	s.downloadMime = ""
+}
+
+func (s *runtimeBridgeState) FileBeginSave(name, mimeType string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closeDownloadStreamLocked()
+	safe := safeFileName(name, "file")
+	dir := filepath.Join(runtimeTempDir(), "save", fmt.Sprintf("%d", time.Now().UnixNano()))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return false
+	}
+	f, err := os.Create(filepath.Join(dir, safe))
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return false
+	}
+	s.downloadFile = f
+	s.downloadName = safe
+	s.downloadMime = mimeType
+	s.downloadDir = dir
+	return true
+}
+
+func (s *runtimeBridgeState) FileAppendSave(b64 string) bool {
+	raw, err := base64.StdEncoding.DecodeString(stripBase64Space(b64))
+	if err != nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.downloadFile == nil {
+		return false
+	}
+	_, err = s.downloadFile.Write(raw)
+	return err == nil
+}
+
+func (s *runtimeBridgeState) FileEndSave() bool {
+	s.mu.Lock()
+	f := s.downloadFile
+	name := s.downloadName
+	mimeType := s.downloadMime
+	dir := s.downloadDir
+	s.downloadFile = nil
+	s.downloadName = ""
+	s.downloadMime = ""
+	s.downloadDir = ""
+	s.mu.Unlock()
+	if dir != "" {
+		defer os.RemoveAll(dir)
+	}
+	if f == nil {
+		return false
+	}
+	path := f.Name()
+	if err := f.Close(); err != nil {
+		return false
+	}
+	return s.callSaveDownload(path, name, mimeType)
+}
+
+func (s *runtimeBridgeState) FileAbortSave() {
+	s.mu.Lock()
+	s.closeDownloadStreamLocked()
+	s.mu.Unlock()
 }
 
 func normalizeImageMime(name, mime string) string {
@@ -1617,15 +1774,42 @@ func (s *runtimeBridgeState) VoiceStart() string {
 		emitNativeCall("__dsVoiceLimit")
 		cancel()
 	})
+	failed := make(chan error, 1)
 	go func() {
 		defer close(done)
 		defer limit.Stop()
-		_, _ = audiocapture.RecordToWAV(ctx, target, audiocapture.Options{
+		if _, err := audiocapture.RecordToWAV(ctx, target, audiocapture.Options{
 			Format:   audiocapture.PresetSpeech,
 			HighPass: true,
-		})
+		}); err != nil {
+			failed <- err
+			s.mu.Lock()
+			if s.voiceDone == done {
+				s.voiceBusy = false
+				s.voiceCancel = nil
+				s.voiceDone = nil
+			}
+			s.mu.Unlock()
+		}
 	}()
-	return `{"ok":true}`
+	// AudioRecord 打不开时 RecordToWAV 会很快返回错误；把这类启动失败同步反馈给
+	// 前端，避免 voiceBusy 卡死并让前端回退到网页录音。
+	select {
+	case err := <-failed:
+		cancel()
+		msg := strings.ToLower(err.Error())
+		reason := "failed"
+		if strings.Contains(msg, "permission") {
+			reason = "permission"
+		} else if strings.Contains(msg, "device") || strings.Contains(msg, "open") ||
+			strings.Contains(msg, "start") || strings.Contains(msg, "init") {
+			reason = "no_device"
+		}
+		nativeLogf("voice", "recording start failed reason=%s err=%v", reason, err)
+		return `{"ok":false,"reason":"` + reason + `"}`
+	case <-time.After(250 * time.Millisecond):
+		return `{"ok":true}`
+	}
 }
 
 func (s *runtimeBridgeState) VoiceStop() string {
@@ -1844,6 +2028,12 @@ func setupNativePluginEvents() {
 	})
 }
 
+func moveAppTaskToBack() {
+	if err := dsnative.Call(context.Background(), "moveToBack", map[string]any{}, nil); err != nil {
+		nativeLogf("key", "moveToBack failed: %v", err)
+	}
+}
+
 func handleNativeBack() {
 	if closeActiveDsLogin() {
 		nativeLogf("key", "back closes ds login")
@@ -1851,16 +2041,21 @@ func handleNativeBack() {
 	}
 	win := appWindow
 	if win == nil || win.IsDestroyed() {
+		moveAppTaskToBack()
 		return
 	}
 	page := win.Page()
 	if page == nil {
+		moveAppTaskToBack()
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	val, err := page.EvalContext(ctx, "(function(){try{return window.__dsHandleBack?window.__dsHandleBack():false}catch(e){return false}})()")
 	if err != nil {
+		// 页面卡死/已销毁时不能吞掉返回键，至少把任务退到后台
+		nativeLogf("key", "back eval failed: %v", err)
+		moveAppTaskToBack()
 		return
 	}
 	if handled, _ := val.(bool); handled {
@@ -1868,7 +2063,5 @@ func handleNativeBack() {
 		return
 	}
 	nativeLogf("key", "back unhandled, moving task to back")
-	if err := dsnative.Call(context.Background(), "moveToBack", map[string]any{}, nil); err != nil {
-		nativeLogf("key", "moveToBack failed: %v", err)
-	}
+	moveAppTaskToBack()
 }

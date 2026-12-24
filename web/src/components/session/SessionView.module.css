@@ -79,6 +79,7 @@ html:not([data-desktop-mode]) {
   }
 
   .caveat {
+    padding: 2px 0 4px;
     pointer-events: none;
   }
 }

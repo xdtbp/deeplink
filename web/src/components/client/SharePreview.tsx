@@ -6,10 +6,29 @@ import { useIsMobile } from '../../app/viewport.js'
 import { pushBackHandler } from '../../services/backStack.js'
 import { closeSharePreview, useSharePreview, type SharePreviewItem } from '../../services/client/sharePreview.js'
 import { IconCloseOutline16 } from '../base/icons.js'
+import { IconShare16 } from '../base/officialActionIcons.js'
+import { showToast } from '../base/toastState.js'
+import { haptic } from '../../services/haptics.js'
 import { IconButton } from '../base/IconButton.js'
 import styles from './SharePreview.module.css'
 
 const CLOSE_ANIMATION = 210
+
+const blobToBase64 = (blob: Blob): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const text = String(reader.result || '')
+      const comma = text.indexOf(',')
+      resolve(comma >= 0 ? text.slice(comma + 1) : '')
+    }
+    reader.onerror = () => reject(reader.error ?? new Error('read failed'))
+    reader.readAsDataURL(blob)
+  })
+
+type ShareImageBridge = {
+  shareImage?: (target: string, name: string, mime: string, base64: string) => boolean
+}
 
 /** 手机模式：类似「用量信息」的底部弹窗，初始约四分之一屏高，上拉展开预览长图 */
 export const SharePreview = () => {
@@ -19,6 +38,7 @@ export const SharePreview = () => {
   const [snapshot, setSnapshot] = useState<SharePreviewItem | null>(null)
   const [closing, setClosing] = useState(false)
   const [expanded, setExpanded] = useState(false)
+  const [sharing, setSharing] = useState(false)
   const timer = useRef(0)
   const scrollRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<{ y: number; x: number; scrollTop: number } | null>(null)
@@ -69,6 +89,59 @@ export const SharePreview = () => {
 
   if (!visible) {
     return null
+  }
+
+  const onShare = async () => {
+    if (sharing) {
+      return
+    }
+    setSharing(true)
+    haptic()
+    try {
+      const bridge = (window as unknown as { AndroidApp?: ShareImageBridge }).AndroidApp
+      let shared = false
+      if (bridge?.shareImage) {
+        if (/^https?:\/\/bridge\.localhost\/share-preview\//.test(visible.url)) {
+          shared = bridge.shareImage(visible.url, visible.name, 'image/png', '') === true
+        }
+        if (!shared) {
+          const response = await fetch(visible.url)
+          if (response.ok) {
+            const blob = await response.blob()
+            const base64 = await blobToBase64(blob)
+            shared =
+              bridge.shareImage('', visible.name, blob.type || 'image/png', base64) === true
+          }
+        }
+      }
+      if (!shared) {
+        const response = await fetch(visible.url)
+        const blob = await response.blob()
+        const file = new File([blob], visible.name || 'deepseek-share.png', {
+          type: blob.type || 'image/png',
+        })
+        const nav = navigator as Navigator & {
+          canShare?: (data: { files: File[] }) => boolean
+          share?: (data: { files?: File[]; title?: string }) => Promise<void>
+        }
+        if (nav.share && (!nav.canShare || nav.canShare({ files: [file] }))) {
+          try {
+            await nav.share({ files: [file], title: t('shareImagePreviewTitle') })
+            shared = true
+          } catch {
+            // 用户取消
+            shared = true
+          }
+        }
+      }
+      if (!shared) {
+        showToast({ key: 'shareFailed', type: 'error' })
+      }
+    } catch {
+      showToast({ key: 'shareFailed', type: 'error' })
+    } finally {
+      setSharing(false)
+    }
   }
 
   const onTouchStart = (event: ReactTouchEvent<HTMLDivElement>) => {
@@ -167,6 +240,16 @@ export const SharePreview = () => {
               decoding="async"
             />
           </div>
+          <button
+            type="button"
+            className={styles.shareButton}
+            disabled={sharing}
+            aria-label={t('shareSession')}
+            onClick={() => void onShare()}
+          >
+            <IconShare16 />
+            <span>{t('shareSession')}</span>
+          </button>
         </div>
       </div>,
       document.body
@@ -202,6 +285,16 @@ export const SharePreview = () => {
             decoding="async"
           />
         </div>
+        <button
+          type="button"
+          className={styles.shareButton}
+          disabled={sharing}
+          aria-label={t('shareSession')}
+          onClick={() => void onShare()}
+        >
+          <IconShare16 />
+          <span>{t('shareSession')}</span>
+        </button>
       </aside>
     </div>
   )

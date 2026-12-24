@@ -70,6 +70,20 @@ export const ImageEditor = ({ file, onDone, onCancel }: Props) => {
   const [version, setVersion] = useState(0)
   /** 画布可用区域（像素）：图片按它做等比缩放，尽量铺满屏幕 */
   const [box, setBox] = useState({ w: 0, h: 0 })
+  const cancelledRef = useRef(false)
+  const donePendingRef = useRef(false)
+
+  useEffect(
+    () => () => {
+      cancelledRef.current = true
+    },
+    []
+  )
+
+  const cancel = useCallback(() => {
+    cancelledRef.current = true
+    onCancel()
+  }, [onCancel])
 
   // 返回键 / 侧滑返回：裁切中先退出裁切，否则关闭编辑器
   useEffect(
@@ -79,9 +93,9 @@ export const ImageEditor = ({ file, onDone, onCancel }: Props) => {
           setCrop(null)
           return
         }
-        onCancel()
+        cancel()
       }),
-    [crop, onCancel]
+    [crop, cancel]
   )
 
   const drawing = useRef<{ id: number; points: Point[] } | null>(null)
@@ -419,15 +433,10 @@ export const ImageEditor = ({ file, onDone, onCancel }: Props) => {
 
   const undo = () => {
     // 先撤笔画；笔画撤完了再撤裁切
-    if (strokes.length > 0) {
-      setStrokes((current) => {
-        const last = current.at(-1)
-        if (!last) {
-          return current
-        }
-        setRedoStack((stack) => [...stack, last])
-        return current.slice(0, -1)
-      })
+    const lastStroke = strokes.at(-1)
+    if (lastStroke) {
+      setStrokes(strokes.slice(0, -1))
+      setRedoStack((stack) => [...stack, lastStroke])
       return
     }
     const entry = cropHistory.at(-1)
@@ -506,16 +515,22 @@ export const ImageEditor = ({ file, onDone, onCancel }: Props) => {
   }
 
   const handleDone = () => {
+    if (donePendingRef.current) {
+      return
+    }
     redraw()
     const canvas = canvasRef.current
     if (!canvas) {
       return
     }
+    donePendingRef.current = true
     canvas.toBlob((blob) => {
-      if (blob) {
-        const base = file.name.replace(/\.[^.]+$/, '')
-        onDone(new File([blob], `${base}_marked.png`, { type: 'image/png' }))
+      donePendingRef.current = false
+      if (!blob || cancelledRef.current) {
+        return
       }
+      const base = file.name.replace(/\.[^.]+$/, '')
+      onDone(new File([blob], `${base}_marked.png`, { type: 'image/png' }))
     }, 'image/png')
   }
 
@@ -528,7 +543,7 @@ export const ImageEditor = ({ file, onDone, onCancel }: Props) => {
             type="button"
             className={styles.iconButton}
             aria-label={t('cancel')}
-            onClick={onCancel}
+            onClick={cancel}
           >
             <IconCloseOutline20 />
           </button>

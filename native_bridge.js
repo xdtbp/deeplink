@@ -294,6 +294,7 @@
   app.logDump = function () { return call("app.logDump"); };
   app.saveLog = function (name, base64) { return call("app.saveLog", [String(name || ""), String(base64 || "")]); };
   app.shareText = function (text, title, target) { return call("app.shareText", [String(text || ""), String(title || ""), String(target || "")]); };
+  app.shareImage = function (target, name, mime, base64) { return call("app.shareImage", [String(target || ""), String(name || ""), String(mime || ""), String(base64 || "")]); };
   app.webviewDebugEnabled = function () { return call("app.webviewDebugEnabled"); };
   app.setWebviewDebug = function (enabled) { return call("app.setWebviewDebug", [!!enabled]); };
   app.setKeyboardResize = function (enabled) {
@@ -342,6 +343,14 @@
   file.end = function () { return call("file.end"); };
   file.abort = function () { return call("file.abort"); };
   file.saveFile = function (base64, name, mime) { return call("file.saveFile", [String(base64 || ""), String(name || ""), String(mime || "")]); };
+  file.beginSave = function (name, mime) { return call("file.beginSave", [String(name || ""), String(mime || "")]); };
+  file.appendSave = function (base64) { return call("file.appendSave", [String(base64 || "")]); };
+  file.endSave = function () { return call("file.endSave"); };
+  file.abortSave = function () { try { return call("file.abortSave"); } catch (e) { return false; } };
+  file.beginAlbum = function (name, mime) { return call("file.beginAlbum", [String(name || ""), String(mime || "")]); };
+  file.appendAlbum = function (base64) { return call("file.appendAlbum", [String(base64 || "")]); };
+  file.endAlbum = function () { return call("file.endAlbum"); };
+  file.abortAlbum = function () { try { return call("file.abortAlbum"); } catch (e) { return false; } };
   file.saveImageToAlbum = function (base64, name, mime) {
     var data = String(base64 || "");
     var safeName = String(name || "");
@@ -485,11 +494,26 @@
   chat.upload = function (accountId, base64, name, mime, requestId) {
     return call("dschat.upload", [accountId, base64 || "", name || "", mime || "", requestId || ""]);
   };
+  chat.uploadBegin = function (accountId, name, mime, requestId) {
+    return call("dschat.uploadBegin", [String(accountId || ""), name || "", mime || "", requestId || ""]) === true;
+  };
+  chat.uploadChunk = function (requestId, base64) {
+    return call("dschat.uploadChunk", [requestId || "", base64 || ""]) === true;
+  };
+  chat.uploadEnd = function (requestId) {
+    return call("dschat.uploadEnd", [requestId || ""]) === true;
+  };
+  chat.uploadAbort = function (requestId) {
+    try { return call("dschat.uploadAbort", [requestId || ""]) === true; } catch (e) { return true; }
+  };
   chat.download = function (url, requestId) {
     return call("dschat.download", [url || "", requestId || ""]);
   };
   chat.stop = function (requestId) {
     return call("dschat.stop", [requestId || ""]);
+  };
+  chat.prewarm = function () {
+    try { return call("dschat.prewarm"); } catch (e) { return false; }
   };
 
   console.log("MYGO_BRIDGE_READY", call("ping"));

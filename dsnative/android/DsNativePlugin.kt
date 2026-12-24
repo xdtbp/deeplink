@@ -529,6 +529,7 @@ class DsNativePlugin : MyGoPlugin {
             "renderShareImage" -> renderShareImage(args, reply)
             "saveDownload" -> io.execute { saveDownload(args, reply) }
             "shareText" -> shareText(args, reply)
+            "shareImage" -> shareImage(args, reply)
             "wakeBegin" -> wakeBegin(reply)
             "wakeEnd" -> wakeEnd(reply)
             "setWebViewDebug" -> setWebViewDebug(args, reply)
@@ -1771,12 +1772,20 @@ class DsNativePlugin : MyGoPlugin {
                 put(MediaStore.Downloads.DISPLAY_NAME, name)
                 put(MediaStore.Downloads.MIME_TYPE, mime)
                 put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/deeplink")
+                put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("insert failed")
-            resolver.openOutputStream(uri)?.use { out ->
-                file.inputStream().use { input -> input.copyTo(out) }
-            } ?: throw IllegalStateException("open output failed")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    file.inputStream().use { input -> input.copyTo(out) }
+                } ?: throw IllegalStateException("open output failed")
+                val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                resolver.update(uri, done, null, null)
+            } catch (e: Exception) {
+                try { resolver.delete(uri, null, null) } catch (_: Exception) {}
+                throw e
+            }
         } else {
             @Suppress("DEPRECATION")
             val dir = File(
@@ -1784,8 +1793,13 @@ class DsNativePlugin : MyGoPlugin {
                 "deeplink",
             ).apply { mkdirs() }
             val target = File(dir, name)
-            file.copyTo(target, overwrite = true)
-            MediaScannerConnection.scanFile(ctx, arrayOf(target.absolutePath), arrayOf(mime), null)
+            try {
+                file.copyTo(target, overwrite = true)
+                MediaScannerConnection.scanFile(ctx, arrayOf(target.absolutePath), arrayOf(mime), null)
+            } catch (e: Exception) {
+                try { target.delete() } catch (_: Exception) {}
+                throw e
+            }
         }
     }
 
@@ -1823,6 +1837,31 @@ class DsNativePlugin : MyGoPlugin {
             reply.success(null)
         } catch (e: Exception) {
             reply.failure(PluginFailure("Failed", e.message ?: tr("保存失败", "Save failed")))
+        }
+    }
+
+    private fun shareImage(args: JSONObject, reply: PluginReply) {
+        try {
+            val ctx = PluginHost.context
+            val file = File(args.optString("path"))
+            if (!file.isFile) throw IllegalStateException("image missing")
+            val mime = args.optString("mime").ifBlank { "image/png" }
+            val title = args.optString("title").ifBlank { tr("分享图片", "Share image") }
+            val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".mygo.files", file)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                clipData = ClipData.newRawUri("image", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val chooser = Intent.createChooser(send, title).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            ctx.startActivity(chooser)
+            reply.success(null)
+        } catch (e: Exception) {
+            reply.failure(PluginFailure("Failed", e.message ?: tr("分享失败", "Share failed")))
         }
     }
 
@@ -2252,10 +2291,15 @@ class DsNativePlugin : MyGoPlugin {
                 }
                 val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                     ?: throw IllegalStateException("insert failed")
-                resolver.openOutputStream(uri)?.use { out -> out.write(bytes) }
-                    ?: throw IllegalStateException("open output failed")
-                val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
-                resolver.update(uri, done, null, null)
+                try {
+                    resolver.openOutputStream(uri)?.use { out -> out.write(bytes) }
+                        ?: throw IllegalStateException("open output failed")
+                    val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                    resolver.update(uri, done, null, null)
+                } catch (e: Exception) {
+                    try { resolver.delete(uri, null, null) } catch (_: Exception) {}
+                    throw e
+                }
             } else {
                 @Suppress("DEPRECATION")
                 val dir = File(
@@ -2263,8 +2307,13 @@ class DsNativePlugin : MyGoPlugin {
                     "DeepSeek",
                 ).apply { mkdirs() }
                 val file = File(dir, safe)
-                file.outputStream().use { it.write(bytes) }
-                MediaScannerConnection.scanFile(ctx, arrayOf(file.absolutePath), arrayOf("image/png"), null)
+                try {
+                    file.outputStream().use { it.write(bytes) }
+                    MediaScannerConnection.scanFile(ctx, arrayOf(file.absolutePath), arrayOf("image/png"), null)
+                } catch (e: Exception) {
+                    try { file.delete() } catch (_: Exception) {}
+                    throw e
+                }
             }
             toastShare(tr("已保存到系统相册", "Saved to gallery"))
             true
@@ -2286,12 +2335,18 @@ class DsNativePlugin : MyGoPlugin {
         }
     }
 
-    private fun setPickerState(state: String, files: JSONArray = JSONArray(), error: String = "") {
+    private fun setPickerState(
+        state: String,
+        files: JSONArray = JSONArray(),
+        error: String = "",
+        skipped: Int = 0,
+    ) {
         synchronized(pickerLock) {
             pickerStateJson = JSONObject()
                 .put("state", state)
                 .put("error", error)
                 .put("files", files)
+                .put("skipped", skipped)
                 .toString()
         }
     }
@@ -2306,8 +2361,8 @@ class DsNativePlugin : MyGoPlugin {
     }
 
     private fun pickerReset() {
-        cleanNativeSharedDir()
         setPickerState("idle")
+        io.execute { cleanNativeSharedDir() }
     }
 
     private fun capturePhoto(args: JSONObject, reply: PluginReply) {
@@ -2320,7 +2375,7 @@ class DsNativePlugin : MyGoPlugin {
         setPickerState("picking")
         val launch = {
             try {
-                cleanNativeSharedDir()
+                io.execute { cleanNativeSharedDir() }
                 val tmpDir = File(PluginHost.context.cacheDir, "photos").apply { mkdirs() }
                 val tmp = File.createTempFile("capture_", ".jpg", tmpDir)
                 val uri = FileProvider.getUriForFile(
@@ -2445,6 +2500,7 @@ class DsNativePlugin : MyGoPlugin {
                             cleanNativeSharedDir()
                             val files = JSONArray()
                             val resolver = PluginHost.context.contentResolver
+                            var oversized = 0
                             uris.forEachIndexed { index, uri ->
                                 var name = ""
                                 var size = 0L
@@ -2476,7 +2532,11 @@ class DsNativePlugin : MyGoPlugin {
                                 }
                                 if (input == null) return@forEachIndexed
                                 val maxPickBytes = 64L * 1024 * 1024
-                                if (size > maxPickBytes) return@forEachIndexed
+                                if (size > maxPickBytes) {
+                                    oversized += 1
+                                    return@forEachIndexed
+                                }
+                                var tooLarge = false
                                 input.use { src ->
                                     stored.outputStream().use { out ->
                                         val buf = ByteArray(64 * 1024)
@@ -2486,13 +2546,17 @@ class DsNativePlugin : MyGoPlugin {
                                             if (n < 0) break
                                             total += n
                                             if (total > maxPickBytes) {
-                                                out.flush()
-                                                stored.delete()
-                                                return@forEachIndexed
+                                                tooLarge = true
+                                                break
                                             }
                                             out.write(buf, 0, n)
                                         }
                                     }
+                                }
+                                if (tooLarge) {
+                                    stored.delete()
+                                    oversized += 1
+                                    return@forEachIndexed
                                 }
                                 if (size <= 0) size = stored.length()
                                 val mime = resolver.getType(uri)
@@ -2507,9 +2571,14 @@ class DsNativePlugin : MyGoPlugin {
                                 )
                             }
                             if (files.length() == 0) {
-                                setPickerState("error", error = tr("读取文件失败", "Failed to read file"))
+                                val error = if (oversized > 0) {
+                                    tr("单个文件不能超过 64MB", "Each file must be 64 MB or smaller")
+                                } else {
+                                    tr("读取文件失败", "Failed to read file")
+                                }
+                                setPickerState("error", error = error)
                             } else {
-                                setPickerState("ready", files)
+                                setPickerState("ready", files, skipped = oversized)
                             }
                         } catch (e: Exception) {
                             setPickerState("error", error = e.message ?: tr("读取文件失败", "Failed to read file"))
@@ -2590,11 +2659,16 @@ class DsNativePlugin : MyGoPlugin {
             }
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("insert failed")
-            resolver.openOutputStream(uri)?.use { out ->
-                file.inputStream().use { input -> input.copyTo(out) }
-            } ?: throw IllegalStateException("open output failed")
-            val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
-            resolver.update(uri, done, null, null)
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    file.inputStream().use { input -> input.copyTo(out) }
+                } ?: throw IllegalStateException("open output failed")
+                val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                resolver.update(uri, done, null, null)
+            } catch (e: Exception) {
+                try { resolver.delete(uri, null, null) } catch (_: Exception) {}
+                throw e
+            }
         } else {
             @Suppress("DEPRECATION")
             val dir = File(
@@ -2602,8 +2676,13 @@ class DsNativePlugin : MyGoPlugin {
                 "DeepSeek",
             ).apply { mkdirs() }
             val target = File(dir, name)
-            file.copyTo(target, overwrite = true)
-            MediaScannerConnection.scanFile(ctx, arrayOf(target.absolutePath), arrayOf(mime), null)
+            try {
+                file.copyTo(target, overwrite = true)
+                MediaScannerConnection.scanFile(ctx, arrayOf(target.absolutePath), arrayOf(mime), null)
+            } catch (e: Exception) {
+                try { target.delete() } catch (_: Exception) {}
+                throw e
+            }
         }
     }
 

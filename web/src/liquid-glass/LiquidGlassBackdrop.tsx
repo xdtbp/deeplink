@@ -1,6 +1,7 @@
 import { useTheme } from '../app/theme.js'
 import lightWallpaper from '../assets/liquid-wallpaper-light-blur.webp'
 import darkWallpaper from '../assets/liquid-wallpaper-dark-blur.webp'
+import './liquid-glass.css'
 
 /**
  * 液态玻璃界面背景层（性能优化版）：

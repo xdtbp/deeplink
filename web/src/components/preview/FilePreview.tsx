@@ -313,7 +313,12 @@ export const FilePreview = () => {
               sheets={session.sheets}
             />
           ) : session.kind === 'pages' ? (
-            <PagedViewer sessionId={session.id} pages={session.pages} aspect={session.aspect} />
+            <PagedViewer
+              sessionId={session.id}
+              pages={session.pages}
+              aspect={session.aspect}
+              vector={session.layout === 'docpages' || session.layout === 'legacy'}
+            />
           ) : (
             <TextViewer text={text} />
           )

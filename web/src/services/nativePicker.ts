@@ -15,6 +15,7 @@ type PickerState = {
   state?: string
   error?: string
   files?: NativePickerItem[]
+  skipped?: number
 }
 
 type PickerBridge = {
@@ -35,6 +36,14 @@ export const hasNativeGalleryPicker = () => Boolean(pickerBridge()?.pickImages)
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
 
 let pickerActive = false
+let lastSkipped = 0
+
+/** 取出上一次原生选择器因超过大小上限而跳过的文件数 */
+export const consumeNativePickerSkipped = (): number => {
+  const count = lastSkipped
+  lastSkipped = 0
+  return count
+}
 
 const waitForResult = async (bridge: PickerBridge, timeoutMs: number): Promise<PickerState> => {
   const deadline = Date.now() + timeoutMs
@@ -101,6 +110,7 @@ const runNativePicker = async (
     return []
   }
   pickerActive = true
+  lastSkipped = 0
   try {
     try {
       bridge.reset?.()
@@ -118,6 +128,7 @@ const runNativePicker = async (
     if (info.state !== 'ready') {
       throw new Error(info.error || 'picker failed')
     }
+    lastSkipped = Math.max(0, Math.floor(Number(info.skipped) || 0))
     const files = await fetchFiles(Array.isArray(info.files) ? info.files : [])
     if (files.length === 0) {
       throw new Error('picker empty')

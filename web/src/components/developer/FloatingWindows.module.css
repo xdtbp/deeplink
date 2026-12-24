@@ -137,54 +137,6 @@
   padding-top: 7px;
 }
 
-.controlTabs {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.controlTab {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  min-width: 0;
-  height: 30px;
-  padding: 0 8px;
-  border-radius: 9px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.06);
-  color: rgba(255, 255, 255, 0.78);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.controlTabActive {
-  border-color: rgba(143, 176, 255, 0.75);
-  background: rgba(91, 140, 255, 0.24);
-  color: #fff;
-}
-
-.controlTabText {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.controlTabDot {
-  flex-shrink: 0;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.24);
-}
-
-.controlTabDotOn {
-  background: #7ea8ff;
-  box-shadow: 0 0 8px rgba(126, 168, 255, 0.9);
-}
-
 .paramList {
   display: flex;
   flex-direction: column;

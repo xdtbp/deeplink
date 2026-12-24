@@ -299,14 +299,14 @@ func previewBuildBookDoc(sess *previewSession, baseWidth, sheet int) ([]byte, er
 			".slide img{max-width:none !important;height:auto !important}")
 	case "sheet":
 		extra.WriteString(".ds-doc-part{margin:0;padding:0;max-width:none}" +
-			".xlsx-grid{border-collapse:collapse;border-spacing:0;table-layout:fixed;background:#fff;font-family:sans-serif}" +
+			".xlsx-grid{border-collapse:collapse;border-spacing:0;table-layout:fixed;width:max-content;max-width:none;background:#fff;font-family:sans-serif}" +
 			".xlsx-grid th.xlsx-col,.xlsx-grid th.xlsx-row,.xlsx-grid th.xlsx-corner{position:sticky;background:#f3f3f3;color:#555;font-size:11px;font-weight:500;text-align:center;padding:0;border:1px solid #d4d4d4;box-sizing:border-box;z-index:2;white-space:nowrap;word-break:normal;overflow-wrap:normal}" +
 			".xlsx-grid th.xlsx-col{top:0;height:22px}" +
 			".xlsx-grid th.xlsx-row{left:0;width:44px;min-width:44px;max-width:44px;height:24px;z-index:1}" +
 			".xlsx-grid th.xlsx-corner{top:0;left:0;width:44px;min-width:44px;max-width:44px;height:22px;z-index:3}" +
 			".xlsx-grid td{border:1px solid #e1e1e1;padding:2px 5px;height:24px;box-sizing:border-box;overflow:hidden;white-space:pre-wrap;word-break:break-word;vertical-align:middle;font-size:12px;min-width:0}")
 	default:
-		extra.WriteString(".ds-doc-part{margin:0 0 20px;padding:32px 28px;box-sizing:border-box}" +
+		extra.WriteString(".ds-doc-part{margin:0 0 20px;padding:32px 28px;box-sizing:border-box;content-visibility:auto;contain-intrinsic-size:auto 1200px}" +
 			".ds-doc-part table{border-collapse:collapse;max-width:100%}" +
 			".ds-doc-part td,.ds-doc-part th{border:1px solid #999;padding:3px 5px;vertical-align:top}")
 	}

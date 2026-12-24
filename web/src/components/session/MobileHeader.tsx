@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import {
   IconChevronDownOutline14,
@@ -16,6 +16,7 @@ import { openSettings } from '../settings/settingsDialogState.js'
 import { openMobileSider } from '../sider/mobileSiderState.js'
 import { useUiElementVisible } from '../../services/settings.js'
 import { scrollToMessage } from '../messages/scrollControl.js'
+import { useActiveMessageId, resolveActiveMessageId } from '../messages/useActiveMessageId.js'
 import styles from './MobileHeader.module.css'
 
 /** 菜单一条：只列用户自己发过的话 */
@@ -37,6 +38,10 @@ export const MobileHeader = ({ title, messages }: { title?: string; messages?: M
   const [open, setOpen] = useState(false)
   const [closing, setClosing] = useState(false)
   const headerRef = useRef<HTMLDivElement>(null)
+  const closingTimerRef = useRef(0)
+  const jumpTimerRef = useRef(0)
+  const jumpPanelRef = useRef<HTMLDivElement>(null)
+  const panelCenteredRef = useRef(false)
 
   const items = useMemo(
     () =>
@@ -45,6 +50,35 @@ export const MobileHeader = ({ title, messages }: { title?: string; messages?: M
         .filter((item) => item.text !== ''),
     [messages]
   )
+  const activeId = useActiveMessageId(items, open)
+
+  // 每次展开都把当前阅读位置的提问滚到面板中间，而不是从第一条开始
+  useLayoutEffect(() => {
+    if (!open) {
+      panelCenteredRef.current = false
+      return
+    }
+    if (panelCenteredRef.current) {
+      return
+    }
+    const panel = jumpPanelRef.current
+    if (!panel) {
+      return
+    }
+    const currentId = resolveActiveMessageId(items)
+    if (!currentId) {
+      return
+    }
+    const target = panel.querySelector<HTMLElement>(
+      `[data-jump-id="${CSS.escape(currentId)}"]`
+    )
+    if (!target) {
+      return
+    }
+    const top = target.offsetTop - (panel.clientHeight - target.offsetHeight) / 2
+    panel.scrollTop = Math.max(0, top)
+    panelCenteredRef.current = true
+  }, [open, items])
 
   const close = useCallback(() => {
     if (!open) {
@@ -52,8 +86,26 @@ export const MobileHeader = ({ title, messages }: { title?: string; messages?: M
     }
     setOpen(false)
     setClosing(true)
-    window.setTimeout(() => setClosing(false), 180)
+    if (closingTimerRef.current) {
+      window.clearTimeout(closingTimerRef.current)
+    }
+    closingTimerRef.current = window.setTimeout(() => {
+      closingTimerRef.current = 0
+      setClosing(false)
+    }, 180)
   }, [open])
+
+  useEffect(
+    () => () => {
+      if (closingTimerRef.current) {
+        window.clearTimeout(closingTimerRef.current)
+      }
+      if (jumpTimerRef.current) {
+        window.clearTimeout(jumpTimerRef.current)
+      }
+    },
+    []
+  )
 
   // 系统返回键优先收起跳转面板
   useEffect(() => {
@@ -81,7 +133,13 @@ export const MobileHeader = ({ title, messages }: { title?: string; messages?: M
     close()
     // 交给 MessageList 处理：它会在滚动前退出底部跟随，避免长距离跳转被拽回底部。
     // 略延迟让收起动画起步，但不超过 closing 的 180ms。
-    window.setTimeout(() => scrollToMessage(id), 60)
+    if (jumpTimerRef.current) {
+      window.clearTimeout(jumpTimerRef.current)
+    }
+    jumpTimerRef.current = window.setTimeout(() => {
+      jumpTimerRef.current = 0
+      scrollToMessage(id)
+    }, 60)
   }
 
   const expandable = items.length > 0
@@ -119,6 +177,7 @@ export const MobileHeader = ({ title, messages }: { title?: string; messages?: M
         )}
         {open || closing ? (
           <div
+            ref={jumpPanelRef}
             className={clsx(styles.jumpPanel, !open && closing && styles.jumpPanelClosing)}
             role="menu"
             aria-label={t('sessionJumpToMessage')}
@@ -129,7 +188,9 @@ export const MobileHeader = ({ title, messages }: { title?: string; messages?: M
                 key={item.id}
                 type="button"
                 role="menuitem"
-                className={styles.jumpItem}
+                data-jump-id={item.id}
+                aria-current={item.id === activeId ? 'true' : undefined}
+                className={clsx(styles.jumpItem, item.id === activeId && styles.jumpItemActive)}
                 onClick={() => jumpTo(item.id)}
               >
                 {item.text}

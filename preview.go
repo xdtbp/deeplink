@@ -34,8 +34,8 @@ const (
 	maxPreviewUploadBytes = 100 << 20
 	maxPreviewSessions    = 3
 	previewSessionTTL     = 20 * time.Minute
-	previewMaxSidePx      = 2400
-	previewMaxWidthPx     = 1800
+	previewMaxSidePx      = 4096
+	previewMaxWidthPx     = 2800
 )
 
 type previewSession struct {
@@ -510,20 +510,21 @@ func previewRenderPage(sess *previewSession, index, targetWidth int) ([]byte, er
 	if raw, err := os.ReadFile(cachePath); err == nil && len(raw) > 0 {
 		return raw, nil
 	}
-	boundsW, boundsH := 0.0, 0.0
 	if sess.pdf != nil {
 		page, err := sess.pdf.Page(index)
 		if err != nil {
 			return nil, err
 		}
 		b := page.Bounds()
-		boundsW = float64(b.X1 - b.X0)
-		boundsH = float64(b.Y1 - b.Y0)
-		if boundsW <= 0 || boundsH <= 0 {
+		bw, bh := float64(b.X1-b.X0), float64(b.Y1-b.Y0)
+		if bw <= 0 || bh <= 0 {
 			return nil, fmt.Errorf("invalid page size")
 		}
-		dpi := previewDPI(boundsW, boundsH, targetWidth)
-		img, err := page.ImageDPI(dpi)
+		pageW, pageH := bw, bh
+		if page.Rotate()%180 != 0 {
+			pageW, pageH = bh, bw
+		}
+		img, err := page.ImageDPI(previewDPI(pageW, pageH, targetWidth))
 		if err != nil {
 			return nil, err
 		}
@@ -535,13 +536,11 @@ func previewRenderPage(sess *previewSession, index, targetWidth int) ([]byte, er
 			return nil, err
 		}
 		b := page.Bounds()
-		boundsW = float64(b.X1 - b.X0)
-		boundsH = float64(b.Y1 - b.Y0)
-		if boundsW <= 0 || boundsH <= 0 {
+		bw, bh := float64(b.X1-b.X0), float64(b.Y1-b.Y0)
+		if bw <= 0 || bh <= 0 {
 			return nil, fmt.Errorf("invalid page size")
 		}
-		dpi := previewDPI(boundsW, boundsH, targetWidth)
-		img, err := page.ImageDPI(dpi)
+		img, err := page.ImageDPI(previewDPI(bw, bh, targetWidth))
 		if err != nil {
 			return nil, err
 		}

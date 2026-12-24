@@ -174,10 +174,6 @@
   padding: 4px 0;
 }
 
-.previewToastButton {
-  align-self: flex-start;
-}
-
 @media (max-width: 560px) {
   .previewGrid {
     grid-template-columns: 1fr;

@@ -92,6 +92,16 @@ export const StoragePage = ({
     void loadDevice()
   }, [loadDevice])
 
+  useEffect(
+    () => () => {
+      if (confirmRef.current.timer) {
+        window.clearTimeout(confirmRef.current.timer)
+        confirmRef.current.timer = null
+      }
+    },
+    []
+  )
+
   // 本机两档：聊天正文 / 附件原件与缓存
   const localBytes = usage?.sessions ?? 0
   const attachBytes = usage ? usage.localFiles + usage.cachedFiles : 0

@@ -61,29 +61,36 @@ func dsClientLocale() string {
 	return appLocaleServerTag()
 }
 
-func dsRequestJSON(target, method string, headers map[string]string, body any) (map[string]any, error) {
+func dsRequestJSON(target, method string, headers map[string]string, body any) (out map[string]any, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = nil
+			err = fmt.Errorf("request failed: %v", r)
+			nativeLogf("dsweb", "request panic recovered: %v", r)
+		}
+	}()
 	var reader io.Reader
 	if body != nil {
-		raw, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
+		raw, marshalErr := json.Marshal(body)
+		if marshalErr != nil {
+			return nil, marshalErr
 		}
 		reader = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequest(method, target, reader)
-	if err != nil {
-		return nil, err
+	req, reqErr := http.NewRequest(method, target, reader)
+	if reqErr != nil {
+		return nil, reqErr
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := bridgeHTTP.Do(req)
-	if err != nil {
-		return nil, err
+	resp, doErr := bridgeHTTP.Do(req)
+	if doErr != nil {
+		return nil, doErr
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if readErr != nil {
 		return nil, &dsHTTPError{status: resp.StatusCode}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -95,7 +102,6 @@ func dsRequestJSON(target, method string, headers map[string]string, body any) (
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
-	var out map[string]any
 	if err := dec.Decode(&out); err != nil {
 		return nil, err
 	}

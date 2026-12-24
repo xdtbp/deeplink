@@ -167,7 +167,7 @@ func (s *accountStore) LoginDs(accountID string) {
 			URL:       dsChatBase + "/",
 			Page: mygo.PageOptions{
 				BackgroundThrottling: mygo.ThrottlingOff,
-				PreloadScript:        `(function(){try{localStorage.clear();sessionStorage.clear();}catch(e){}})();` + dsLocalePreloadScript(appLocaleTag()),
+				PreloadScript:        dsLocalePreloadScript(appLocaleTag()),
 			},
 		})
 		// 手机上压入主窗口的导航栈：原生标题栏带返回箭头，再补一个「退出」按钮；
@@ -248,10 +248,12 @@ func (s *accountStore) LoginDs(accountID string) {
 				cancel0()
 				if locErr == nil {
 					if loc, _ := locVal.(string); strings.HasPrefix(loc, dsChatBase) {
-						storageCleared = true
 						ctxClear, cancelClear := context.WithTimeout(context.Background(), 3*time.Second)
-						_, _ = page.EvalContext(ctxClear, "(function(){try{if(localStorage.length>0||sessionStorage.length>0){localStorage.clear();sessionStorage.clear();location.reload();return true;}}catch(e){}return false;})()")
+						_, clearErr := page.EvalContext(ctxClear, "(function(){try{if(localStorage.length>0||sessionStorage.length>0){localStorage.clear();sessionStorage.clear();location.reload();return true;}}catch(e){}return false;})()")
 						cancelClear()
+						if clearErr == nil {
+							storageCleared = true
+						}
 						continue
 					}
 				}

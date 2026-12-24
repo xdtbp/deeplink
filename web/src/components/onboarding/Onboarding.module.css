@@ -49,14 +49,6 @@
   max-width: 520px;
 }
 
-.logo {
-  align-self: center;
-  width: 88px;
-  height: 88px;
-  object-fit: contain;
-  margin-bottom: 4px;
-}
-
 .wordmark {
   align-self: center;
   margin: 6px 0 2px;
@@ -95,12 +87,6 @@
   margin-top: 6px;
 }
 
-.actionsEnd {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 6px;
-}
-
 .skip {
   padding: 8px 4px;
   border: none;
@@ -114,22 +100,6 @@
 
 .skip:active {
   color: var(--dsw-alias-label-secondary);
-}
-
-.signedIn {
-  padding: 10px 14px;
-  border-radius: 12px;
-  background: var(--dsw-alias-bg-layer-2);
-  font-size: 13px;
-  line-height: 20px;
-  text-align: center;
-  color: var(--dsw-alias-brand-text);
-}
-
-.apiKeyRow {
-  display: flex;
-  gap: 8px;
-  align-items: center;
 }
 
 .apiKeyInput {
@@ -326,43 +296,6 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.apiForm {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 4px;
-}
-
-.apiFormTitle {
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.inlineActions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.features {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.features li {
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: var(--dsw-alias-bg-layer-2);
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--dsw-alias-label-primary);
-}
-
 .dots {
   display: flex;
   justify-content: center;
@@ -387,13 +320,6 @@
 .dotActive {
   width: 18px;
   background: var(--dsw-alias-brand-primary);
-}
-
-/* 底部右侧操作区：跳过 + 主按钮 */
-.actionsRight {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 /* 导入提示 / 状态文案 */

@@ -261,11 +261,22 @@ func nativeBridgeDispatch(method string, args []json.RawMessage) (any, error) {
 	case "dschat.upload":
 		go accounts.DsChatUpload(bridgeStr(args, 4), bridgeStr(args, 0), bridgeStr(args, 1), bridgeStr(args, 2), bridgeStr(args, 3))
 		return true, nil
+	case "dschat.uploadBegin":
+		return accounts.DsChatUploadBegin(bridgeStr(args, 3), bridgeStr(args, 0), bridgeStr(args, 1), bridgeStr(args, 2)), nil
+	case "dschat.uploadChunk":
+		return accounts.DsChatUploadChunk(bridgeStr(args, 0), bridgeStr(args, 1)), nil
+	case "dschat.uploadEnd":
+		return accounts.DsChatUploadEnd(bridgeStr(args, 0)), nil
+	case "dschat.uploadAbort":
+		return accounts.DsChatUploadAbort(bridgeStr(args, 0)), nil
 	case "dschat.download":
 		go accounts.DsChatDownload(bridgeStr(args, 0), bridgeStr(args, 1))
 		return true, nil
 	case "dschat.stop":
 		go accounts.DsChatStop(bridgeStr(args, 0))
+		return true, nil
+	case "dschat.prewarm":
+		go accounts.DsChatPrewarm()
 		return true, nil
 	case "app.haptic":
 		return runtimeBridge.AppHaptic(), nil
@@ -309,6 +320,8 @@ func nativeBridgeDispatch(method string, args []json.RawMessage) (any, error) {
 	case "app.shareText":
 		go runtimeBridge.AppShareText(bridgeStr(args, 0), bridgeStr(args, 1), bridgeStr(args, 2))
 		return true, nil
+	case "app.shareImage":
+		return runtimeBridge.AppShareImage(bridgeStr(args, 0), bridgeStr(args, 1), bridgeStr(args, 2), bridgeStr(args, 3)), nil
 	case "app.downloadApk":
 		return runtimeBridge.AppDownloadApk(bridgeStr(args, 0), bridgeStr(args, 1)), nil
 	case "app.installUpdate":
@@ -340,6 +353,15 @@ func nativeBridgeDispatch(method string, args []json.RawMessage) (any, error) {
 		return true, nil
 	case "file.saveFile":
 		return runtimeBridge.FileSaveFile(bridgeStr(args, 0), bridgeStr(args, 1), bridgeStr(args, 2)), nil
+	case "file.beginSave":
+		return runtimeBridge.FileBeginSave(bridgeStr(args, 0), bridgeStr(args, 1)), nil
+	case "file.appendSave":
+		return runtimeBridge.FileAppendSave(bridgeStr(args, 0)), nil
+	case "file.endSave":
+		return runtimeBridge.FileEndSave(), nil
+	case "file.abortSave":
+		runtimeBridge.FileAbortSave()
+		return true, nil
 	case "app.renderShareImage":
 		return runtimeBridge.AppRenderShareImage(bridgeStr(args, 0), bridgeStr(args, 1)), nil
 	case "picker.capturePhoto":
@@ -901,15 +923,28 @@ func main() {
 	_ = mygo.Protocol.HandleFunc("bridge", serveNativeBridge)
 	setupNativePluginEvents()
 	runtimeBridge.loadSettings()
-	previewCleanupOrphans()
 	migrateLegacyNativeData()
-	migrateLegacyAsrModels()
+	go func() {
+		time.Sleep(1500 * time.Millisecond)
+		previewCleanupOrphans()
+	}()
+	go migrateLegacyAsrModels()
 	nativeLogf("app", "DeepLink Go bridge starting version=2.0.3")
 	mygo.App.WhenReady(func() {
 		syncNativeLocale()
 		pageOpts := mygo.PageOptions{}
 		if runtimeBridge.WebviewDebugEnabledValue() {
 			pageOpts.DevTools = mygo.DevToolsEnabled
+			// 偏好开启调试时必须在创建 WebView 前同步打开系统 WebView 调试开关，
+			// 否则重启后只设置了页面选项，Chrome Inspect 仍然不出现。
+			go func() {
+				for i := 0; i < 25; i++ {
+					if runtimeBridge.ApplyWebviewDebug(true) == nil {
+						return
+					}
+					time.Sleep(200 * time.Millisecond)
+				}
+			}()
 		}
 		appWindow = mygo.NewWindow(mygo.WindowOptions{
 			Title:           "DeepLink",

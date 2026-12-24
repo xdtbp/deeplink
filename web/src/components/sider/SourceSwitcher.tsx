@@ -22,14 +22,16 @@ import { haptic } from '../../services/haptics.js'
 import { showToast } from '../base/toastState.js'
 import type { SourceInfo } from '../../services/client/types.js'
 import { useDismiss } from '../base/anchored.js'
-import { IconCheckedOutline14, IconChevronDownOutline14, IconChevronRightOutline14, IconRefreshOutline16 } from '../base/icons.js'
+import { IconCheckedOutline14, IconChevronRightOutline14, IconEllipsisOutline16, IconRefreshOutline16 } from '../base/icons.js'
+import { useClientUi } from '../../services/client/ui.js'
 import styles from './Sider.module.css'
 
 /**
- * 搜索框下方的「账号切换器」。
+ * 侧边栏底部的账号卡片与切换器。
  *
- * 一级只放两个分组：本地账号 / 中继服务器；点进本地账号后，
- * 二级再分「本地」（DSH / API，本质相同）与「DS 账号」。
+ * 点击账号区域向上弹出切换列表：一级为本地账号 / 中继服务器；
+ * 点击本地账号后再分「本地」与「DS 账号」。右侧三个点是独立的余额/用量入口，
+ * 使用更大的透明点击区域，避免手机误触。
  */
 type MenuLevel = 'root' | 'local' | 'relay'
 
@@ -141,6 +143,15 @@ export const SourceSwitcher = () => {
   useLocalProfile((state) => state.avatar)
   useLocalProfile((state) => state.identitySource)
   useLocalProfile((state) => state.identityDshId)
+  const [cardEpoch, setCardEpoch] = useState(0)
+  const previousSourceRef = useRef(activeSource)
+  useEffect(() => {
+    if (previousSourceRef.current === activeSource) {
+      return
+    }
+    previousSourceRef.current = activeSource
+    setCardEpoch((value) => value + 1)
+  }, [activeSource])
   const localIdentity = resolveLocalIdentity()
   const activeInfo = useMemo(
     () => sources.find((item) => item.id === activeSource) ?? null,
@@ -177,11 +188,12 @@ export const SourceSwitcher = () => {
       }
     }
     if (activeLocalDs) {
+      const label = activeLocalDs.label || t('sourceKindDs')
       return {
-        label: activeLocalDs.label || t('sourceKindDs'),
-        name: activeLocalDs.label || t('sourceKindDs'),
+        label,
+        name: label,
         source: activeLocalDs,
-        avatar: activeLocalDs.avatarUrl,
+        avatar: activeLocalDs.avatarUrl || localDsAvatarByName(label),
       }
     }
     if (!activeInfo || activeInfo.kind === 'local') {
@@ -208,6 +220,32 @@ export const SourceSwitcher = () => {
       avatar: relayDsAvatar(activeInfo),
     }
   }, [tourActive, activeSource, activeLocalAccount, activeLocalDs, activeInfo, relayName, t])
+
+  // 除当前账号外的其它账号：给头像右下角的药丸缩略图提示“可切换账号”
+  const otherAccounts: { id: string; name: string; avatar: string }[] = []
+  if (!tourActive) {
+    const addOther = (id: string, name: string, avatar: string) => {
+      if (!id || id === activeSource || otherAccounts.some((item) => item.id === id)) {
+        return
+      }
+      otherAccounts.push({ id, name, avatar })
+    }
+    if (activeSource !== 'local') {
+      addOther('local', localIdentity.name, localIdentity.avatar || '')
+    }
+    for (const source of localDsSources) {
+      const label = source.label || t('sourceKindDs')
+      addOther(source.id, label, source.avatarUrl || localDsAvatarByName(label))
+    }
+    if (showRelay) {
+      addOther('relay', relayName, identity?.relay?.avatarUrl || '')
+    }
+    for (const source of dsSources) {
+      const label = source.shortLabel || source.label || t('sourceKindDs')
+      addOther(source.id, label, relayDsAvatar(source))
+    }
+  }
+  const otherStack = otherAccounts.slice(0, 3)
 
   /** 一级「本地账号」的副标题：当前本地账号 + 模型 */
   const localGroupDesc = useMemo(() => {
@@ -312,12 +350,12 @@ export const SourceSwitcher = () => {
   const disabled = !canSwitch
 
   return (
-    <div className={styles.sourceSwitchWrap} ref={wrapRef} data-tour="switcher">
+    <div className={styles.accountSwitchWrap} ref={wrapRef} data-tour="switcher">
       <button
         type="button"
         className={clsx(
-          styles.sourceSwitchButton,
-          open && styles.sourceSwitchButtonOpen,
+          styles.accountSwitchButton,
+          open && styles.accountSwitchButtonOpen,
           disabled && styles.sourceSwitchDisabled
         )}
         aria-label={t('sourceSwitcherAria')}
@@ -328,17 +366,55 @@ export const SourceSwitcher = () => {
         title={disabled ? t('sourceSwitcherDisabled') : undefined}
         onClick={toggle}
       >
-        <SourceAvatar source={current.source} name={current.name} avatarUrl={current.avatar} />
-        <span className={styles.sourceSwitchLabel}>{current.label}</span>
-        {disabled ? null : (
-          <span className={clsx(styles.sourceSwitchChevron, open && styles.sourceSwitchChevronOpen)}>
-            <IconChevronDownOutline14 />
+        <span
+          key={`${activeSource}:${cardEpoch}`}
+          className={clsx(styles.accountCardInner, cardEpoch > 0 && styles.accountCardSwitch)}
+        >
+          <span className={styles.accountAvatarWrap}>
+            <span className={styles.avatar}>
+              <RemoteAvatarImage
+                src={avatarUrl(current.avatar)}
+                name={current.name}
+                className={styles.avatarImage}
+                fallbackClassName={styles.avatarFallback}
+              />
+            </span>
+            {otherStack.length > 0 ? (
+              <span className={styles.accountStackPill} aria-hidden>
+                {otherStack.map((account) => (
+                  <span key={account.id} className={styles.accountStackCard}>
+                    <RemoteAvatarImage
+                      src={avatarUrl(account.avatar)}
+                      name={account.name}
+                      className={styles.accountStackImage}
+                      fallbackClassName={styles.accountStackFallback}
+                    />
+                  </span>
+                ))}
+              </span>
+            ) : null}
           </span>
-        )}
+          <span className={styles.accountText}>
+            <span className={styles.accountName}>{current.name}</span>
+          </span>
+        </span>
+      </button>
+      <button
+        type="button"
+        className={styles.accountMoreButton}
+        aria-label={t('balanceMore')}
+        title={t('balanceMore')}
+        onClick={(event) => {
+          event.stopPropagation()
+          close()
+          useClientUi.getState().openBalance(activeSource)
+        }}
+      >
+        <IconEllipsisOutline16 />
       </button>
       {menuState !== 'closed' ? (
         <div
-          className={clsx(styles.sourceMenu, closing && styles.sourceMenuClosing)}
+          className={clsx(styles.sourceMenu, styles.accountMenu, closing && styles.sourceMenuClosing)}
           role="menu"
           aria-label={t('sourceSwitcherAria')}
         >

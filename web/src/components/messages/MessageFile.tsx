@@ -86,7 +86,9 @@ const useFileUrl = (
         } catch {
           // 取不回原件就退回票据地址，某些环境仍能直接显示
         }
-        setFileUrl({ key, url: remote, mime: '' })
+        if (!cancelled) {
+          setFileUrl({ key, url: remote, mime: '' })
+        }
         return
       }
       // 本地附件刚发出时，blob 可能还在 IndexedDB 写入队列里：
@@ -98,7 +100,9 @@ const useFileUrl = (
         }, 300)
         return
       }
-      setFileUrl({ key, url: null, mime: '' })
+      if (!cancelled) {
+        setFileUrl({ key, url: null, mime: '' })
+      }
     }
     void load()
     return () => {

@@ -323,23 +323,75 @@ func (d *SVGDevice) strokeAttrs(s *raster.Stroke, scale float32) {
 	}
 }
 
-// textRuns writes each character at its laid-out position as SVG text with a
-// generic family, so the viewer's system fonts draw all scripts without
-// drifting from the layout positions.
+// textRuns writes text with generic families so the viewer's system fonts
+// draw all scripts at the laid-out positions. Characters are batched into
+// few <text> elements with per-glyph x/y lists: it keeps exact positioning
+// while avoiding thousands of tiny text nodes that make zooming expensive.
 func (d *SVGDevice) textRuns(t *Text, ctm raster.Matrix, cs *ColorSpace, color []float32, alpha float32) {
 	var rgb [3]uint8
 	if cs != nil {
 		cs.Convert(color, rgb[:])
 	}
+	const maxBatch = 160
 	for i := range t.Spans {
 		sp := &t.Spans[i]
 		if sp.Font == nil {
+			continue
+		}
+		hasRune := false
+		for _, it := range sp.Items {
+			if it.Rune > 0 {
+				hasRune = true
+				break
+			}
+		}
+		if !hasRune {
+			one := Text{Spans: []TextSpan{*sp}}
+			d.eachGlyph(&one, ctm, func(id string, m raster.Matrix) {
+				d.body.WriteString(`<use xlink:href="#` + id + `" transform="` + matrix(m) + `"`)
+				d.paint("fill", cs, color, alpha)
+				d.body.WriteString("/>\n")
+			}, cs, color, alpha)
 			continue
 		}
 		fam, weight, italic := svgFontStyle(sp.Font)
 		var lastRune rune
 		var lastX, lastY float32
 		haveLast := false
+		var runes []rune
+		var xs, ys []string
+		var fontSize float32
+		flush := func() {
+			if len(runes) == 0 {
+				return
+			}
+			d.body.WriteString(`<text x="`)
+			d.body.WriteString(strings.Join(xs, " "))
+			d.body.WriteString(`" y="`)
+			d.body.WriteString(strings.Join(ys, " "))
+			d.body.WriteString(`" font-size="`)
+			d.body.WriteString(num(fontSize))
+			d.body.WriteString(`" font-family="`)
+			d.body.WriteString(fam)
+			fmt.Fprintf(&d.body, `" fill="#%02x%02x%02x"`, rgb[0], rgb[1], rgb[2])
+			if weight >= 600 {
+				d.body.WriteString(` font-weight="700"`)
+			}
+			if italic {
+				d.body.WriteString(` font-style="italic"`)
+			}
+			if alpha < 1 {
+				d.body.WriteString(` fill-opacity="` + num(alpha) + `"`)
+			}
+			d.body.WriteString(` style="font-variant-ligatures:none;text-rendering:geometricPrecision" xml:space="preserve">`)
+			for _, r := range runes {
+				d.body.WriteString(svgEscape(string(r)))
+			}
+			d.body.WriteString("</text>\n")
+			runes = runes[:0]
+			xs = xs[:0]
+			ys = ys[:0]
+		}
 		for _, it := range sp.Items {
 			if it.Rune <= 0 {
 				continue
@@ -356,22 +408,44 @@ func (d *SVGDevice) textRuns(t *Text, ctm raster.Matrix, cs *ColorSpace, color [
 				continue
 			}
 			lastRune, lastX, lastY, haveLast = it.Rune, m.E, m.F, true
-			fmt.Fprintf(&d.body, `<text x="%s" y="%s" font-size="%s" font-family="%s" fill="#%02x%02x%02x"`,
-				num(m.E), num(m.F), num(sz), fam, rgb[0], rgb[1], rgb[2])
-			if weight >= 600 {
-				d.body.WriteString(` font-weight="700"`)
+			if svgOutlineRune(it.Rune) && it.GID >= 0 && sp.Font.Program() != nil {
+				// 引号/破折号/省略号在回退字体里常被画成全角，和排版宽度不一致而压到相邻汉字；
+				// 改用字体自带轮廓按原宽度绘制。
+				flush()
+				one := *sp
+				one.Items = []TextItem{it}
+				tmp := Text{Spans: []TextSpan{one}}
+				d.eachGlyph(&tmp, ctm, func(id string, glyphMatrix raster.Matrix) {
+					d.body.WriteString(`<use xlink:href="#` + id + `" transform="` + matrix(glyphMatrix) + `"`)
+					d.paint("fill", cs, color, alpha)
+					d.body.WriteString("/>\n")
+				}, cs, color, alpha)
+				haveLast = false
+				continue
 			}
-			if italic {
-				d.body.WriteString(` font-style="italic"`)
+			if len(runes) > 0 && math.Abs(float64(sz-fontSize)) > 0.01 {
+				flush()
 			}
-			if alpha < 1 {
-				d.body.WriteString(` fill-opacity="` + num(alpha) + `"`)
+			if len(runes) == 0 {
+				fontSize = sz
 			}
-			d.body.WriteString(` xml:space="preserve">`)
-			d.body.WriteString(svgEscape(string(it.Rune)))
-			d.body.WriteString("</text>\n")
+			runes = append(runes, it.Rune)
+			xs = append(xs, num(m.E))
+			ys = append(ys, num(m.F))
+			if len(runes) >= maxBatch {
+				flush()
+			}
 		}
+		flush()
 	}
+}
+
+func svgOutlineRune(r rune) bool {
+	switch r {
+	case '“', '”', '‘', '’', '—', '–', '…', '•':
+		return true
+	}
+	return false
 }
 
 func svgFontStyle(f Font) (family string, weight int, italic bool) {

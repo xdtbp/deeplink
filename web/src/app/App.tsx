@@ -29,9 +29,7 @@ import {
 } from '../services/chat/store.js'
 import { canContinueReply } from '../services/chat/reply.js'
 import { runBackHandler, runPopoverBackHandler } from '../services/backStack.js'
-import { SearchPanel } from '../components/search/SearchPanel.js'
 import { closeSearchPanel, useSearchPanel } from '../components/search/searchPanelState.js'
-import { SessionView } from '../components/session/SessionView.js'
 import { MobileHeader } from '../components/session/MobileHeader.js'
 import { Welcome } from '../components/session/Welcome.js'
 import {
@@ -42,7 +40,7 @@ import {
   useSettingsDialog,
 } from '../components/settings/settingsDialogState.js'
 import { DisclaimerGate, isDisclaimerAccepted } from '../components/onboarding/DisclaimerGate.js'
-import { isOnboarded, Onboarding } from '../components/onboarding/Onboarding.js'
+import { isOnboarded } from '../components/onboarding/onboardingState.js'
 import { buildTourDemoSession } from '../components/onboarding/tourDemo.js'
 import { useGuide } from '../services/guide.js'
 import { startRelayHealthCheck } from '../services/relayHealth.js'
@@ -50,7 +48,6 @@ import { checkUpdate, skippedVersion, skipVersion, type UpdateInfo } from '../se
 import { startBalanceRefresh } from '../services/balanceRefresh.js'
 import { Toast } from '../components/base/Toast.js'
 import { ZoomableImage } from '../components/base/ZoomableImage.js'
-import { FilePreview } from '../components/preview/FilePreview.js'
 import { closeFilePreview, useFilePreview } from '../services/filePreview.js'
 import { showToast } from '../components/base/toastState.js'
 import { SessionErrorBoundary } from '../components/base/SessionErrorBoundary.js'
@@ -60,7 +57,6 @@ import { downloadFileUrl } from '../services/fileDownload.js'
 import { IconDownloadOutline16 } from '../components/base/icons.js'
 import { log, logError } from '../services/log.js'
 import { Button } from '../components/base/Button.js'
-import { LiquidGlassBackdrop } from '../liquid-glass/LiquidGlassBackdrop.js'
 import { syncPageBackground } from './theme.js'
 import { stopReadAloud } from '../services/speech/readAloud.js'
 import { CollapsedSider } from '../components/sider/CollapsedSider.js'
@@ -80,6 +76,7 @@ import { MobileSider, Sider } from '../components/sider/Sider.js'
 import { SYNC_DISABLED, syncServer, useRelay } from '../services/relay.js'
 import { resetSourcesForServerChange, useSources } from '../services/client/sources.js'
 import { isNativeDsSource } from '../services/client/dsWeb.js'
+import { prewarmDsWebChat } from '../services/client/dsChat.js'
 import { LOCAL_ACCOUNTS_EVENT, syncAmbientLocalAuth } from '../services/localAccounts.js'
 import { AppGlassPartsSync } from '../components/developer/AppGlassPartsSync.js'
 import { useGlassLab } from '../services/liquidGlassLab.js'
@@ -89,6 +86,14 @@ import { useClientUi } from '../services/client/ui.js'
 import { useDeveloper } from '../services/developer.js'
 import styles from './App.module.css'
 
+const SessionView = lazy(() =>
+  import('../components/session/SessionView.js').then((module) => ({ default: module.SessionView }))
+)
+const LiquidGlassBackdrop = lazy(() =>
+  import('../liquid-glass/LiquidGlassBackdrop.js').then((module) => ({
+    default: module.LiquidGlassBackdrop,
+  }))
+)
 const GlassLab = lazy(() =>
   import('../components/developer/GlassLab.js').then((module) => ({ default: module.GlassLab }))
 )
@@ -103,6 +108,15 @@ const InterfaceTour = lazy(() =>
 )
 const SessionMetaDialog = lazy(() =>
   import('../components/client/SessionMetaDialog.js').then((module) => ({ default: module.SessionMetaDialog }))
+)
+const FilePreview = lazy(() =>
+  import('../components/preview/FilePreview.js').then((module) => ({ default: module.FilePreview }))
+)
+const SearchPanel = lazy(() =>
+  import('../components/search/SearchPanel.js').then((module) => ({ default: module.SearchPanel }))
+)
+const Onboarding = lazy(() =>
+  import('../components/onboarding/Onboarding.js').then((module) => ({ default: module.Onboarding }))
 )
 const ShareSheet = lazy(() =>
   import('../components/client/ShareSheet.js').then((module) => ({ default: module.ShareSheet }))
@@ -136,6 +150,23 @@ const SharePreviewMount = () => {
   return (
     <Suspense fallback={null}>
       <SharePreview />
+    </Suspense>
+  )
+}
+
+/** 文件预览不在启动阶段加载，首次打开后再保持挂载以保留退出动画 */
+const FilePreviewMount = () => {
+  const opened = useRef(false)
+  const source = useFilePreview((state) => state.source)
+  if (source) {
+    opened.current = true
+  }
+  if (!opened.current) {
+    return null
+  }
+  return (
+    <Suspense fallback={null}>
+      <FilePreview />
     </Suspense>
   )
 }
@@ -192,6 +223,7 @@ export const App = () => {
   const mainRef = useRef<HTMLElement>(null)
   const siderSlotRef = useRef<HTMLDivElement>(null)
   const [searchOpen, setSearchOpen] = useState(false)
+  const [searchOpened, setSearchOpened] = useState(false)
   const initError = useChatStore((state) => state.initError)
   const saveError = useChatStore((state) => Object.values(state.sessionSaveErrors).some(Boolean))
   const importingHistory = useChatStore((state) => state.importingHistory)
@@ -626,21 +658,40 @@ export const App = () => {
     setupAccount()
     const start = () => {
       void initChat()
-    }
-    // 先固定等 600ms 让首屏彻底稳定，再挑空闲时段读库
-    const timer = window.setTimeout(() => {
+      // 首屏绘制后空闲时预加载对话页，点开会话时不再等脚本解析
+      const preload = () => {
+        void import('../components/session/SessionView.js').catch(() => {})
+        void import('../components/settings/SettingsDialog.js').catch(() => {})
+      }
       const idle = (
         window as unknown as {
-          requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void
+          requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
         }
       ).requestIdleCallback
       if (idle) {
-        idle(start, { timeout: 1500 })
+        idle(preload, { timeout: 2500 })
       } else {
-        start()
+        window.setTimeout(preload, 1200)
       }
-    }, 600)
-    return () => window.clearTimeout(timer)
+    }
+    let raf = 0
+    let timer = 0
+    raf = window.requestAnimationFrame(() => {
+      const idle = (
+        window as unknown as {
+          requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+        }
+      ).requestIdleCallback
+      if (idle) {
+        idle(start, { timeout: 400 })
+      } else {
+        timer = window.setTimeout(start, 0)
+      }
+    })
+    return () => {
+      cancelAnimationFrame(raf)
+      window.clearTimeout(timer)
+    }
   }, [])
 
   // 切换「中继服务器」后旧服务器的账号/列表/模型缓存都作废，避免串数据
@@ -687,18 +738,66 @@ export const App = () => {
     useSources.getState().syncNativeSources()
   }, [disclaimerAccepted])
 
+  // 预启动隐藏 DS 网页引擎（仅在使用本地 DS 账号时），缩短首次发送等待
+  useEffect(() => {
+    if (!disclaimerAccepted) {
+      return
+    }
+    let cancelled = false
+    let timer = 0
+    let idleId = 0
+    const prewarm = () => {
+      if (cancelled) {
+        return
+      }
+      const state = useSources.getState()
+      if (isNativeDsSource(state.activeSource) || state.sources.some((item) => isNativeDsSource(item.id))) {
+        prewarmDsWebChat()
+      }
+    }
+    const idle = window.requestIdleCallback?.bind(window)
+    timer = window.setTimeout(() => {
+      if (cancelled) {
+        return
+      }
+      if (idle) {
+        idleId = idle(prewarm, { timeout: 2000 })
+      } else {
+        prewarm()
+      }
+    }, 900)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+      if (idleId) {
+        window.cancelIdleCallback?.(idleId)
+      }
+    }
+  }, [disclaimerAccepted, activeSource])
+
   // 启动时如果停在本地 DS 账号，立即独立拉一次历史列表。
   // 不能等 connect/bootstrap：中继慢或离线时会把 DS 列表一直拖成空白。
   useEffect(() => {
     if (!disclaimerAccepted) {
       return
     }
-    const source = useSources.getState().activeSource
-    if (!isNativeDsSource(source)) {
-      return
+    let cancelled = false
+    let timer = 0
+    timer = window.setTimeout(() => {
+      if (cancelled) {
+        return
+      }
+      const source = useSources.getState().activeSource
+      if (!isNativeDsSource(source)) {
+        return
+      }
+      void useSources.getState().refreshSessions(source)
+      void useSources.getState().loadModels(source)
+    }, 450)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
     }
-    void useSources.getState().refreshSessions(source)
-    void useSources.getState().loadModels(source)
   }, [disclaimerAccepted])
 
   // v3 数据源：免责同意后拉一次 bootstrap（账号列表 / 身份 / 迁移矩阵）
@@ -1285,6 +1384,11 @@ export const App = () => {
 
   const searchEntry = useSearchPanel((state) => state.entry)
   useEffect(() => {
+    if (searchEntry) {
+      setSearchOpened(true)
+    }
+  }, [searchEntry])
+  useEffect(() => {
     if (!isMobile && searchEntry && !siderCollapsed) {
       setSiderCollapsed(true)
     }
@@ -1332,7 +1436,11 @@ export const App = () => {
           } as CSSProperties
         }
       >
-        {liquidGlass ? <LiquidGlassBackdrop /> : null}
+        {liquidGlass ? (
+          <Suspense fallback={null}>
+            <LiquidGlassBackdrop />
+          </Suspense>
+        ) : null}
         {isMobile ? (
           <MobileSider />
         ) : (
@@ -1364,10 +1472,12 @@ export const App = () => {
             {!loading ? (
               displaySession ? (
                 <SessionErrorBoundary resetKey={displaySession.id}>
-                  <SessionView
-                    session={displaySession}
-                    streaming={tourActive ? false : streaming}
-                  />
+                  <Suspense fallback={null}>
+                    <SessionView
+                      session={displaySession}
+                      streaming={tourActive ? false : streaming}
+                    />
+                  </Suspense>
                 </SessionErrorBoundary>
               ) : (
                 <Welcome />
@@ -1403,18 +1513,24 @@ export const App = () => {
             ) : null}
           </div>
         </main>
-        <SearchPanel onOpenChange={setSearchOpen} />
+        {searchOpened ? (
+          <Suspense fallback={null}>
+            <SearchPanel onOpenChange={setSearchOpen} />
+          </Suspense>
+        ) : null}
         <SharePreviewMount />
       </div>
       {!disclaimerAccepted ? (
         <DisclaimerGate onAccept={() => setDisclaimerAccepted(true)} />
       ) : showOnboarding || guideOnboarding ? (
-        <Onboarding
-          onDone={() => {
-            setShowOnboarding(false)
-            useGuide.getState().finishOnboarding()
-          }}
-        />
+        <Suspense fallback={null}>
+          <Onboarding
+            onDone={() => {
+              setShowOnboarding(false)
+              useGuide.getState().finishOnboarding()
+            }}
+          />
+        </Suspense>
       ) : null}
       {settingsOpen ? (
         <Suspense fallback={null}>
@@ -1507,7 +1623,7 @@ export const App = () => {
           </button>
         </div>
       ) : null}
-      <FilePreview />
+      <FilePreviewMount />
       <Toast />
     </>
   )

@@ -87,6 +87,7 @@ export const MessageList = ({
   const proximityRef = useRef(1)
   const scrollTopRef = useRef(0)
   const jumpSeqRef = useRef(0)
+  const jumpRetryRef = useRef(0)
   const restoreScrollRef = useRef<{ messageId: string; top: number; until: number } | null>(null)
   const messages = getVisibleMessages(session)
   // 会话没带 source 时回落到当前源，避免「source 为空 → 按钮整块消失」；
@@ -173,6 +174,10 @@ export const MessageList = ({
   }, [])
 
   const stopJump = useCallback(() => {
+    if (jumpRetryRef.current) {
+      window.clearTimeout(jumpRetryRef.current)
+      jumpRetryRef.current = 0
+    }
     if (jumpAnimRef.current) {
       cancelAnimationFrame(jumpAnimRef.current)
       jumpAnimRef.current = 0
@@ -203,14 +208,19 @@ export const MessageList = ({
     (messageId: string) => {
       const seq = jumpSeqRef.current + 1
       jumpSeqRef.current = seq
+      if (jumpRetryRef.current) {
+        window.clearTimeout(jumpRetryRef.current)
+        jumpRetryRef.current = 0
+      }
       const attempt = (tries: number) => {
+        jumpRetryRef.current = 0
         if (jumpSeqRef.current !== seq) {
           return
         }
         const el = scrollRef.current
         if (!el) {
           if (tries < 8) {
-            window.setTimeout(() => attempt(tries + 1), 80)
+            jumpRetryRef.current = window.setTimeout(() => attempt(tries + 1), 80)
           }
           return
         }
@@ -222,7 +232,7 @@ export const MessageList = ({
         if (!target) {
           // 消息还没渲染/布局完：短重试，避免偶发点击菜单没反应
           if (tries < 8) {
-            window.setTimeout(() => attempt(tries + 1), 80)
+            jumpRetryRef.current = window.setTimeout(() => attempt(tries + 1), 80)
           }
           return
         }
@@ -567,6 +577,7 @@ export const MessageList = ({
 
   useEffect(
     () => () => {
+      jumpSeqRef.current += 1
       stopFollow()
       stopJump()
     },
