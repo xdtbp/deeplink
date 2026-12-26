@@ -67,7 +67,7 @@ const bridge = (): Bridge | undefined =>
 const waiters = new Map<string, Waiters>()
 type UploadWaiter = { resolve: (id: string) => void; reject: (error: Error) => void; timer: number }
 type DownloadWaiter = {
-  resolve: (value: { base64: string; mime: string }) => void
+  resolve: (value: { base64?: string; url?: string; mime: string }) => void
   reject: (error: Error) => void
   timer: number
 }
@@ -154,7 +154,8 @@ const installSinks = () => {
   const downloadHolder = window as unknown as {
     __dsChatDownloaded?: (payload: {
       requestId: string
-      base64: string
+      base64?: string
+      url?: string
       mime: string
     }) => void
     __dsChatDownloadError?: (payload: { requestId: string; message: string }) => void
@@ -164,7 +165,7 @@ const installSinks = () => {
     if (waiter) {
       downloadWaiters.delete(payload.requestId)
       window.clearTimeout(waiter.timer)
-      waiter.resolve({ base64: payload.base64, mime: payload.mime })
+      waiter.resolve({ base64: payload.base64, url: payload.url, mime: payload.mime })
     }
   }
   downloadHolder.__dsChatDownloadError = (payload) => {
@@ -259,7 +260,7 @@ export const downloadDsWebUrl = async (url: string): Promise<Blob> => {
     throw new Error(translate('dsChatNativeDownloadRequired'))
   }
   const requestId = `ds-download:${++seq}`
-  const { base64, mime } = await new Promise<{ base64: string; mime: string }>(
+  const result = await new Promise<{ base64?: string; url?: string; mime: string }>(
     (resolve, reject) => {
       const timer = window.setTimeout(() => {
         downloadWaiters.delete(requestId)
@@ -269,12 +270,22 @@ export const downloadDsWebUrl = async (url: string): Promise<Blob> => {
       api.download?.(url, requestId)
     }
   )
-  const binary = atob(base64)
+  const mime = result.mime || 'application/octet-stream'
+  if (result.url) {
+    const base = location.protocol === 'https:' ? 'https://bridge.localhost' : 'http://bridge.localhost'
+    const response = await fetch(`${base}${result.url}`, { cache: 'no-store' })
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`)
+    }
+    const raw = await response.blob()
+    return new Blob([raw], { type: mime })
+  }
+  const binary = atob(result.base64 || '')
   const bytes = new Uint8Array(binary.length)
   for (let i = 0; i < binary.length; i += 1) {
     bytes[i] = binary.charCodeAt(i)
   }
-  return new Blob([bytes], { type: mime || 'application/octet-stream' })
+  return new Blob([bytes], { type: mime })
 }
 
 /** 上传一个附件到 DS 网页，返回官方 file id */

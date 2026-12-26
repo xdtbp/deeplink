@@ -297,9 +297,20 @@ func (c *docx) rules(pPr, rPr *xnode) string {
 			if v := twips(s.at("after")); v > 0 {
 				out = append(out, "margin-bottom:"+px(float64(v))+"px")
 			}
-			if s.at("lineRule") == "auto" {
+			if s.at("line") != "" {
+				rule := s.at("lineRule")
 				if n, err := strconv.ParseFloat(s.at("line"), 64); err == nil && n > 0 {
-					out = append(out, "line-height:"+px(round2(n/240)))
+					if rule == "auto" || rule == "" {
+						// 240 分之一行 → 无单位倍数；过小的异常值（如坏文档里的 60=0.25 行）至少按单倍行距渲染，避免文字重叠
+						ratio := round2(n / 240)
+						if ratio < 1 {
+							ratio = 1
+						}
+						out = append(out, "line-height:"+px(ratio))
+					} else if v := twips(s.at("line")); v > 0 {
+						// exact / atLeast 以缇为单位
+						out = append(out, "line-height:"+px(float64(v))+"px")
+					}
 				}
 			}
 		}

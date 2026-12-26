@@ -2,6 +2,7 @@ import { create } from 'zustand'
 
 const DEV_UNLOCKED_KEY = 'chat-demo:developer-unlocked'
 const KEY_FLOAT_KEY = 'chat-demo:developer-key-float'
+const NATIVE_PREVIEW_KEY = 'chat-demo:native-file-preview'
 
 const readFlag = (key: string) => {
   try {
@@ -26,15 +27,18 @@ const writeFlag = (key: string, value: boolean) => {
 type DeveloperState = {
   unlocked: boolean
   keyFloatEnabled: boolean
+  nativePreviewEnabled: boolean
   unlockDeveloper: () => void
   lockDeveloper: () => void
   setKeyFloatEnabled: (enabled: boolean) => void
+  setNativePreviewEnabled: (enabled: boolean) => void
 }
 
 /** 隐藏的开发者选项状态：连点头像 5 次解锁，悬浮窗开关持久化 */
 export const useDeveloper = create<DeveloperState>((set) => ({
   unlocked: readFlag(DEV_UNLOCKED_KEY),
   keyFloatEnabled: readFlag(KEY_FLOAT_KEY),
+  nativePreviewEnabled: readFlag(NATIVE_PREVIEW_KEY),
   unlockDeveloper: () => {
     writeFlag(DEV_UNLOCKED_KEY, true)
     set({ unlocked: true })
@@ -42,10 +46,15 @@ export const useDeveloper = create<DeveloperState>((set) => ({
   lockDeveloper: () => {
     writeFlag(DEV_UNLOCKED_KEY, false)
     writeFlag(KEY_FLOAT_KEY, false)
-    set({ unlocked: false, keyFloatEnabled: false })
+    writeFlag(NATIVE_PREVIEW_KEY, false)
+    set({ unlocked: false, keyFloatEnabled: false, nativePreviewEnabled: false })
   },
   setKeyFloatEnabled: (enabled) => {
     writeFlag(KEY_FLOAT_KEY, enabled)
     set({ keyFloatEnabled: enabled })
+  },
+  setNativePreviewEnabled: (enabled) => {
+    writeFlag(NATIVE_PREVIEW_KEY, enabled)
+    set({ nativePreviewEnabled: enabled })
   },
 }))

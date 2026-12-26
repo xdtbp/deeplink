@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	stdhtml "html"
 	"mime"
 	"net/http"
 	"net/url"
@@ -215,7 +217,425 @@ func previewFindBody(node *xhtml.Node) *xhtml.Node {
 	return nil
 }
 
+type previewSheetCell struct {
+	C  int    `json:"c"`
+	T  string `json:"t,omitempty"`
+	CS int    `json:"cs,omitempty"`
+	RS int    `json:"rs,omitempty"`
+	S  string `json:"s,omitempty"`
+}
+
+type previewSheetData struct {
+	Cols   int                  `json:"cols"`
+	Merged bool                 `json:"m,omitempty"`
+	Widths []float32            `json:"w"`
+	Names  []string             `json:"n"`
+	Rows   [][]previewSheetCell `json:"r"`
+}
+
+func previewSheetNodeText(n *xhtml.Node) string {
+	var b strings.Builder
+	var walk func(*xhtml.Node)
+	walk = func(x *xhtml.Node) {
+		if x.Type == xhtml.TextNode {
+			b.WriteString(x.Data)
+		}
+		for c := x.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(n)
+	return b.String()
+}
+
+func previewSheetNodeAttr(n *xhtml.Node, key string) string {
+	for _, a := range n.Attr {
+		if strings.EqualFold(a.Key, key) {
+			return a.Val
+		}
+	}
+	return ""
+}
+
+func previewSheetHasClass(n *xhtml.Node, class string) bool {
+	for _, f := range strings.Fields(previewSheetNodeAttr(n, "class")) {
+		if f == class {
+			return true
+		}
+	}
+	return false
+}
+
+func previewSheetFind(n *xhtml.Node, match func(*xhtml.Node) bool) *xhtml.Node {
+	if n.Type == xhtml.ElementNode && match(n) {
+		return n
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if got := previewSheetFind(c, match); got != nil {
+			return got
+		}
+	}
+	return nil
+}
+
+func previewParseColWidth(style string) float32 {
+	idx := strings.Index(strings.ToLower(style), "width:")
+	if idx < 0 {
+		return 0
+	}
+	rest := strings.TrimSpace(style[idx+len("width:"):])
+	end := 0
+	for end < len(rest) && ((rest[end] >= '0' && rest[end] <= '9') || rest[end] == '.') {
+		end++
+	}
+	if end == 0 {
+		return 0
+	}
+	v, err := strconv.ParseFloat(rest[:end], 32)
+	if err != nil || v <= 0 {
+		return 0
+	}
+	return float32(v)
+}
+
+func previewXlsxColName(index int) string {
+	n := index + 1
+	var out []byte
+	for n > 0 {
+		n--
+		out = append([]byte{byte('A' + n%26)}, out...)
+		n /= 26
+	}
+	return string(out)
+}
+
+// previewBuildSheetVirtualHTML turns the folio XLSX sheet table into a row-virtualized
+// document: only visible rows are in the DOM, so large sheets stay smooth in WebView.
+func previewBuildSheetVirtualHTML(sess *previewSession, baseWidth, sheet int) ([]byte, error) {
+	if baseWidth < 240 {
+		baseWidth = 240
+	}
+	if baseWidth > 1600 {
+		baseWidth = 1600
+	}
+	if sheet < 0 {
+		sheet = 0
+	}
+	spine := sess.book.Spine()
+	if len(spine) > 0 {
+		if sheet >= len(spine) {
+			sheet = 0
+		}
+		spine = spine[sheet : sheet+1]
+	}
+	if len(spine) == 0 {
+		return nil, fmt.Errorf("no sheet")
+	}
+	raw, err := sess.book.Read(spine[0].Path)
+	if err != nil {
+		return nil, err
+	}
+	docNode, err := xhtml.Parse(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	table := previewSheetFind(docNode, func(n *xhtml.Node) bool {
+		return strings.EqualFold(n.Data, "table") && previewSheetHasClass(n, "xlsx-grid")
+	})
+	if table == nil {
+		return nil, fmt.Errorf("sheet table not found")
+	}
+	var data previewSheetData
+	if cg := previewSheetFind(table, func(n *xhtml.Node) bool { return strings.EqualFold(n.Data, "colgroup") }); cg != nil {
+		for c := cg.FirstChild; c != nil; c = c.NextSibling {
+			if c.Type == xhtml.ElementNode && strings.EqualFold(c.Data, "col") {
+				w := previewParseColWidth(previewSheetNodeAttr(c, "style"))
+				if w <= 0 {
+					if len(data.Widths) == 0 {
+						w = 44
+					} else {
+						w = 72
+					}
+				}
+				data.Widths = append(data.Widths, w)
+			}
+		}
+	}
+	if len(data.Widths) == 0 {
+		data.Widths = []float32{44}
+	}
+	data.Cols = len(data.Widths) - 1
+	var names []string
+	if head := previewSheetFind(table, func(n *xhtml.Node) bool { return strings.EqualFold(n.Data, "thead") }); head != nil {
+		previewSheetFind(head, func(n *xhtml.Node) bool {
+			if !strings.EqualFold(n.Data, "th") || !previewSheetHasClass(n, "xlsx-col") {
+				return false
+			}
+			names = append(names, strings.TrimSpace(previewSheetNodeText(n)))
+			return false
+		})
+	}
+	for len(names) <= data.Cols {
+		names = append(names, previewXlsxColName(len(names)))
+	}
+	if len(names) > data.Cols {
+		names = names[:data.Cols]
+	}
+	data.Names = names
+	if data.Cols < 1 {
+		data.Cols = 1
+		data.Widths = append(data.Widths, 72)
+		data.Names = []string{"A"}
+	}
+	if body := previewSheetFind(table, func(n *xhtml.Node) bool { return strings.EqualFold(n.Data, "tbody") }); body != nil {
+		occupiedUntil := map[int]int{}
+		rowIdx := 0
+		for tr := body.FirstChild; tr != nil; tr = tr.NextSibling {
+			if tr.Type != xhtml.ElementNode || !strings.EqualFold(tr.Data, "tr") {
+				continue
+			}
+			var cells []previewSheetCell
+			col := 0
+			for td := tr.FirstChild; td != nil; td = td.NextSibling {
+				if td.Type != xhtml.ElementNode || !strings.EqualFold(td.Data, "td") {
+					continue
+				}
+				for col < data.Cols && occupiedUntil[col] > rowIdx {
+					col++
+				}
+				if col >= data.Cols {
+					break
+				}
+				cs, _ := strconv.Atoi(previewSheetNodeAttr(td, "colspan"))
+				if cs < 1 {
+					cs = 1
+				}
+				rs, _ := strconv.Atoi(previewSheetNodeAttr(td, "rowspan"))
+				if rs < 1 {
+					rs = 1
+				}
+				if col+cs > data.Cols {
+					cs = data.Cols - col
+				}
+				text := previewSheetNodeText(td)
+				style := strings.TrimSpace(previewSheetNodeAttr(td, "style"))
+				if strings.TrimSpace(text) != "" || style != "" || cs > 1 || rs > 1 {
+					if cs > 1 || rs > 1 {
+						data.Merged = true
+					}
+					cell := previewSheetCell{C: col, T: text, S: style}
+					if cs > 1 {
+						cell.CS = cs
+					}
+					if rs > 1 {
+						cell.RS = rs
+						for k := 0; k < cs; k++ {
+							occupiedUntil[col+k] = rowIdx + rs
+						}
+					}
+					cells = append(cells, cell)
+				}
+				col += cs
+			}
+			data.Rows = append(data.Rows, cells)
+			rowIdx++
+		}
+	}
+	if len(data.Rows) == 0 {
+		data.Rows = [][]previewSheetCell{{}}
+	}
+	payload, err := json.Marshal(data)
+	if err != nil {
+		return nil, err
+	}
+	colgroup := `<colgroup><col style="width:` + strconv.FormatFloat(float64(data.Widths[0]), 'f', -1, 32) + `px"/>`
+	for i := 1; i < len(data.Widths); i++ {
+		colgroup += `<col style="width:` + strconv.FormatFloat(float64(data.Widths[i]), 'f', -1, 32) + `px"/>`
+	}
+	colgroup += `</colgroup>`
+	topInner := `<div class="hcell" style="width:` + strconv.FormatFloat(float64(data.Widths[0]), 'f', -1, 32) + `px"></div>`
+	for i, name := range data.Names {
+		w := float32(72)
+		if i+1 < len(data.Widths) {
+			w = data.Widths[i+1]
+		}
+		topInner += `<div class="hcell" style="width:` + strconv.FormatFloat(float64(w), 'f', -1, 32) + `px">` + stdhtml.EscapeString(name) + `</div>`
+	}
+	var out strings.Builder
+	out.WriteString(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">`)
+	out.WriteString(`<style>
+html,body{margin:0;padding:0;background:#fff;color:#111;-webkit-text-size-adjust:none}
+::-webkit-scrollbar{width:0;height:0}
+table.xlsx-grid{border-collapse:separate;border-spacing:0;table-layout:fixed;width:max-content;max-width:none;background:#fff;font-family:sans-serif;margin:0}
+.xlsx-grid td,.xlsx-grid th.xlsx-row{box-sizing:border-box;border:0;border-right:1px solid #e1e1e1;border-bottom:1px solid #e1e1e1;padding:0 5px;height:24px;line-height:23px;font-size:12px;overflow:hidden;white-space:nowrap !important;word-break:normal;vertical-align:middle;min-width:0}
+.xlsx-grid th.xlsx-row{background:#f3f3f3;color:#555;font-size:11px;font-weight:500;text-align:center;border-color:#d4d4d4;padding:0;width:44px}
+.xlsx-grid tr.sp td{padding:0 !important;border:0 !important;background:transparent !important;line-height:0 !important;font-size:0 !important}
+#sheet-hud{position:fixed;left:0;top:0;right:0;bottom:0;pointer-events:none;z-index:60;overflow:hidden}
+.hdr{position:fixed;overflow:hidden;background:transparent;box-sizing:border-box;pointer-events:none}
+.hdr-top{left:0;top:0;z-index:3}
+.hdr-left{left:0;top:0;z-index:2}
+.hdr-corner{position:fixed;left:0;top:0;background:#f3f3f3;border-right:1px solid #d4d4d4;border-bottom:1px solid #d4d4d4;box-sizing:border-box;z-index:4}
+.hdr-in{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}
+.hcell{box-sizing:border-box;border-right:1px solid #d4d4d4;border-bottom:1px solid #d4d4d4;background:#f3f3f3;color:#555;font-size:11px;font-weight:500;text-align:center;overflow:hidden;white-space:nowrap}
+.hdr-top-in{display:flex;height:22px}
+.hdr-top-in .hcell{height:22px;line-height:21px;flex:0 0 auto}
+.hdr-left-in{width:44px}
+.hdr-left-in .hcell{position:absolute;left:0;width:44px;height:24px;line-height:23px}
+</style></head><body><div id="sheet-grid"><table id="grid" class="xlsx-grid">`)
+	out.WriteString(colgroup)
+	out.WriteString(`<tbody id="tbody"></tbody></table></div>`)
+	out.WriteString(`<div id="sheet-hud">`)
+	out.WriteString(`<div id="hdr-top" class="hdr hdr-top"><div id="hdr-top-in" class="hdr-in hdr-top-in">`)
+	out.WriteString(topInner)
+	out.WriteString(`</div></div>`)
+	out.WriteString(`<div id="hdr-left" class="hdr hdr-left"><div id="hdr-left-in" class="hdr-in hdr-left-in"></div></div>`)
+	out.WriteString(`<div id="hdr-corner" class="hdr-corner"></div>`)
+	out.WriteString(`</div>`)
+	out.WriteString(`<script type="application/json" id="sheet-data">`)
+	out.Write(payload)
+	out.WriteString(`</script>`)
+	out.WriteString(`<script>
+(function(){
+var D=JSON.parse(document.getElementById('sheet-data').textContent);
+var ROW_H=24,HEAD_H=22,ROW_OVER=10,COL_OVER=5;
+var tbody=document.getElementById('tbody');
+var hdrTop=document.getElementById('hdr-top');
+var hdrTopIn=document.getElementById('hdr-top-in');
+var hdrLeft=document.getElementById('hdr-left');
+var hdrLeftIn=document.getElementById('hdr-left-in');
+var hdrCorner=document.getElementById('hdr-corner');
+var totalRows=D.r.length;
+var cover=[];
+for(var i=0;i<totalRows;i++)cover[i]=i;
+for(var r=0;r<totalRows;r++){
+ var cells=D.r[r]||[];
+ for(var k=0;k<cells.length;k++){
+  var c=cells[k];
+  var rs=c.rs||1;
+  if(rs>1){
+   var end=Math.min(totalRows-1,r+rs-1);
+   for(var j=r+1;j<=end;j++){if(r<cover[j])cover[j]=r;}
+  }
+ }
+}
+var colX=[];
+(function(){var x=0;for(var i=0;i<D.w.length;i++){colX.push(x);x+=D.w[i];}colX.push(x);})();
+var scale=1,lastStart=-1,lastEnd=-1,lastC0=-1,lastC1=-1,raf=0,zooming=false,zoomTimer=0;
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function attr(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function spacer(h){return h>0?'<tr class="sp"><td colspan="'+(D.cols+1)+'" style="height:'+h+'px"></td></tr>':'';}
+function cellHtml(c){
+ var cs=c.cs||1,rs=c.rs||1;
+ var html='<td';
+ if(cs>1)html+=' colspan="'+cs+'"';
+ if(rs>1)html+=' rowspan="'+rs+'"';
+ if(c.s)html+=' style="'+attr(c.s)+'"';
+ return html+'>'+esc(c.t||'')+'</td>';
+}
+function rowHtml(r,c0,c1,simple){
+ var cells=D.r[r]||[];
+ var html='<tr><th class="xlsx-row">'+(r+1)+'</th>';
+ if(simple){
+  if(c0>0)html+='<td colspan="'+c0+'"></td>';
+  var cursor=c0;
+  for(var i=0;i<cells.length;i++){
+   var c=cells[i];
+   if(c.c<c0)continue;
+   if(c.c>c1)break;
+   if(c.c>cursor)html+='<td colspan="'+(c.c-cursor)+'"></td>';
+   html+=cellHtml(c);
+   cursor=c.c+1;
+  }
+  if(cursor<=c1)html+='<td colspan="'+(c1+1-cursor)+'"></td>';
+  if(c1+1<D.cols)html+='<td colspan="'+(D.cols-1-c1)+'"></td>';
+  return html+'</tr>';
+ }
+ var col=0;
+ for(var i=0;i<cells.length;i++){
+  var c=cells[i];
+  if(c.c>col){html+='<td colspan="'+(c.c-col)+'"></td>';col=c.c;}
+  html+=cellHtml(c);
+  col=(c.c||0)+(c.cs||1);
+ }
+ if(col<D.cols)html+='<td colspan="'+(D.cols-col)+'"></td>';
+ return html+'</tr>';
+}
+function applyHeaders(){
+ var doc=document.documentElement;
+ var scrollX=window.pageXOffset||doc.scrollLeft||0;
+ var scrollY=window.pageYOffset||doc.scrollTop||0;
+ var cw=44*scale, hh=HEAD_H*scale;
+ var totalW=colX[colX.length-1];
+ var totalH=HEAD_H+totalRows*ROW_H;
+ hdrCorner.style.width=cw+'px';
+ hdrCorner.style.height=hh+'px';
+ hdrTop.style.width=(totalW*scale)+'px';
+ hdrTop.style.height=hh+'px';
+ hdrLeft.style.width=cw+'px';
+ hdrLeft.style.height=(totalH*scale)+'px';
+ hdrTopIn.style.transform='translate('+(-scrollX)+'px,0) scale('+scale+')';
+ hdrLeftIn.style.transform='translate(0,'+(-scrollY)+'px) scale('+scale+')';
+}
+function render(force){
+ if(zooming&&!force){applyHeaders();return;}
+ var doc=document.documentElement;
+ var scrollY=window.pageYOffset||doc.scrollTop||0;
+ var scrollX=window.pageXOffset||doc.scrollLeft||0;
+ var viewTop=scrollY/scale;
+ var viewH=(window.innerHeight||doc.clientHeight||600)/scale;
+ if(viewH<120)viewH=120;
+ var first=Math.floor((viewTop-HEAD_H)/ROW_H)-ROW_OVER;
+ var last=Math.ceil((viewTop+viewH-HEAD_H)/ROW_H)+ROW_OVER;
+ if(first<0)first=0;
+ if(last>totalRows-1)last=totalRows-1;
+ if(last<first)last=first;
+ var start=cover[first]||0;
+ if(start<0)start=0;
+ var simple=!D.m;
+ var c0=0,c1=D.cols-1;
+ if(simple){
+  var viewLeft=scrollX/scale;
+  var viewW=(window.innerWidth||doc.clientWidth||600)/scale;
+  if(viewW<120)viewW=120;
+  c0=D.cols-1;
+  for(var x=0;x<D.cols;x++){
+   if(colX[x+2]>viewLeft){c0=x;break;}
+  }
+  c1=0;
+  for(var x=0;x<D.cols;x++){
+   if(colX[x+1]<viewLeft+viewW)c1=x;
+  }
+  c0=Math.max(0,c0-COL_OVER);
+  c1=Math.min(D.cols-1,c1+COL_OVER);
+  if(c1<c0)c1=c0;
+ }
+ if(force||start!==lastStart||last!==lastEnd||c0!==lastC0||c1!==lastC1){
+  lastStart=start;lastEnd=last;lastC0=c0;lastC1=c1;
+  var out=spacer(HEAD_H)+spacer(start*ROW_H);
+  for(var r=start;r<=last;r++)out+=rowHtml(r,c0,c1,simple);
+  out+=spacer((totalRows-1-last)*ROW_H);
+  tbody.innerHTML=out;
+  var labels='';
+  for(var r=start;r<=last;r++)labels+='<div class="hcell" style="top:'+(HEAD_H+r*ROW_H)+'px">'+(r+1)+'</div>';
+  hdrLeftIn.innerHTML=labels;
+ }
+ applyHeaders();
+}
+function schedule(){if(raf)return;raf=requestAnimationFrame(function(){raf=0;render(false);});}
+window.addEventListener('scroll',schedule,{passive:true});
+window.addEventListener('resize',schedule);
+window.__dsSheetScale=function(s){s=Number(s)||1;if(s<0.05)s=0.05;if(Math.abs(s-scale)<0.0001)return;scale=s;applyHeaders();zooming=true;clearTimeout(zoomTimer);zoomTimer=setTimeout(function(){zooming=false;render(true);},110);schedule();};
+window.__dsSheetRender=function(){render(true);};
+render(true);
+})();
+</script></body></html>`)
+	return []byte(out.String()), nil
+}
+
 func previewBuildBookDoc(sess *previewSession, baseWidth, sheet int) ([]byte, error) {
+	if sess.layout == "sheet" {
+		return previewBuildSheetVirtualHTML(sess, baseWidth, sheet)
+	}
 	if sess.book == nil {
 		return nil, fmt.Errorf("not a book")
 	}

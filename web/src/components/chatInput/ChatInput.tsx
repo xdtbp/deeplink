@@ -89,7 +89,6 @@ import {
 import { DraftAttachments } from './DraftAttachments.js'
 import { ZoomableImage } from '../base/ZoomableImage.js'
 import { openFilePreview, previewModeForFile } from '../../services/filePreview.js'
-import { saveBlob } from '../../services/fileDownload.js'
 import { useVoiceInput } from './useVoiceInput.js'
 import { getComposerProximity, useComposerProximity } from '../../services/composerExpansion.js'
 import { setComposerMotionFrom, takeComposerMotionFrom } from '../../services/composerMotion.js'
@@ -328,6 +327,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
   }, [showPanel, panelClosing])
 
   const [editingFile, setEditingFile] = useState<File | null>(null)
+  const [editingFromCamera, setEditingFromCamera] = useState(false)
   /** 正在被替换的草稿附件（从预览里点「编辑」时记下 id） */
   const [editingAttachmentId, setEditingAttachmentId] = useState<string | null>(null)
   /** 缩略图大图预览 */
@@ -486,7 +486,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     })()
   }
 
-  const acceptFiles = (files: File[]) => {
+  const acceptFiles = (files: File[], fromCamera = false) => {
     if (files.length === 0 || useChatStore.getState().importingHistory || !clientReady()) {
       return
     }
@@ -497,6 +497,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     const imageFile = files.find(isImage)
     if (imageFile && files.length === 1) {
       setEditingFile(imageFile)
+      setEditingFromCamera(fromCamera)
       return
     }
     addFiles(files)
@@ -525,7 +526,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
             : await pickFilesNative(ACCEPTED_EXTS)
       const skipped = consumeNativePickerSkipped()
       if (files && files.length > 0) {
-        acceptFiles(files)
+        acceptFiles(files, mode === 'camera')
       }
       if (skipped > 0) {
         showToast({ key: 'attachFilesSkippedTooLarge', params: { count: skipped } })
@@ -748,13 +749,26 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     if (!inputFocused) {
       return
     }
-    const schedule = () => reportImeCursorAnchor()
+    // 键盘抬起/收起的连续 resize 事件做节流，避免逐帧测量文本镜像并触发同步桥调用
+    let timer = 0
+    const schedule = () => {
+      if (timer) {
+        return
+      }
+      timer = window.setTimeout(() => {
+        timer = 0
+        reportImeCursorAnchor()
+      }, 50)
+    }
     const vv = window.visualViewport
     window.addEventListener('resize', schedule)
     window.addEventListener('scroll', schedule, true)
     vv?.addEventListener('resize', schedule)
     vv?.addEventListener('scroll', schedule)
     return () => {
+      if (timer) {
+        window.clearTimeout(timer)
+      }
       window.removeEventListener('resize', schedule)
       window.removeEventListener('scroll', schedule, true)
       vv?.removeEventListener('resize', schedule)
@@ -1660,11 +1674,6 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
             openFilePreview({ name: item.file.name, mime: item.file.type, blob: item.file })
           }
         }}
-        onDownloadFile={(item) => {
-          void saveBlob(item.file, item.file.name, item.file.type).catch(() => {
-            showToast({ key: 'downloadFailed', type: 'error' })
-          })
-        }}
       />
       <div
         ref={textareaWrapperRef}
@@ -2096,6 +2105,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
                   event.stopPropagation()
                   setEditingAttachmentId(previewItem.id)
                   setEditingFile(previewItem.file)
+                  setEditingFromCamera(false)
                   setPreviewItem(null)
                 }}
               >
@@ -2109,14 +2119,26 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
         <Suspense fallback={null}>
           <ImageEditor
             file={editingFile}
+            onRetake={
+              editingFromCamera
+                ? () => {
+                    setEditingFile(null)
+                    setEditingAttachmentId(null)
+                    setEditingFromCamera(false)
+                    void openNativePicker('camera')
+                  }
+                : undefined
+            }
             onCancel={() => {
               setEditingFile(null)
               setEditingAttachmentId(null)
+              setEditingFromCamera(false)
             }}
             onDone={(edited) => {
               const replaceId = editingAttachmentId
               setEditingFile(null)
               setEditingAttachmentId(null)
+              setEditingFromCamera(false)
               // 从预览进入编辑：用新图替换原附件，而不是再追加一张
               if (replaceId) {
                 removeDraftAttachment(sessionId, replaceId)

@@ -108,7 +108,7 @@ const currentModel = (): ChatModel =>
 /** 所有生成请求统一携带的助手身份说明 */
 const SYSTEM_PROMPT = '该助手为DeepSeek，由深度求索公司创造。'
 /** 保留最近打开的详情；当前会话、生成中及尚未成功保存的会话不淘汰。 */
-const SESSION_CACHE_LIMIT = 5
+const SESSION_CACHE_LIMIT = 3
 /** 安全审核固定开启，所有请求都走扩展模式 */
 const SAFETY_CHECK = { level: 'high' } as const
 /** 服务端判定 file_id 失效后，重新补传并重发的最多次数（不含首次请求） */
@@ -209,10 +209,10 @@ const sessionLoads = new Map<string, { promise: Promise<void> }>()
 
 const touchSession = (id: string) => sessionAccess.set(id, ++accessSequence)
 
-const trimSessionCache = () => {
+const evictSessionCache = (limit: number) => {
   const state = get()
   const ids = Object.keys(state.sessionCache)
-  if (ids.length <= SESSION_CACHE_LIMIT) {
+  if (ids.length <= limit) {
     return
   }
   const removable = ids
@@ -224,7 +224,7 @@ const trimSessionCache = () => {
         !deletingSessions.has(id)
     )
     .sort((a, b) => (sessionAccess.get(a) ?? 0) - (sessionAccess.get(b) ?? 0))
-  const evicted = new Set(removable.slice(0, ids.length - SESSION_CACHE_LIMIT))
+  const evicted = new Set(removable.slice(0, ids.length - limit))
   for (const id of evicted) {
     sessionAccess.delete(id)
   }
@@ -234,6 +234,18 @@ const trimSessionCache = () => {
         Object.entries(state.sessionCache).filter(([id]) => !evicted.has(id))
       ),
     })
+  }
+}
+
+const trimSessionCache = () => evictSessionCache(SESSION_CACHE_LIMIT)
+
+if (typeof window !== 'undefined') {
+  const memoryHolder = window as unknown as { __dsMemoryTrim?: () => void }
+  const previousTrim = memoryHolder.__dsMemoryTrim
+  memoryHolder.__dsMemoryTrim = () => {
+    previousTrim?.()
+    // 系统内存告警时只保留当前会话，其余详情缓存直接释放
+    evictSessionCache(1)
   }
 }
 

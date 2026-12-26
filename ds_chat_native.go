@@ -1584,19 +1584,79 @@ func (s *accountStore) DsChatDownload(urlStr, requestID string) {
 			return
 		}
 		const maxSize = 24 * 1024 * 1024
-		data, err := io.ReadAll(io.LimitReader(resp.Body, maxSize+1))
-		if err != nil {
-			enqueueDsChatEvent(dsChatEvent{"downloadError", requestID, appText("读取附件失败", "Failed to read attachment"), ""})
-			return
-		}
-		if len(data) > maxSize {
-			enqueueDsChatEvent(dsChatEvent{"downloadError", requestID, appText("附件过大", "Attachment too large"), ""})
-			return
-		}
 		mime := resp.Header.Get("Content-Type")
 		if mime == "" {
 			mime = "application/octet-stream"
 		}
-		enqueueDsChatEvent(dsChatEvent{"downloaded", requestID, base64.StdEncoding.EncodeToString(data), mime})
+		// 直接流式写入本地缓存文件，避免大附件在 Go 堆里占用几十 MB 再转 base64
+		dir := dsDownloadCacheDir()
+		name := safeDsDownloadName(requestID) + ".bin"
+		tmp := filepath.Join(dir, name+".tmp")
+		final := filepath.Join(dir, name)
+		f, err := os.Create(tmp)
+		if err != nil {
+			_ = os.MkdirAll(dir, 0o755)
+			f, err = os.Create(tmp)
+		}
+		if err != nil {
+			enqueueDsChatEvent(dsChatEvent{"downloadError", requestID, appText("保存附件失败", "Failed to save attachment"), ""})
+			return
+		}
+		n, copyErr := io.Copy(f, io.LimitReader(resp.Body, maxSize+1))
+		closeErr := f.Close()
+		if copyErr != nil || closeErr != nil {
+			_ = os.Remove(tmp)
+			enqueueDsChatEvent(dsChatEvent{"downloadError", requestID, appText("读取附件失败", "Failed to read attachment"), ""})
+			return
+		}
+		if n > maxSize {
+			_ = os.Remove(tmp)
+			enqueueDsChatEvent(dsChatEvent{"downloadError", requestID, appText("附件过大", "Attachment too large"), ""})
+			return
+		}
+		if err := os.Rename(tmp, final); err != nil {
+			_ = os.Remove(tmp)
+			enqueueDsChatEvent(dsChatEvent{"downloadError", requestID, appText("保存附件失败", "Failed to save attachment"), ""})
+			return
+		}
+		go pruneDsDownloadCache(dir)
+		enqueueDsChatEvent(dsChatEvent{"downloaded", requestID, "/ds-downloads/" + name, mime})
 	}()
+}
+
+func dsDownloadCacheDir() string {
+	dir := filepath.Join(cacheDataDir(), "ds-downloads")
+	_ = os.MkdirAll(dir, 0o755)
+	return dir
+}
+
+func safeDsDownloadName(requestID string) string {
+	var b strings.Builder
+	for _, r := range requestID {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			b.WriteRune(r)
+		}
+	}
+	name := strings.Trim(b.String(), ".")
+	if name == "" {
+		name = fmt.Sprintf("dl-%d", time.Now().UnixNano())
+	}
+	return name
+}
+
+func pruneDsDownloadCache(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-10 * time.Minute)
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		info, err := entry.Info()
+		if err == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		}
+	}
 }

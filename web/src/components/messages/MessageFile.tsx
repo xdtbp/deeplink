@@ -15,6 +15,59 @@ import { Tooltip } from '../base/Tooltip.js'
 import { FileCard } from '../files/FileCard.js'
 import styles from './MessageFile.module.css'
 
+type RemoteAttachmentResult = { blob?: Blob; fallbackUrl?: string }
+
+/**
+ * 同一附件的远端原件下载做并发合并：同一条消息的多个分支/多处引用同时渲染时
+ * 只下载一次，避免重复网络请求和重复写 IndexedDB。
+ */
+const remoteAttachmentLoads = new Map<string, Promise<RemoteAttachmentResult>>()
+
+const loadRemoteAttachment = (
+  id: string,
+  storageId: string | null | undefined,
+  remoteUrl: string | null | undefined
+): Promise<RemoteAttachmentResult> => {
+  const key = `${id}|${storageId ?? ''}|${remoteUrl ?? ''}`
+  const existing = remoteAttachmentLoads.get(key)
+  if (existing) {
+    return existing
+  }
+  const task = (async (): Promise<RemoteAttachmentResult> => {
+    if (remoteUrl) {
+      try {
+        const blob = await fetchRemoteBlob(remoteUrl)
+        return { blob }
+      } catch {
+        return { fallbackUrl: remoteUrl }
+      }
+    }
+    if (storageId) {
+      const remote = await resolveStorageUrl(storageId)
+      if (remote) {
+        try {
+          const blob = await fetchRemoteBlob(remote)
+          return { blob }
+        } catch {
+          return { fallbackUrl: remote }
+        }
+      }
+    }
+    return {}
+  })()
+    .then(async (result) => {
+      if (result.blob) {
+        await saveFiles([{ id, blob: result.blob }]).catch(() => undefined)
+      }
+      return result
+    })
+    .finally(() => {
+      remoteAttachmentLoads.delete(key)
+    })
+  remoteAttachmentLoads.set(key, task)
+  return task
+}
+
 /**
  * 原件地址：优先用 IndexedDB 的本地副本，本地没有（换设备 / 清缓存）时
  * 用中继归档换一张票据地址。undefined 表示加载中，null 表示确实取不到。
@@ -50,54 +103,30 @@ const useFileUrl = (
         applyBlob(blob)
         return
       }
-      // v3 非本地源：服务端直接给签名直链，取回 blob 再用 object URL 显示
-      if (remoteUrl) {
-        try {
-          const remoteBlob = await fetchRemoteBlob(remoteUrl)
-          if (cancelled) {
-            return
-          }
-          applyBlob(remoteBlob)
-          await saveFiles([{ id, blob: remoteBlob }]).catch(() => undefined)
+      // 远端附件（直链或中继归档）：并发合并下载并缓存到 IndexedDB
+      if (remoteUrl || storageId) {
+        const result = await loadRemoteAttachment(id, storageId, remoteUrl)
+        if (cancelled) {
           return
-        } catch {
-          // 取不回就退回服务端地址
         }
-        if (!cancelled) {
-          setFileUrl({ key, url: remoteUrl, mime: '' })
-        }
-        return
-      }
-      const remote = storageId ? await resolveStorageUrl(storageId) : null
-      if (cancelled) {
-        return
-      }
-      if (remote) {
-        // 直接用票据地址做 <img src> 在 WebView 里会失败（中继还要令牌），
-        // 先按鉴权方式取回 blob 再用 object URL 显示，顺便缓存一份
-        try {
-          const blob2 = await fetchRemoteBlob(remote)
-          if (cancelled) {
-            return
-          }
-          applyBlob(blob2)
-          await saveFiles([{ id, blob: blob2 }]).catch(() => undefined)
+        if (result.blob) {
+          applyBlob(result.blob)
           return
-        } catch {
-          // 取不回原件就退回票据地址，某些环境仍能直接显示
         }
-        if (!cancelled) {
-          setFileUrl({ key, url: remote, mime: '' })
+        if (result.fallbackUrl) {
+          setFileUrl({ key, url: result.fallbackUrl, mime: '' })
+          return
         }
+        setFileUrl({ key, url: null, mime: '' })
         return
       }
       // 本地附件刚发出时，blob 可能还在 IndexedDB 写入队列里：
       // 稍等并重试，避免首帧取不到就永久显示占位/文件卡片。
-      if (retries < 16) {
+      if (retries < 12) {
         retries += 1
         timer = window.setTimeout(() => {
           void load()
-        }, 300)
+        }, 250)
         return
       }
       if (!cancelled) {
@@ -113,37 +142,36 @@ const useFileUrl = (
       }
     }
   }, [id, storageId, key, active, remoteUrl])
-  return fileUrl?.key === key ? fileUrl : null
+  return active && fileUrl?.key === key ? fileUrl : null
 }
 
 /**
  * 附件进入视口附近才开始加载原件地址。
  * 从服务器拉回的会话可能带几十个附件，全部签票据会浪费带宽。
  */
-const useInViewport = (rootMargin = '240px') => {
+const useInViewport = (rootMargin = '400px') => {
   const [node, setNodeState] = useState<HTMLElement | null>(null)
   const [visible, setVisible] = useState(false)
   const setNode = useCallback((element: HTMLElement | null) => setNodeState(element), [])
   useEffect(() => {
-    if (!node || visible) {
+    if (!node) {
       return
     }
     if (typeof IntersectionObserver === 'undefined') {
       setVisible(true)
       return
     }
+    // 进入视口才加载原件；离开较远区域后卸载图片并释放 object URL，回滚时再按需加载
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setVisible(true)
-          observer.disconnect()
-        }
+        const on = entries.some((entry) => entry.isIntersecting)
+        setVisible(on)
       },
       { rootMargin }
     )
     observer.observe(node)
     return () => observer.disconnect()
-  }, [node, visible, rootMargin])
+  }, [node, rootMargin])
   return { setNode, visible }
 }
 
@@ -201,7 +229,7 @@ export const MessageFile = ({
     detectedMime: fetchedMime,
   })
 
-  if (isImageFile && url !== null) {
+  if (isImageFile) {
     const preview = url ? (
       failedUrl === url ? (
         <span className={styles.failedIcon} role="img" aria-label={file.name}>
@@ -285,8 +313,8 @@ export const MessageFile = ({
         {preview}
       </a>
     ) : (
-      // 原件还没加载出来（极短暂）
-      <div ref={setNode} className={styles.image} />
+      // 原件未加载或已滚出较远区域（占位保持同尺寸，避免列表高度跳动）
+      <div ref={setNode} className={clsx(styles.image, styles.imageThumb)} />
     )
   }
 

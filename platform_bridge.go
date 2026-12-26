@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -176,6 +177,23 @@ func emitJSCall(fn string, payload any) {
 
 func (s *runtimeBridgeState) AppLogDump() string {
 	return nativeLogDump()
+}
+
+func (s *runtimeBridgeState) AppMygoVersion() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, dep := range info.Deps {
+			if dep.Path != "github.com/egoist/mygo" {
+				continue
+			}
+			if dep.Replace != nil && dep.Replace.Version != "" {
+				return dep.Replace.Version
+			}
+			if dep.Version != "" && dep.Version != "(devel)" {
+				return dep.Version
+			}
+		}
+	}
+	return "v1.0.0-beta.14"
 }
 
 func (s *runtimeBridgeState) AppSaveLog(name, b64 string) bool {
@@ -1320,6 +1338,13 @@ func (s *runtimeBridgeState) FileAbortAlbum() {
 }
 
 func (s *runtimeBridgeState) PickerCapturePhoto() bool {
+	if openNativeCamera() {
+		return true
+	}
+	return s.capturePhotoSystem()
+}
+
+func (s *runtimeBridgeState) capturePhotoSystem() bool {
 	err := dsnative.Call(context.Background(), "capturePhoto", map[string]any{}, nil)
 	if err != nil {
 		nativeLogf("picker", "capturePhoto failed: %v", err)
@@ -1876,6 +1901,9 @@ func serveBridgeFile(w http.ResponseWriter, r *http.Request) bool {
 	case strings.HasPrefix(p, "/share-preview/"):
 		serveLocalFile(w, r, filepath.Join(filepath.Dir(userDataDir()), "share-preview"), strings.TrimPrefix(p, "/share-preview/"))
 		return true
+	case strings.HasPrefix(p, "/ds-downloads/"):
+		serveLocalFile(w, r, filepath.Join(cacheDataDir(), "ds-downloads"), strings.TrimPrefix(p, "/ds-downloads/"))
+		return true
 	case p == "/voice.wav":
 		serveLocalFile(w, r, userDataDir(), "voice.wav")
 		return true
@@ -2113,6 +2141,9 @@ func setupNativePluginEvents() {
 		}
 	})
 	native.On("fullscreen", func(data []byte) {
+		if nativeCameraOpen() {
+			return
+		}
 		var payload struct {
 			Landscape bool `json:"landscape"`
 		}
@@ -2169,6 +2200,10 @@ func setupNativePluginEvents() {
 		recoverWebPageIfPending()
 		go s.handleUpdateResume()
 	})
+	native.On("appStop", func(_ []byte) {
+		// 退到后台时把 Go 堆中空闲页归还系统，避免原生进程常驻占用虚高
+		go debug.FreeOSMemory()
+	})
 	native.On("updatePause", func(_ []byte) {
 		runtimeBridge.mu.Lock()
 		runtimeBridge.updateForeground = false
@@ -2183,6 +2218,14 @@ func moveAppTaskToBack() {
 }
 
 func handleNativeBack() {
+	if closeActiveNativeCamera() {
+		nativeLogf("key", "back closes native camera")
+		return
+	}
+	if closeActiveNativePreview() {
+		nativeLogf("key", "back closes native preview")
+		return
+	}
 	if closeActiveDsLogin() {
 		nativeLogf("key", "back closes ds login")
 		return

@@ -37,6 +37,9 @@ export const usePerfTest = create<{ enabled: boolean; setEnabled: (enabled: bool
     enabled: readEnabled(),
     setEnabled: (enabled) => {
       writeEnabled(enabled)
+      if (!enabled) {
+        clearPerfCaches()
+      }
       set({ enabled })
     },
   })
@@ -111,6 +114,13 @@ let cachedMessages: ApiSessionMessage[] | null = null
 let cachedSourceId = ''
 let cachedList: SessionListItem[] = []
 let cachedListById = new Map<string, SessionListItem>()
+
+const clearPerfCaches = () => {
+  cachedMessages = null
+  cachedSourceId = ''
+  cachedList = []
+  cachedListById = new Map()
+}
 
 const perfMessages = (): ApiSessionMessage[] => {
   if (cachedMessages) {

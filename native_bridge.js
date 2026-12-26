@@ -220,6 +220,7 @@
 
   var app = window.AndroidApp || (window.AndroidApp = {});
   app.version = function () { return call("app.version"); };
+  app.mygoVersion = function () { return call("app.mygoVersion"); };
   app.safeArea = function () { return call("app.safeArea"); };
   app.renderShareImage = function (payload, requestId) {
     var data = String(payload || "");
@@ -390,6 +391,9 @@
   window.AndroidVoice.localAsrTranscribe = function (base64, modelId, requestId) { return call("voice.localAsrTranscribe", [String(base64 || ""), String(modelId || ""), String(requestId || "")]); };
   window.AndroidVoice.localAsrRelease = function () { return call("voice.localAsrRelease"); };
   window.AndroidVoice.localAsrClear = function () { return call("voice.localAsrClear"); };
+
+  window.AndroidPreview = window.AndroidPreview || {};
+  window.AndroidPreview.open = function (id, name) { return call("preview.openNative", [String(id || ""), String(name || "")]); };
 
   window.AndroidPicker = window.AndroidPicker || {};
   window.AndroidPicker.capturePhoto = function () { return call("picker.capturePhoto"); };

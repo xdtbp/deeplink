@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { useDeveloper } from '../../services/developer.js'
@@ -78,11 +78,25 @@ export const DeveloperMainPage = () => {
     }
     closeSettings()
   }
+  const nativePreviewEnabled = useDeveloper((state) => state.nativePreviewEnabled)
+  const setNativePreviewEnabled = useDeveloper((state) => state.setNativePreviewEnabled)
   const [code, setCode] = useState(
     "const app = window.AndroidApp\nreturn app && app.logDump ? String(app.logDump()).slice(0, 4000) : Object.keys(window).filter((k) => k.startsWith('Android'))"
   )
   const [output, setOutput] = useState('')
   const [running, setRunning] = useState(false)
+  const [mygoVersion, setMygoVersion] = useState('')
+  useEffect(() => {
+    try {
+      const bridge = (window as unknown as { AndroidApp?: { mygoVersion?: () => string } }).AndroidApp
+      const value = bridge?.mygoVersion?.()
+      if (value) {
+        setMygoVersion(String(value))
+      }
+    } catch {
+      // ignore
+    }
+  }, [])
 
   const format = (value: unknown): string => {
     if (typeof value === 'string') return value
@@ -192,6 +206,18 @@ export const DeveloperMainPage = () => {
         <span className={styles.chevron}>›</span>
       </button>
 
+      <div className={styles.row}>
+        <div className={styles.rowText}>
+          <div className={styles.label}>{t('devNativePreviewTitle')}</div>
+          <div className={styles.hint}>{t('devNativePreviewHint')}</div>
+        </div>
+        <Switch
+          checked={nativePreviewEnabled}
+          label={t('devNativePreviewTitle')}
+          onChange={() => setNativePreviewEnabled(!nativePreviewEnabled)}
+        />
+      </div>
+
       <button
         type="button"
         className={styles.row}
@@ -206,6 +232,12 @@ export const DeveloperMainPage = () => {
       </button>
 
       <div className={styles.sectionTitle}>{t('devOtherSection')}</div>
+      <div className={styles.row}>
+        <div className={styles.rowText}>
+          <div className={styles.label}>{t('devMygoVersion')}</div>
+          <div className={styles.hint}>{mygoVersion || '—'}</div>
+        </div>
+      </div>
       <div className={styles.actions}>
         <Button
           size="s"

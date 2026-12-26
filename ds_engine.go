@@ -115,7 +115,11 @@ func dsChatEventPage(ev dsChatEvent) (dsChatPageEvent, bool) {
 	case "uploaded":
 		payload["fileId"] = ev.a
 	case "downloaded":
-		payload["base64"] = ev.a
+		if strings.HasPrefix(ev.a, "/ds-downloads/") {
+			payload["url"] = ev.a
+		} else {
+			payload["base64"] = ev.a
+		}
 		payload["mime"] = ev.b
 	}
 	return dsChatPageEvent{

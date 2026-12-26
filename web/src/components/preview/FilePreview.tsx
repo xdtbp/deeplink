@@ -5,10 +5,13 @@ import { pushBackHandler } from '../../services/backStack.js'
 import { saveBlob } from '../../services/fileDownload.js'
 import {
   closeFilePreview,
+  hasNativePreviewBridge,
+  openNativePreviewWindow,
   previewModeForFile,
   useFilePreview,
   type FilePreviewSource,
 } from '../../services/filePreview.js'
+import { useDeveloper } from '../../services/developer.js'
 import { showToast } from '../base/toastState.js'
 import { IconCloseOutline20 } from '../base/icons-extra.js'
 import { IconDownloadOutline16 } from '../base/icons.js'
@@ -84,7 +87,8 @@ export const FilePreview = () => {
   const [snapshot, setSnapshot] = useState<FilePreviewSource | null>(null)
   const [closing, setClosing] = useState(false)
   const closeTimer = useRef(0)
-  const [phase, setPhase] = useState<'loading' | 'text' | 'pages' | 'error'>('loading')
+  const [phase, setPhase] = useState<'loading' | 'text' | 'pages' | 'error' | 'native'>('loading')
+  const nativeIdRef = useRef('')
   const [text, setText] = useState('')
   const [session, setSession] = useState<SessionInfo | null>(null)
   const [blob, setBlob] = useState<Blob | null>(null)
@@ -134,6 +138,27 @@ export const FilePreview = () => {
     })
   }, [source])
 
+  // Go 原生预览窗口关闭时同步关闭 WebView 侧预览状态并释放会话
+  useEffect(() => {
+    const handler = (id?: string) => {
+      if (!nativeIdRef.current) {
+        return
+      }
+      if (id && id !== nativeIdRef.current) {
+        return
+      }
+      nativeIdRef.current = ''
+      closeFilePreview()
+    }
+    const win = window as unknown as { __dsNativePreviewClosed?: (id?: string) => void }
+    win.__dsNativePreviewClosed = handler
+    return () => {
+      if (win.__dsNativePreviewClosed === handler) {
+        delete win.__dsNativePreviewClosed
+      }
+    }
+  }, [])
+
   useEffect(() => {
     if (!source) {
       return
@@ -142,6 +167,7 @@ export const FilePreview = () => {
     const controller = new AbortController()
     let openedId = ''
     setPhase('loading')
+    nativeIdRef.current = ''
     setText('')
     setSession(null)
     setBlob(null)
@@ -156,6 +182,47 @@ export const FilePreview = () => {
         }
         setBlob(loadedBlob)
         const mime = source.mime || loadedBlob.type || ''
+        // 实验性 Go 原生预览：完全由 Go 解析渲染并弹出原生窗口，不渲染 WebView 预览层
+        if (useDeveloper.getState().nativePreviewEnabled && hasNativePreviewBridge()) {
+          try {
+            const nativeResponse = await fetch(
+              `${bridgeBase()}/preview/open?name=${encodeURIComponent(source.name)}&mime=${encodeURIComponent(mime)}`,
+              { method: 'POST', body: loadedBlob, signal: controller.signal }
+            )
+            let nativePayload: Partial<SessionInfo> & { error?: string } = {}
+            try {
+              nativePayload = (await nativeResponse.json()) as Partial<SessionInfo> & { error?: string }
+            } catch {
+              nativePayload = {}
+            }
+            if (nativePayload.id) {
+              openedId = nativePayload.id
+            }
+            if (runRef.current !== run) {
+              if (nativePayload.id) {
+                closeRemoteSession(nativePayload.id)
+              }
+              return
+            }
+            if (nativeResponse.ok && nativePayload.id) {
+              if (openNativePreviewWindow(nativePayload.id, source.name)) {
+                nativeIdRef.current = nativePayload.id
+                setPhase('native')
+                return
+              }
+              closeRemoteSession(nativePayload.id)
+              openedId = ''
+            } else if (nativePayload.id) {
+              closeRemoteSession(nativePayload.id)
+              openedId = ''
+            }
+          } catch {
+            // 原生窗口不可用或上传失败时回退到 WebView 预览流程
+          }
+          if (runRef.current !== run) {
+            return
+          }
+        }
         if (mode === 'text') {
           const content = await blobToText(loadedBlob)
           if (runRef.current !== run) {
@@ -242,6 +309,9 @@ export const FilePreview = () => {
 
   const visible = source ?? snapshot
   if (!visible) {
+    return null
+  }
+  if (phase === 'native') {
     return null
   }
 

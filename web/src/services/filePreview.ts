@@ -79,3 +79,22 @@ export const previewModeForFile = (name: string, mime?: string): FilePreviewMode
   }
   return 'none'
 }
+
+
+export const hasNativePreviewBridge = (): boolean => {
+  try {
+    const bridge = (window as unknown as { AndroidPreview?: { open?: (id: string, name: string) => boolean } }).AndroidPreview
+    return Boolean(bridge && typeof bridge.open === 'function')
+  } catch {
+    return false
+  }
+}
+
+export const openNativePreviewWindow = (id: string, name: string): boolean => {
+  try {
+    const bridge = (window as unknown as { AndroidPreview?: { open?: (id: string, name: string) => boolean } }).AndroidPreview
+    return Boolean(bridge?.open?.(id, name))
+  } catch {
+    return false
+  }
+}

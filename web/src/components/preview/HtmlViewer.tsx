@@ -106,9 +106,12 @@ export const HtmlViewer = ({ sessionId, layout, sheets }: Props) => {
   const swipeRef = useRef<{ x: number; y: number } | null>(null)
   const zoomRootRef = useRef<HTMLElement | null>(null)
   const zoomStageRef = useRef<HTMLElement | null>(null)
+  const sheetZoomRootRef = useRef<HTMLElement | null>(null)
+  const sheetZoomStageRef = useRef<HTMLElement | null>(null)
   const docMetricsRef = useRef<DocMetrics>(emptyDocMetrics())
   const slideMetricsRef = useRef<SlideMetrics | null>(null)
   const frameObserverRef = useRef<ResizeObserver | null>(null)
+  const sheetMetricsRef = useRef({ baseW: 0, baseH: 0, innerW: 0 })
   const docMeasureRafRef = useRef(0)
 
   const sheetNames = sheets && sheets.length > 0 ? sheets : []
@@ -127,7 +130,10 @@ export const HtmlViewer = ({ sessionId, layout, sheets }: Props) => {
     }
     zoomRootRef.current = null
     zoomStageRef.current = null
+    sheetZoomRootRef.current = null
+    sheetZoomStageRef.current = null
     slideMetricsRef.current = null
+    sheetMetricsRef.current = { baseW: 0, baseH: 0, innerW: 0 }
     docMetricsRef.current = emptyDocMetrics()
   }, [])
 
@@ -322,22 +328,39 @@ export const HtmlViewer = ({ sessionId, layout, sheets }: Props) => {
     const iframe = iframeRef.current
     const doc = iframe?.contentDocument
     const win = iframe?.contentWindow
-    if (!iframe || !doc?.body || !win) {
+    const root = sheetZoomRootRef.current
+    const stage = sheetZoomStageRef.current
+    if (!iframe || !doc?.body || !win || !root || !stage) {
       return
     }
-    const innerW = win.innerWidth || iframe.clientWidth
-    const body = doc.body
+    const innerW = win.innerWidth || iframe.clientWidth || Math.max(240, window.innerWidth)
     doc.documentElement.style.overflow = 'auto'
     doc.documentElement.style.overscrollBehavior = 'contain'
+    const body = doc.body
     body.style.maxWidth = 'none'
     body.style.boxSizing = 'border-box'
-    body.style.width = `${innerW}px`
+    body.style.width = 'auto'
     body.style.margin = '0'
-    body.style.marginTop = '0'
-    body.style.marginBottom = '0'
-    body.style.padding = '0 0 64px'
-    body.style.zoom = String(nextScale)
+    body.style.padding = '0'
+    body.style.zoom = '1'
     body.style.overscrollBehavior = 'contain'
+    root.style.width = `${innerW}px`
+    const metrics = sheetMetricsRef.current
+    if (metrics.baseW <= 0 || metrics.baseH <= 0 || metrics.innerW !== innerW) {
+      metrics.innerW = innerW
+      metrics.baseW = Math.max(innerW, root.scrollWidth)
+      metrics.baseH = Math.max(1, root.scrollHeight || root.offsetHeight)
+    }
+    // 用 GPU 合成 transform 代替 body.zoom 的全量重排；缩放时不再重复读取布局尺寸
+    root.style.transform = `scale(${nextScale})`
+    stage.style.width = `${Math.ceil(metrics.baseW * nextScale)}px`
+    stage.style.height = `${Math.ceil(metrics.baseH * nextScale) + 64}px`
+    // 通知虚拟滚动表格重算表头位置与可见区域
+    try {
+      ;(win as unknown as { __dsSheetScale?: (s: number) => void }).__dsSheetScale?.(nextScale)
+    } catch {
+      // ignore
+    }
   }, [])
 
   const applyFrame = useCallback(
@@ -417,16 +440,54 @@ export const HtmlViewer = ({ sessionId, layout, sheets }: Props) => {
   }
 
   const setupSheetFrame = (doc: Document, win: Window, iframe: HTMLIFrameElement) => {
-    doc.documentElement.style.overflow = 'auto'
-    doc.documentElement.style.overscrollBehavior = 'contain'
-    doc.body.style.margin = '0'
-    doc.body.style.padding = '0'
-    doc.body.style.maxWidth = 'none'
-    doc.body.style.boxSizing = 'border-box'
-    doc.body.style.background = '#fff'
-    doc.body.style.overscrollBehavior = 'contain'
     void win
     void iframe
+    const body = doc.body
+    doc.documentElement.style.overflow = 'auto'
+    doc.documentElement.style.overscrollBehavior = 'contain'
+    body.style.margin = '0'
+    body.style.padding = '0'
+    body.style.maxWidth = 'none'
+    body.style.boxSizing = 'border-box'
+    body.style.background = '#fff'
+    body.style.overscrollBehavior = 'contain'
+    body.style.zoom = '1'
+    let root = doc.getElementById('ds-sheet-zoom-root')
+    let stage = doc.getElementById('ds-sheet-zoom-stage')
+    if (!root || !stage) {
+      root = doc.createElement('div')
+      root.id = 'ds-sheet-zoom-root'
+      stage = doc.createElement('div')
+      stage.id = 'ds-sheet-zoom-stage'
+      const grid = doc.getElementById('sheet-grid')
+      if (grid && grid.parentNode) {
+        // 只缩放表格内容，表头 HUD 保持在 iframe 视口固定位置，缩放/滚动时始终贴边
+        const parent = grid.parentNode
+        parent.insertBefore(stage, grid)
+        parent.removeChild(grid)
+        root.appendChild(grid)
+        stage.appendChild(root)
+      } else {
+        while (body.firstChild) {
+          root.appendChild(body.firstChild)
+        }
+        stage.appendChild(root)
+        body.appendChild(stage)
+      }
+    }
+    sheetMetricsRef.current = { baseW: 0, baseH: 0, innerW: 0 }
+    const rootEl = root as HTMLElement
+    const stageEl = stage as HTMLElement
+    rootEl.style.transformOrigin = 'top left'
+    rootEl.style.willChange = 'transform'
+    rootEl.style.margin = '0'
+    rootEl.style.padding = '0'
+    rootEl.style.zoom = '1'
+    stageEl.style.position = 'relative'
+    stageEl.style.margin = '0'
+    stageEl.style.padding = '0'
+    sheetZoomRootRef.current = rootEl
+    sheetZoomStageRef.current = stageEl
     applySheetFrame(scaleRef.current)
   }
 
@@ -712,7 +773,7 @@ export const HtmlViewer = ({ sessionId, layout, sheets }: Props) => {
           ref={iframeRef}
           className={`${styles.htmlFrame} ${animClass}`}
           title={t('filePreviewPage')}
-          sandbox="allow-same-origin"
+          sandbox={layout === 'sheet' ? 'allow-same-origin allow-scripts' : 'allow-same-origin'}
           src={blobUrl}
           data-layout={layout}
           onLoad={handleFrameLoad}

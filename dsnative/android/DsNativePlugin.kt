@@ -55,6 +55,8 @@ import androidx.activity.OnBackPressedDispatcherOwner
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -244,6 +246,9 @@ class DsNativePlugin : MyGoPlugin {
     }
 
     private fun syncFullscreen(activity: Activity, force: Boolean = false) {
+        if (cameraModeActive) {
+            return
+        }
         val landscape = activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         if (!force && lastFullscreenLandscape == landscape) {
             return
@@ -399,6 +404,26 @@ class DsNativePlugin : MyGoPlugin {
     /* ---------- native picker / camera ---------- */
     private val pickerLock = Any()
     private var pickerStateJson = "{\"state\":\"idle\"}"
+    private val nativeCameraLock = Any()
+    private val nativeCameraViews = HashMap<Long, NativeCameraView>()
+    private var cameraBarsActive = false
+    private var cameraSavedStatusBarColor = 0
+    private var cameraSavedNavBarColor = 0
+    private var cameraSavedDecorBg: android.graphics.drawable.Drawable? = null
+    private var cameraStackView: View? = null
+    private var cameraBarsKeeper: Runnable? = null
+    @Volatile
+    private var cameraModeActive = false
+    private var cameraSavedChildCount = 0
+    private val cameraSavedChildVis = HashMap<View, Int>()
+    private var cameraSavedRootBg: android.graphics.drawable.Drawable? = null
+    private var cameraBackdrop: View? = null
+    private var cameraParkRunnable: Runnable? = null
+    private var cameraOpenWatcher: ViewTreeObserver.OnPreDrawListener? = null
+    private var cameraSlideRequested = false
+    private var cameraSlideInStarted = false
+    private var cameraSavedWindowFlags = 0
+    private var cameraSavedSystemUiVisibility = 0
 
     /* ---------- offscreen share image render ---------- */
     @Volatile
@@ -476,7 +501,14 @@ class DsNativePlugin : MyGoPlugin {
                     }
                 }
 
-                override fun onActivityStopped(activity: Activity) {}
+                override fun onActivityStopped(activity: Activity) {
+                    if (activity === hookedActivity) {
+                        try {
+                            PluginHost.emit("dsnative", "appStop", null)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
                 override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
                 override fun onActivityDestroyed(activity: Activity) {
                     if (activity === hookedActivity) {
@@ -528,6 +560,23 @@ class DsNativePlugin : MyGoPlugin {
             })
         } catch (_: Exception) {
         }
+        try {
+            PluginHost.registerView("dsnative-camera") { ctx, id, _ ->
+                val view = NativeCameraView(ctx, id, object : NativeCameraHost {
+                    override fun sharedDir(): File = nativeSharedDir()
+                    override fun setReady(info: JSONObject) = setPickerState("ready", JSONArray().put(info))
+                    override fun setError(message: String) = setPickerState("error", error = message)
+                    override fun cancelIfPicking() = cancelPickerIfPicking()
+                    override fun onDetached(viewId: Long) {
+                        synchronized(nativeCameraLock) { nativeCameraViews.remove(viewId) }
+                    }
+                    override fun tr(zh: String, en: String): String = this@DsNativePlugin.tr(zh, en)
+                })
+                synchronized(nativeCameraLock) { nativeCameraViews[id] = view }
+                view
+            }
+        } catch (_: Exception) {
+        }
     }
 
     override fun call(method: String, args: JSONObject, reply: PluginReply) {
@@ -543,6 +592,64 @@ class DsNativePlugin : MyGoPlugin {
             "legacyWebState" -> legacyWebState(reply)
             "legacyWebCleanup" -> io.execute { legacyWebCleanup(reply) }
             "capturePhoto" -> capturePhoto(args, reply)
+            "nativeCameraSupported" -> reply.success(nativeCameraSupported())
+            "cameraBars" -> {
+                cameraBars(args.optBoolean("active", false))
+                reply.success(true)
+            }
+            "nativeCameraSlide" -> {
+                cameraSlide(args.optBoolean("show", true))
+                reply.success(true)
+            }
+            "nativeCameraHasLastFrame" -> reply.success(cameraLastFrameValid())
+            "nativeCameraSaveFrame" -> {
+                nativeCameraViewFor(args)?.saveLastFrameNow()
+                reply.success(true)
+            }
+            "nativeCameraBegin" -> {
+                setPickerState("picking")
+                io.execute { cleanNativeSharedDir() }
+                reply.success(true)
+            }
+            "nativeCameraSetPreviewRect" -> {
+                nativeCameraViewFor(args)?.setPreviewRect(
+                    args.optDouble("x", 0.0).toFloat(),
+                    args.optDouble("y", 0.0).toFloat(),
+                    args.optDouble("w", 0.0).toFloat(),
+                    args.optDouble("h", 0.0).toFloat()
+                )
+                reply.success(true)
+            }
+            "nativeCameraSetZoom" -> {
+                nativeCameraViewFor(args)?.setZoomTarget(args.optDouble("zoom", 1.0).toFloat(), args.optBoolean("animate", false))
+                reply.success(true)
+            }
+            "nativeCameraSetFlash" -> {
+                nativeCameraViewFor(args)?.setFlash(args.optBoolean("on", false))
+                reply.success(true)
+            }
+            "nativeCameraSwitch" -> {
+                nativeCameraViewFor(args)?.setFront(args.optBoolean("front", false))
+                reply.success(true)
+            }
+            "nativeCameraCapture" -> {
+                nativeCameraViewFor(args)?.capture()
+                reply.success(true)
+            }
+            "nativeCameraCancel" -> {
+                nativeCameraViewFor(args)?.suppressCancel()
+                setPickerState("cancelled")
+                reply.success(true)
+            }
+            "nativeCameraAbort" -> {
+                nativeCameraViewFor(args)?.suppressCancel()
+                reply.success(true)
+            }
+            "nativeCameraError" -> {
+                nativeCameraViewFor(args)?.suppressCancel()
+                setPickerState("error", error = args.optString("message"))
+                reply.success(true)
+            }
             "pickFiles" -> pickFiles(args, reply)
             "pickImages" -> pickFiles(args, reply, imagesOnly = true)
             "pickerState" -> pickerState(reply)
@@ -2374,6 +2481,413 @@ class DsNativePlugin : MyGoPlugin {
 
     private fun nativeSharedDir(): File =
         File(PluginHost.context.filesDir, "shared_files").apply { if (!exists()) mkdirs() }
+
+    private fun applyCameraSystemBars(activity: Activity) {
+        try {
+            val window = activity.window ?: return
+            val decor = window.decorView
+            WindowCompat.getInsetsController(window, decor).apply {
+                isAppearanceLightStatusBars = false
+                isAppearanceLightNavigationBars = false
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                val native = decor.windowInsetsController
+                if (native != null) {
+                    native.systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    native.hide(android.view.WindowInsets.Type.systemBars())
+                } else {
+                    WindowCompat.getInsetsController(window, decor).apply {
+                        systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                        hide(WindowInsetsCompat.Type.systemBars())
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                decor.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                        View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                        View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                        View.SYSTEM_UI_FLAG_FULLSCREEN or
+                        View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    )
+            }
+            // 部分定制 ROM 会忽略 InsetsController.hide，补上传统全屏标志隐藏状态栏
+            if (window.attributes.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN == 0) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun restoreCameraChildVisibility() {
+        try {
+            val root = HostImpl.root
+            for ((v, vis) in cameraSavedChildVis) {
+                if (v.parent === root && v !== cameraStackView) {
+                    v.visibility = vis
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun ensureCameraBlackBackdrop(cameraView: View) {
+        try {
+            // 相机窗口整棵视图链压黑：Go 原生 UI 首帧未出/透明时也不会露出白色宿主背景
+            cameraView.setBackgroundColor(android.graphics.Color.BLACK)
+            val stack = cameraView as? ViewGroup
+            if (stack != null) {
+                for (i in 0 until stack.childCount) {
+                    val page = stack.getChildAt(i)
+                    page.setBackgroundColor(android.graphics.Color.BLACK)
+                    val pageGroup = page as? ViewGroup
+                    if (pageGroup != null) {
+                        for (j in 0 until pageGroup.childCount) {
+                            pageGroup.getChildAt(j).setBackgroundColor(android.graphics.Color.BLACK)
+                        }
+                    }
+                }
+                var existing = cameraBackdrop
+                if (existing == null || existing.parent !== stack) {
+                    existing?.let { (it.parent as? ViewGroup)?.removeView(it) }
+                    val bd = View(cameraView.context).apply {
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        isClickable = false
+                        isFocusable = false
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }
+                    stack.addView(
+                        bd,
+                        0,
+                        android.widget.FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                    cameraBackdrop = bd
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun prepareCameraStackParked(view: View) {
+        cameraStackView = view
+        ensureCameraBlackBackdrop(view)
+        val root = HostImpl.root
+        val h = if (view.height > 0) view.height.toFloat() else root.height.toFloat()
+        view.animate().cancel()
+        view.translationY = h
+    }
+
+    private fun startCameraSlideIn() {
+        if (!cameraModeActive || cameraSlideInStarted) {
+            return
+        }
+        val root = HostImpl.root
+        val view = cameraStackView ?: return
+        cameraSlideInStarted = true
+        cameraParkRunnable?.let { main.removeCallbacks(it) }
+        cameraParkRunnable = null
+        ensureCameraBlackBackdrop(view)
+        // 滑入时先让底层 App 可见，像设置页一样盖上来
+        restoreCameraChildVisibility()
+        root.post { restoreCameraChildVisibility() }
+        val h = if (view.height > 0) view.height.toFloat() else root.height.toFloat()
+        view.animate().cancel()
+        view.translationY = h
+        view.animate()
+            .translationY(0f)
+            .setDuration(260L)
+            .setInterpolator(android.view.animation.DecelerateInterpolator())
+            .start()
+        PluginHost.activity?.let { applyCameraSystemBars(it) }
+        root.postDelayed({ if (cameraModeActive) PluginHost.activity?.let { applyCameraSystemBars(it) } }, 80L)
+    }
+
+    private fun removeCameraOpenWatcher() {
+        cameraOpenWatcher?.let { w ->
+            try {
+                val vto = HostImpl.root.viewTreeObserver
+                if (vto.isAlive) vto.removeOnPreDrawListener(w)
+            } catch (_: Throwable) {
+            }
+        }
+        cameraOpenWatcher = null
+    }
+
+    private fun installCameraOpenWatcher() {
+        removeCameraOpenWatcher()
+        try {
+            val root = HostImpl.root
+            val watcher = ViewTreeObserver.OnPreDrawListener {
+                if (cameraModeActive) {
+                    try {
+                        val r = HostImpl.root
+                        if (cameraStackView == null && r.childCount > cameraSavedChildCount) {
+                            val top = r.getChildAt(r.childCount - 1)
+                            if (top != null) {
+                                cameraStackView = top
+                                top.setBackgroundColor(android.graphics.Color.BLACK)
+                                val h = if (top.height > 0) top.height.toFloat() else r.height.toFloat()
+                                top.animate().cancel()
+                                top.translationY = h
+                            }
+                        }
+                        // MyGo 显示新窗口时会把底层 App 置为 INVISIBLE，绘制前立即恢复，避免出现全屏黑帧
+                        restoreCameraChildVisibility()
+                    } catch (_: Throwable) {
+                    }
+                }
+                true
+            }
+            root.viewTreeObserver.addOnPreDrawListener(watcher)
+            cameraOpenWatcher = watcher
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun startCameraParkWatcher() {
+        cameraParkRunnable?.let { main.removeCallbacks(it) }
+        val park = object : Runnable {
+            private var attempts = 0
+            override fun run() {
+                if (!cameraModeActive) {
+                    return
+                }
+                if (cameraStackView != null) {
+                    restoreCameraChildVisibility()
+                    return
+                }
+                val root = HostImpl.root
+                restoreCameraChildVisibility()
+                if (root.childCount > cameraSavedChildCount) {
+                    val top = root.getChildAt(root.childCount - 1)
+                    if (top != null) {
+                        prepareCameraStackParked(top)
+                        restoreCameraChildVisibility()
+                        if (cameraSlideRequested) {
+                            startCameraSlideIn()
+                        }
+                        return
+                    }
+                }
+                if (attempts < 1000) {
+                    attempts++
+                    main.postDelayed(this, 8L)
+                }
+            }
+        }
+        cameraParkRunnable = park
+        main.post(park)
+    }
+
+    private fun cameraSlide(show: Boolean, attempt: Int = 0) {
+        try {
+            val root = HostImpl.root
+            if (show) {
+                cameraSlideRequested = true
+                if (!cameraModeActive || cameraSlideInStarted) {
+                    return
+                }
+                if (cameraStackView == null && root.childCount > cameraSavedChildCount) {
+                    val top = root.getChildAt(root.childCount - 1)
+                    if (top != null) {
+                        prepareCameraStackParked(top)
+                    }
+                }
+                if (cameraStackView != null) {
+                    startCameraSlideIn()
+                    return
+                }
+                // 冷启动/首次更新后窗口创建较慢，持续等待而不是放弃
+                if (attempt < 600) {
+                    root.postDelayed({ cameraSlide(true, attempt + 1) }, 16L)
+                }
+            } else {
+                cameraSlideRequested = false
+                cameraSlideInStarted = false
+                cameraParkRunnable?.let { main.removeCallbacks(it) }
+                cameraParkRunnable = null
+                // 退出时恢复底层 App 可见，让相机滑落露出 App
+                restoreCameraChildVisibility()
+                val view = cameraStackView ?: root.getChildAt(root.childCount - 1)
+                if (view != null) {
+                    cameraStackView = view
+                    val h = if (view.height > 0) view.height.toFloat() else root.height.toFloat()
+                    view.animate().cancel()
+                    view.animate()
+                        .translationY(h)
+                        .setDuration(220L)
+                        .setInterpolator(android.view.animation.AccelerateInterpolator())
+                        .start()
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun cameraBars(active: Boolean) {
+        cameraModeActive = active
+        if (!active) {
+            restoreCameraBarsNow()
+            return
+        }
+        val activity = PluginHost.activity ?: return
+        val window = activity.window ?: return
+        try {
+            val decor = window.decorView
+            val root = HostImpl.root
+            if (!cameraBarsActive) {
+                cameraSavedStatusBarColor = window.statusBarColor
+                cameraSavedNavBarColor = window.navigationBarColor
+                cameraSavedSystemUiVisibility = decor.systemUiVisibility
+                cameraSavedRootBg = root.background
+                cameraSavedDecorBg = decor.background
+                cameraSavedWindowFlags = window.attributes.flags
+                cameraSavedChildVis.clear()
+                for (i in 0 until root.childCount) {
+                    val child = root.getChildAt(i)
+                    cameraSavedChildVis[child] = child.visibility
+                }
+                cameraBarsActive = true
+            }
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            if (Build.VERSION.SDK_INT >= 30) {
+                window.setDecorFitsSystemWindows(false)
+            }
+            window.statusBarColor = android.graphics.Color.BLACK
+            window.navigationBarColor = android.graphics.Color.BLACK
+            decor.setBackgroundColor(android.graphics.Color.BLACK)
+            root.setBackgroundColor(android.graphics.Color.BLACK)
+            cameraStackView = null
+            cameraSlideRequested = false
+            cameraSlideInStarted = false
+            cameraSavedChildCount = root.childCount
+            // 相机窗口一挂到 root 就先把整窗压黑并停到屏幕外，等 Go 滑入指令再动画，避免白卡片/闪屏
+            installCameraOpenWatcher()
+            startCameraParkWatcher()
+            applyCameraSystemBars(activity)
+            if (cameraBarsKeeper == null) {
+                val keeper = object : Runnable {
+                    override fun run() {
+                        if (!cameraModeActive) {
+                            return
+                        }
+                        PluginHost.activity?.let { applyCameraSystemBars(it) }
+                        main.postDelayed(this, 200L)
+                    }
+                }
+                cameraBarsKeeper = keeper
+                main.postDelayed(keeper, 80L)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun restoreCameraBarsNow() {
+        cameraBarsKeeper?.let { main.removeCallbacks(it) }
+        cameraBarsKeeper = null
+        removeCameraOpenWatcher()
+        val activity = PluginHost.activity ?: return
+        val window = activity.window ?: return
+        try {
+            val decor = window.decorView
+            val root = HostImpl.root
+            cameraParkRunnable?.let { main.removeCallbacks(it) }
+            cameraParkRunnable = null
+            cameraSlideRequested = false
+            cameraSlideInStarted = false
+            cameraBackdrop?.let { bd -> (bd.parent as? ViewGroup)?.removeView(bd) }
+            cameraBackdrop = null
+            cameraStackView?.let { view ->
+                view.animate().cancel()
+                view.translationY = 0f
+            }
+            cameraStackView = null
+            restoreCameraChildVisibility()
+            cameraSavedChildVis.clear()
+            root.background = cameraSavedRootBg
+            decor.background = cameraSavedDecorBg
+            window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            if (cameraSavedWindowFlags and WindowManager.LayoutParams.FLAG_FULLSCREEN != 0) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            }
+            window.statusBarColor = cameraSavedStatusBarColor
+            window.navigationBarColor = cameraSavedNavBarColor
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            if (Build.VERSION.SDK_INT >= 30) {
+                window.setDecorFitsSystemWindows(false)
+                decor.windowInsetsController?.show(android.view.WindowInsets.Type.systemBars())
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                @Suppress("DEPRECATION")
+                decor.systemUiVisibility = cameraSavedSystemUiVisibility
+            }
+            WindowCompat.getInsetsController(window, decor).apply {
+                val darkMode = (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                    Configuration.UI_MODE_NIGHT_YES
+                isAppearanceLightStatusBars = !darkMode
+                isAppearanceLightNavigationBars = !darkMode
+                show(WindowInsetsCompat.Type.systemBars())
+            }
+            cameraBarsActive = false
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun cameraLastFrameValid(): Boolean {
+        return try {
+            val f = File(PluginHost.context.filesDir, "camera_last_frame.jpg")
+            if (!f.isFile || f.length() == 0L) {
+                return false
+            }
+            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(f.absolutePath, opts)
+            val ok = opts.outWidth > 0 && opts.outHeight > 0
+            if (!ok) {
+                f.delete()
+            }
+            ok
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun nativeCameraSupported(): Boolean {
+        return try {
+            val ctx = PluginHost.context
+            val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            val glVersion = am?.deviceConfigurationInfo?.reqGlEsVersion ?: 0
+            if (glVersion < 0x30000) {
+                // MyGo 原生 UI 依赖 GLES3；旧设备退回系统相机，保证功能可用
+                return false
+            }
+            val ok = ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) &&
+                (ctx.getSystemService(Context.CAMERA_SERVICE) as? android.hardware.camera2.CameraManager)
+                    ?.cameraIdList?.isNotEmpty() == true
+            ok
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
+    private fun nativeCameraViewFor(args: JSONObject): NativeCameraView? {
+        val id = args.optLong("id")
+        return synchronized(nativeCameraLock) { nativeCameraViews[id] }
+    }
+
+    private fun cancelPickerIfPicking() {
+        val state = try {
+            JSONObject(synchronized(pickerLock) { pickerStateJson }).optString("state")
+        } catch (_: Exception) {
+            ""
+        }
+        if (state == "picking") {
+            setPickerState("cancelled")
+        }
+    }
 
     private fun cleanNativeSharedDir() {
         try {

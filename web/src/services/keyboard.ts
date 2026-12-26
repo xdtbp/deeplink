@@ -28,12 +28,6 @@ let imeHeight = 0
 
 const publish = (height: number) => {
   imeHeight = height
-  document.documentElement.style.setProperty('--ds-ime', `${height}px`)
-  if (height > 0) {
-    document.documentElement.setAttribute('data-ds-ime', '')
-  } else {
-    document.documentElement.removeAttribute('data-ds-ime')
-  }
 }
 
 /**

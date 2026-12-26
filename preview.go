@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,8 +33,8 @@ import (
 
 const (
 	maxPreviewUploadBytes = 100 << 20
-	maxPreviewSessions    = 3
-	previewSessionTTL     = 20 * time.Minute
+	maxPreviewSessions    = 2
+	previewSessionTTL     = 10 * time.Minute
 	previewMaxSidePx      = 4096
 	previewMaxWidthPx     = 2800
 )
@@ -110,6 +111,20 @@ func previewPageKind(ext string) string {
 	}
 }
 
+func previewTextExt(ext string) bool {
+	switch ext {
+	case ".txt", ".text", ".md", ".markdown", ".mdx", ".csv", ".tsv", ".xml", ".json", ".jsonl", ".ndjson",
+		".yaml", ".yml", ".toml", ".ini", ".conf", ".cfg", ".log", ".properties", ".env",
+		".html", ".htm", ".xhtml", ".css", ".scss", ".less",
+		".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte",
+		".py", ".go", ".java", ".kt", ".kts", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs",
+		".rs", ".rb", ".php", ".swift", ".sh", ".bash", ".zsh", ".bat", ".cmd", ".ps1", ".sql",
+		".srt", ".vtt", ".ass", ".lrc", ".tex", ".diff", ".patch":
+		return true
+	}
+	return false
+}
+
 func previewLegacyKind(ext string) bool {
 	switch ext {
 	case ".doc", ".dot", ".ppt", ".pps", ".pot", ".xls", ".xlt":
@@ -138,6 +153,8 @@ func previewCloseSession(sess *previewSession) {
 	if dir != "" {
 		_ = os.RemoveAll(dir)
 	}
+	// 关闭预览后尽快把渲染缓存占用的堆内存归还系统
+	debug.FreeOSMemory()
 }
 
 func previewDropSessionLocked(id string) {
@@ -195,7 +212,8 @@ func (s *runtimeBridgeState) PreviewOpen(w http.ResponseWriter, r *http.Request)
 	ext := previewExt(displayName)
 	docKind := previewPageKind(ext)
 	legacy := previewLegacyKind(ext)
-	if docKind == "" && !legacy {
+	textKind := previewTextExt(ext)
+	if docKind == "" && !legacy && !textKind {
 		previewWriteJSON(w, http.StatusUnsupportedMediaType, map[string]any{"error": "unsupported"})
 		return
 	}
@@ -285,6 +303,10 @@ func (s *runtimeBridgeState) PreviewOpen(w http.ResponseWriter, r *http.Request)
 			sess.path = textPath
 			result.Kind = "text"
 		}
+	} else if textKind && docKind == "" {
+		sess.kind = "text"
+		sess.path = path
+		result.Kind = "text"
 	} else {
 		switch docKind {
 		case "pdf":
@@ -345,7 +367,7 @@ func (s *runtimeBridgeState) PreviewOpen(w http.ResponseWriter, r *http.Request)
 				}
 			}
 		}
-		if result.Kind != "html" {
+		if result.Kind != "html" && result.Kind != "text" {
 			if sess.pages <= 0 {
 				previewCloseSession(sess)
 				previewWriteJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "文档没有可预览的页面"})

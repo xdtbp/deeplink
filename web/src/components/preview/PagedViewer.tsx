@@ -41,9 +41,6 @@ const PreviewPage = memo(function PreviewPage({
   const [svg, setSvg] = useState('')
 
   useEffect(() => {
-    if (visible) {
-      return
-    }
     const holder = holderRef.current
     if (!holder) {
       return
@@ -52,18 +49,17 @@ const PreviewPage = memo(function PreviewPage({
       setVisible(true)
       return
     }
+    // 远离视口的页面卸载 img，释放已解码的大图位图；滚回时再重新挂载（命中浏览器缓存）
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setVisible(true)
-          observer.disconnect()
-        }
+        const on = entries.some((entry) => entry.isIntersecting)
+        setVisible(on)
       },
-      { root, rootMargin: '700px 0px' }
+      { root, rootMargin: '1000px 0px' }
     )
     observer.observe(holder)
     return () => observer.disconnect()
-  }, [root, visible])
+  }, [root])
 
   useEffect(() => {
     setFailed(false)

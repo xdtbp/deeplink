@@ -16,6 +16,7 @@ type Props = {
   file: File
   onDone: (file: File) => void
   onCancel: () => void
+  onRetake?: () => void
 }
 
 type Point = { x: number; y: number }
@@ -52,7 +53,7 @@ const farEnough = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y) > 1.2
  * 裁切会把当前笔画并进底图再裁剪。多指按下时立刻结束当前笔画，
  * 避免两指之间连出一条直线，也让缩放不被误判成画笔。
  */
-export const ImageEditor = ({ file, onDone, onCancel }: Props) => {
+export const ImageEditor = ({ file, onDone, onCancel, onRetake }: Props) => {
   const t = useTranslate()
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -652,15 +653,27 @@ export const ImageEditor = ({ file, onDone, onCancel }: Props) => {
               </button>
             </>
           ) : (
-            <button
-              type="button"
-              className={styles.confirmButton}
-              aria-label={t('editorConfirm')}
-              disabled={!ready}
-              onClick={handleDone}
-            >
-              <IconCheckOutline20 />
-            </button>
+            <>
+              {onRetake ? (
+                <button
+                  type="button"
+                  className={styles.retakeButton}
+                  disabled={!ready}
+                  onClick={onRetake}
+                >
+                  {t('editorRetake')}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className={styles.confirmButton}
+                aria-label={t('editorConfirm')}
+                disabled={!ready}
+                onClick={handleDone}
+              >
+                <IconCheckOutline20 />
+              </button>
+            </>
           )}
         </div>
       </div>

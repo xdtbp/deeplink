@@ -190,6 +190,33 @@
   transform: scale(0.95);
 }
 
+/* 左下角重拍按钮 */
+.retakeButton {
+  margin-right: auto;
+  height: 42px;
+  padding: 0 20px;
+  border: none;
+  border-radius: 999px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    transform 0.14s var(--ds-ease-in-out),
+    opacity 0.14s var(--ds-ease-in-out);
+}
+
+.retakeButton:not(:disabled):active {
+  transform: scale(0.95);
+}
+
+.retakeButton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 /* 右下角确认：圆形主色按钮 */
 .confirmButton {
   display: flex;

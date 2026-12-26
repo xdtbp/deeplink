@@ -263,7 +263,9 @@ func nativeBridgeDispatch(method string, args []json.RawMessage) (any, error) {
 	case "ping":
 		return "pong", nil
 	case "app.version":
-		return "2.0.5", nil
+		return "2.0.6", nil
+	case "app.mygoVersion":
+		return runtimeBridge.AppMygoVersion(), nil
 	case "app.safeArea":
 		return runtimeBridge.AppSafeArea(), nil
 	case "app.setEventMode":
@@ -437,6 +439,8 @@ func nativeBridgeDispatch(method string, args []json.RawMessage) (any, error) {
 		return true, nil
 	case "app.renderShareImage":
 		return runtimeBridge.AppRenderShareImage(bridgeStr(args, 0), bridgeStr(args, 1)), nil
+	case "preview.openNative":
+		return runtimeBridge.PreviewOpenNative(bridgeStr(args, 0), bridgeStr(args, 1)), nil
 	case "picker.capturePhoto":
 		return runtimeBridge.PickerCapturePhoto(), nil
 	case "picker.pickFiles":
@@ -954,6 +958,9 @@ func setupBridgeMethodGuard() {
 }
 
 func main() {
+	// 收紧 Go 堆上限并提高 GC 频率，降低原生进程常驻内存
+	debug.SetGCPercent(50)
+	debug.SetMemoryLimit(96 << 20)
 	mygo.Bind(NativeBridge{})
 	setupBridgeMethodGuard()
 	go dsChatEventLoop()
@@ -965,6 +972,7 @@ func main() {
 	})
 	_ = mygo.Protocol.HandleFunc("bridge", serveNativeBridge)
 	setupNativePluginEvents()
+	setupNativeCameraEvents()
 	runtimeBridge.loadSettings()
 	migrateLegacyNativeData()
 	go func() {
@@ -972,7 +980,7 @@ func main() {
 		previewCleanupOrphans()
 	}()
 	go migrateLegacyAsrModels()
-	nativeLogf("app", "DeepLink Go bridge starting version=2.0.5")
+	nativeLogf("app", "DeepLink Go bridge starting version=2.0.6")
 	mygo.App.WhenReady(func() {
 		syncNativeLocale()
 		pageOpts := mygo.PageOptions{}

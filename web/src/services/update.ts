@@ -34,7 +34,7 @@ export const getAppVersion = (): string => {
   } catch {
     /* 回退到默认 */
   }
-  return '2.0.5'
+  return '2.0.6'
 }
 
 /** 语义化版本比较：a > b 返回正数，a < b 返回负数，相等返回 0 */

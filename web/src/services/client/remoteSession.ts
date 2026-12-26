@@ -227,26 +227,43 @@ const purgeLegacyBranchCache = () => {
 /** 复制远端会话到本地时，把附件原件也落到 IndexedDB，换设备/离线时仍可查看；返回失败数 */
 export const archiveRemoteSessionFiles = async (session: Session): Promise<number> => {
   let missing = 0
+  const jobs: { id: string; remoteUrl: string }[] = []
+  const seen = new Set<string>()
   for (const message of session.messages) {
     if (message.role !== 'user') {
       continue
     }
     for (const file of message.files) {
-      if (!file.remoteUrl || file.storageId) {
+      if (!file.remoteUrl || file.storageId || seen.has(file.id)) {
         continue
       }
+      seen.add(file.id)
+      jobs.push({ id: file.id, remoteUrl: file.remoteUrl })
+    }
+  }
+  // 附件并行归档，最多 4 个并发，避免几十个附件串行等待
+  let next = 0
+  const worker = async () => {
+    for (;;) {
+      const index = next++
+      if (index >= jobs.length) {
+        return
+      }
+      const job = jobs[index]
       try {
-        if (await loadFile(file.id)) {
+        if (await loadFile(job.id)) {
           continue
         }
-        const blob = await fetchRemoteBlob(file.remoteUrl)
-        await saveFiles([{ id: file.id, blob }])
+        const blob = await fetchRemoteBlob(job.remoteUrl)
+        await saveFiles([{ id: job.id, blob }])
       } catch {
         // 单个附件失败不影响整个会话复制，仍保留远程地址
         missing += 1
       }
     }
   }
+  const workers = Array.from({ length: Math.min(4, jobs.length) }, () => worker())
+  await Promise.all(workers)
   return missing
 }
 
