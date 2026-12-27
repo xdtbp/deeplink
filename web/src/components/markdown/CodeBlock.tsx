@@ -1,3 +1,4 @@
+import clsx from 'clsx'
 import { useTranslate } from '../../i18n/index.js'
 import { memo, useEffect, useMemo, useReducer, useState } from 'react'
 import Prism from 'prismjs'
@@ -6,23 +7,37 @@ import {
   isHighlightLoaded,
   loadHighlight,
 } from '../../services/markdown/highlight.js'
+import { isRunnableHtmlLanguage, openHtmlRunner } from '../../services/htmlRunner.js'
 import { IconCheckOutline16, IconCopyOutline16 } from '../base/icons.js'
 import { showToast } from '../base/toastState.js'
 import { copyText } from '../../utils/clipboard.js'
 import { MermaidDiagram } from './MermaidDiagram.js'
 import styles from './CodeBlock.module.css'
 
-/** 代码块标题栏：左侧语言名，右侧复制 */
+const PlayIcon = () => (
+  <svg width={14} height={14} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden>
+    <path
+      d="M4.5 2.8v10.4a.6.6 0 0 0 .92.51l8.3-5.2a.6.6 0 0 0 0-1.02l-8.3-5.2a.6.6 0 0 0-.92.51Z"
+      fill="currentColor"
+    />
+  </svg>
+)
+
+/** 代码块标题栏：左侧语言名，右侧运行（HTML）/复制 */
 const CodeInfoRow = ({
   code,
   infostring,
   showDiagram,
   onToggleDiagram,
+  onRun,
+  runDisabled = false,
 }: {
   code: string
   infostring: string
   showDiagram: boolean
   onToggleDiagram?: () => void
+  onRun?: () => void
+  runDisabled?: boolean
 }) => {
   const t = useTranslate()
   const [copied, setCopied] = useState(false)
@@ -50,21 +65,34 @@ const CodeInfoRow = ({
       ) : (
         <span className={styles.name}>{infostring}</span>
       )}
-      <button
-        type="button"
-        className={styles.button}
-        onClick={async () => {
-          if (!(await copyText(code))) {
-            showToast({ key: 'copyFailed' })
-            return
-          }
-          setCopied(true)
-          setTimeout(() => setCopied(false), 1500)
-        }}
-      >
-        {copied ? <IconCheckOutline16 /> : <IconCopyOutline16 />}
-        <span>{t(copied ? 'copied' : 'copy')}</span>
-      </button>
+      <div className={styles.actions}>
+        {onRun ? (
+          <button
+            type="button"
+            className={clsx(styles.button, styles.runButton)}
+            disabled={runDisabled}
+            onClick={onRun}
+          >
+            <PlayIcon />
+            <span>{t('htmlRunnerRun')}</span>
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className={styles.button}
+          onClick={async () => {
+            if (!(await copyText(code))) {
+              showToast({ key: 'copyFailed' })
+              return
+            }
+            setCopied(true)
+            setTimeout(() => setCopied(false), 1500)
+          }}
+        >
+          {copied ? <IconCheckOutline16 /> : <IconCopyOutline16 />}
+          <span>{t(copied ? 'copied' : 'copy')}</span>
+        </button>
+      </div>
     </div>
   )
 }
@@ -80,6 +108,7 @@ export const CodeBlock = memo(function CodeBlock({
   loading?: boolean
 }) {
   const isMermaid = infostring.toLowerCase() === 'mermaid'
+  const runnableHtml = isRunnableHtmlLanguage(infostring, code)
   const [showDiagram, setShowDiagram] = useState(true)
   // 语言包注册在全局 Prism 上，每次渲染直接判断；加载完成后触发一次重渲染
   const rerender = useReducer((n: number) => n + 1, 0)[1]
@@ -137,6 +166,8 @@ export const CodeBlock = memo(function CodeBlock({
           infostring={infostring}
           showDiagram={showDiagram}
           onToggleDiagram={isMermaid ? () => setShowDiagram((show) => !show) : undefined}
+          onRun={runnableHtml ? () => openHtmlRunner(code) : undefined}
+          runDisabled={loading}
         />
       </div>
       {isMermaid && showDiagram ? (

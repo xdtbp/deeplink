@@ -295,6 +295,9 @@
   app.logDump = function () { return call("app.logDump"); };
   app.saveLog = function (name, base64) { return call("app.saveLog", [String(name || ""), String(base64 || "")]); };
   app.shareText = function (text, title, target) { return call("app.shareText", [String(text || ""), String(title || ""), String(target || "")]); };
+  app.clipboardWrite = function (text) { return call("app.clipboardWrite", [String(text == null ? "" : text)]); };
+  app.clipboardRead = function () { return call("app.clipboardRead"); };
+  app.openExternal = function (url) { return call("app.openExternal", [String(url || "")]); };
   app.shareImage = function (target, name, mime, base64) { return call("app.shareImage", [String(target || ""), String(name || ""), String(mime || ""), String(base64 || "")]); };
   app.webviewDebugEnabled = function () { return call("app.webviewDebugEnabled"); };
   app.setWebviewDebug = function (enabled) { return call("app.setWebviewDebug", [!!enabled]); };

@@ -3,7 +3,7 @@
   width: 620px;
   height: 440px;
   max-height: calc(var(--ds-layout-height, 100vh) - 32px);
-  padding: 16px calc(20px + var(--ds-safe-right)) 18px calc(20px + var(--ds-safe-left));
+  padding: 16px 20px 18px;
   border-radius: 20px;
 }
 
@@ -433,6 +433,8 @@ html:not([data-desktop-mode]) {
     max-width: none;
     height: calc(100% - 64px);
     max-height: 800px;
+    /* 手机端底部弹层贴边，才需要让出左右安全区；平板/桌面模式是居中卡片，不叠加安全区留白 */
+    padding: 16px calc(20px + var(--ds-safe-right)) 18px calc(20px + var(--ds-safe-left));
     border-radius: 24px 24px 0 0;
     /* 从屏幕底部整体滑上来，而不是原地淡入 */
     animation: settingsSheetIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;

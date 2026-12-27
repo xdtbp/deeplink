@@ -14,6 +14,13 @@
   line-height: 18px;
 }
 
+.actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+}
+
 .button {
   display: inline-flex;
   align-items: center;
@@ -30,12 +37,17 @@
   cursor: pointer;
   user-select: none;
 
-  &:active {
+  &:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  &:active:not(:disabled) {
     background-color: var(--dsw-alias-interactive-bg-hover);
   }
 
   @media (hover: hover) {
-    &:hover {
+    &:hover:not(:disabled) {
       background-color: var(--dsw-alias-interactive-bg-hover);
     }
   }
@@ -44,4 +56,9 @@
     width: 14px;
     height: 14px;
   }
+}
+
+.button.runButton {
+  color: var(--dsw-alias-brand-text);
+  font-weight: 500;
 }

@@ -263,7 +263,7 @@ func nativeBridgeDispatch(method string, args []json.RawMessage) (any, error) {
 	case "ping":
 		return "pong", nil
 	case "app.version":
-		return "2.0.6", nil
+		return "2.0.7", nil
 	case "app.mygoVersion":
 		return runtimeBridge.AppMygoVersion(), nil
 	case "app.safeArea":
@@ -395,6 +395,16 @@ func nativeBridgeDispatch(method string, args []json.RawMessage) (any, error) {
 	case "app.shareText":
 		go runtimeBridge.AppShareText(bridgeStr(args, 0), bridgeStr(args, 1), bridgeStr(args, 2))
 		return true, nil
+	case "app.clipboardWrite":
+		return runtimeBridge.AppClipboardWrite(bridgeStr(args, 0)), nil
+	case "app.clipboardRead":
+		return runtimeBridge.AppClipboardRead(), nil
+	case "app.openExternal":
+		return runtimeBridge.AppOpenExternal(bridgeStr(args, 0)), nil
+	case "app.micStreamStart":
+		return runtimeBridge.SandboxMicStart(int(bridgeFloat(args, 0)), int(bridgeFloat(args, 1))), nil
+	case "app.micStreamStop":
+		return runtimeBridge.SandboxMicStop(bridgeStr(args, 0)), nil
 	case "app.shareImage":
 		return runtimeBridge.AppShareImage(bridgeStr(args, 0), bridgeStr(args, 1), bridgeStr(args, 2), bridgeStr(args, 3)), nil
 	case "app.downloadApk":
@@ -569,7 +579,8 @@ func shouldLogBridgeCall(method string) bool {
 	case "ping", "app.updateImeCursorAnchor", "app.setComposerInputActive",
 		"app.setComposerNewlineAction", "app.setKeyFloatActive", "app.setKeyTestActive",
 		"app.haptic", "theme.applyTheme", "media.getPhotoPreview", "media.getPhotoData",
-		"voice.hasPermission", "app.permissionState", "app.webviewDebugEnabled":
+		"voice.hasPermission", "app.permissionState", "app.webviewDebugEnabled",
+		"app.clipboardWrite", "app.clipboardRead", "app.micStreamStart", "app.micStreamStop":
 		return false
 	}
 	return true
@@ -713,6 +724,10 @@ func serveNativeBridge(w http.ResponseWriter, r *http.Request) {
 		runtimeBridge.PreviewContent(w, r)
 	case "/preview/close":
 		runtimeBridge.PreviewClose(w, r)
+	case "/runner/prepare":
+		runtimeBridge.RunnerPrepare(w, r)
+	case "/runner/close":
+		runtimeBridge.RunnerClose(w, r)
 	case "/bridge.js":
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		_, _ = io.WriteString(w, bridgeScript)
@@ -971,6 +986,7 @@ func main() {
 		go debug.FreeOSMemory()
 	})
 	_ = mygo.Protocol.HandleFunc("bridge", serveNativeBridge)
+	_ = mygo.Protocol.HandleFunc("sandbox", serveRunnerSandbox)
 	setupNativePluginEvents()
 	setupNativeCameraEvents()
 	runtimeBridge.loadSettings()
@@ -980,10 +996,10 @@ func main() {
 		previewCleanupOrphans()
 	}()
 	go migrateLegacyAsrModels()
-	nativeLogf("app", "DeepLink Go bridge starting version=2.0.6")
+	nativeLogf("app", "DeepLink Go bridge starting version=2.0.7")
 	mygo.App.WhenReady(func() {
 		syncNativeLocale()
-		pageOpts := mygo.PageOptions{}
+		pageOpts := mygo.PageOptions{Autoplay: mygo.AutoplayAllow}
 		if runtimeBridge.WebviewDebugEnabledValue() {
 			pageOpts.DevTools = mygo.DevToolsEnabled
 			// 偏好开启调试时必须在创建 WebView 前同步打开系统 WebView 调试开关，

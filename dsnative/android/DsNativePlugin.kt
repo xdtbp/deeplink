@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.Application
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentCallbacks
 import android.content.ContentUris
 import android.content.ContentValues
@@ -683,6 +684,33 @@ class DsNativePlugin : MyGoPlugin {
             "renderShareImage" -> renderShareImage(args, reply)
             "saveDownload" -> io.execute { saveDownload(args, reply) }
             "shareText" -> shareText(args, reply)
+            "clipboardWrite" -> {
+                val text = args.optString("text", "")
+                main.post {
+                    try {
+                        val cm = PluginHost.context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("text", text))
+                        reply.success(true)
+                    } catch (e: Exception) {
+                        reply.failure(PluginFailure("Clipboard", e.message ?: "clipboard write failed"))
+                    }
+                }
+            }
+            "clipboardRead" -> {
+                main.post {
+                    try {
+                        val ctx = PluginHost.context
+                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val clip = cm.primaryClip
+                        val text = if (clip != null && clip.itemCount > 0) {
+                            clip.getItemAt(0).coerceToText(ctx)?.toString() ?: ""
+                        } else ""
+                        reply.success(text)
+                    } catch (e: Exception) {
+                        reply.failure(PluginFailure("Clipboard", e.message ?: "clipboard read failed"))
+                    }
+                }
+            }
             "shareImage" -> shareImage(args, reply)
             "wakeBegin" -> wakeBegin(reply)
             "wakeEnd" -> wakeEnd(reply)

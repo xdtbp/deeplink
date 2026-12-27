@@ -49,6 +49,8 @@ import { startBalanceRefresh } from '../services/balanceRefresh.js'
 import { Toast } from '../components/base/Toast.js'
 import { ZoomableImage } from '../components/base/ZoomableImage.js'
 import { closeFilePreview, useFilePreview } from '../services/filePreview.js'
+import { closeHtmlRunner, useHtmlRunner } from '../services/htmlRunner.js'
+import { HtmlRunner } from '../components/markdown/HtmlRunner.js'
 import { showToast } from '../components/base/toastState.js'
 import { SessionErrorBoundary } from '../components/base/SessionErrorBoundary.js'
 import { onUploadNotice } from '../services/attachments.js'
@@ -897,6 +899,11 @@ export const App = () => {
       // 顺序必须按「视觉层级从高到低」：
       // 全屏图片预览 > 设置弹窗 > 侧边栏 > 搜索面板 > 组件内浮层（编辑器 / 附件预览 / 加号面板）。
       // 否则底层的加号面板会先把返回吃掉，导致设置界面关不掉。
+      if (useHtmlRunner.getState().source !== null) {
+        log.info('ui', '返回键：关闭代码运行界面')
+        closeHtmlRunner()
+        return true
+      }
       if (useFilePreview.getState().source !== null) {
         log.info('ui', '返回键：关闭文件预览')
         closeFilePreview()
@@ -1535,6 +1542,7 @@ export const App = () => {
         </div>
       ) : null}
       <FilePreviewMount />
+      <HtmlRunner />
       <Toast />
     </>
   )

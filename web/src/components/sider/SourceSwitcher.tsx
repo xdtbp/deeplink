@@ -22,6 +22,7 @@ import { haptic } from '../../services/haptics.js'
 import { showToast } from '../base/toastState.js'
 import type { SourceInfo } from '../../services/client/types.js'
 import { useDismiss } from '../base/anchored.js'
+import { useTouchClick } from '../../utils/useTouchClick.js'
 import { IconCheckedOutline14, IconChevronRightOutline14, IconEllipsisOutline16, IconRefreshOutline16 } from '../base/icons.js'
 import { useClientUi } from '../../services/client/ui.js'
 import styles from './Sider.module.css'
@@ -345,6 +346,14 @@ export const SourceSwitcher = () => {
     openMenu()
   }
 
+  // 真机触摸/输入法收起时首次点击容易被 WebView 吞掉，触摸抬手直接触发并吞掉合成 click
+  const accountTap = useTouchClick<HTMLButtonElement>(toggle)
+  const openBalanceSheet = () => {
+    close()
+    useClientUi.getState().openBalance(activeSource)
+  }
+  const moreTap = useTouchClick<HTMLButtonElement>(openBalanceSheet)
+
   const open = menuState === 'open'
   const closing = menuState === 'closing'
   const disabled = !canSwitch
@@ -364,7 +373,7 @@ export const SourceSwitcher = () => {
         aria-disabled={disabled}
         disabled={disabled}
         title={disabled ? t('sourceSwitcherDisabled') : undefined}
-        onClick={toggle}
+        {...accountTap}
       >
         <span
           key={`${activeSource}:${cardEpoch}`}
@@ -404,11 +413,7 @@ export const SourceSwitcher = () => {
         className={styles.accountMoreButton}
         aria-label={t('balanceMore')}
         title={t('balanceMore')}
-        onClick={(event) => {
-          event.stopPropagation()
-          close()
-          useClientUi.getState().openBalance(activeSource)
-        }}
+        {...moreTap}
       >
         <IconEllipsisOutline16 />
       </button>

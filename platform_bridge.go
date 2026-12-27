@@ -2201,6 +2201,7 @@ func setupNativePluginEvents() {
 		go s.handleUpdateResume()
 	})
 	native.On("appStop", func(_ []byte) {
+		runtimeBridge.SandboxMicStopAll()
 		// 退到后台时把 Go 堆中空闲页归还系统，避免原生进程常驻占用虚高
 		go debug.FreeOSMemory()
 	})

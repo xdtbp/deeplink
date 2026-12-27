@@ -11,6 +11,9 @@ import { clearNativeWebCache } from '../../services/nativeStorage.js'
 import { exportLocalTokenBundle, importLocalTokenBundle } from '../../services/localTokens.js'
 import { saveBlob } from '../../services/fileDownload.js'
 import { openFilePreview, previewModeForFile, previewSupportedExtensions } from '../../services/filePreview.js'
+import { openHtmlRunner } from '../../services/htmlRunner.js'
+import { HTML_RUNNER_MEMORY_DEMO } from '../../services/htmlRunnerDemo.js'
+import { HTML_RUNNER_CAPABILITIES_DEMO } from '../../services/htmlRunnerCapabilitiesDemo.js'
 import { hasNativeFilePicker, pickFilesNative } from '../../services/nativePicker.js'
 import { useSources } from '../../services/client/sources.js'
 import { useChatStore } from '../../services/chat/store.js'
@@ -192,6 +195,19 @@ export const DeveloperMainPage = () => {
           {perfEnabled ? t('devPerfExit') : t('devPerfOpen')}
         </Button>
       </div>
+
+      <button
+        type="button"
+        className={styles.row}
+        style={{ cursor: 'pointer', textAlign: 'left', color: 'inherit' }}
+        onClick={() => pushSettingsPage({ key: 'dev-html' })}
+      >
+        <div className={styles.rowText}>
+          <div className={styles.label}>{t('devHtmlTitle')}</div>
+          <div className={styles.hint}>{t('devHtmlDesc')}</div>
+        </div>
+        <span className={styles.chevron}>›</span>
+      </button>
 
       <button
         type="button"
@@ -440,6 +456,99 @@ export const DevFilePreviewPage = () => {
           const file = event.target.files?.[0] ?? null
           event.target.value = ''
           handleFile(file)
+        }}
+      />
+    </div>
+  )
+}
+
+/** 加载 HTML 二级页：默认内置高内存占用示例，可编辑或选择本地文件后沙箱运行 */
+export const DevHtmlPage = () => {
+  const t = useTranslate()
+  const inputRef = useRef<HTMLInputElement>(null)
+  const [html, setHtml] = useState(HTML_RUNNER_MEMORY_DEMO)
+  const [busy, setBusy] = useState(false)
+  const memoryHudEnabled = useDeveloper((state) => state.htmlMemoryHudEnabled)
+  const setMemoryHudEnabled = useDeveloper((state) => state.setHtmlMemoryHudEnabled)
+
+  const applyFile = async (file: File | null | undefined) => {
+    if (!file) {
+      return
+    }
+    try {
+      setHtml(await file.text())
+    } catch {
+      showToast({ key: 'fileReadFailed', type: 'error' })
+    }
+  }
+
+  const chooseFile = async () => {
+    if (busy) {
+      return
+    }
+    if (hasNativeFilePicker()) {
+      setBusy(true)
+      try {
+        const files = await pickFilesNative(['html', 'htm'], false)
+        await applyFile(files?.[0] ?? null)
+      } catch {
+        showToast({ key: 'fileReadFailed', type: 'error' })
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
+    inputRef.current?.click()
+  }
+
+  return (
+    <div className={styles.page}>
+      <div className={styles.row}>
+        <div className={styles.rowText}>
+          <div className={styles.label}>{t('devHtmlMemoryHudTitle')}</div>
+          <div className={styles.hint}>{t('devHtmlMemoryHudDesc')}</div>
+        </div>
+        <Switch
+          checked={memoryHudEnabled}
+          label={t('devHtmlMemoryHudTitle')}
+          onChange={() => setMemoryHudEnabled(!memoryHudEnabled)}
+        />
+      </div>
+      <div className={styles.hint}>{t('devHtmlPageHint')}</div>
+      <textarea
+        className={clsx(styles.input, styles.htmlInput)}
+        value={html}
+        spellCheck={false}
+        aria-label={t('devHtmlPageTitle')}
+        onChange={(event) => setHtml(event.target.value)}
+      />
+      <div className={styles.actions}>
+        <Button size="s" disabled={!html.trim()} onClick={() => openHtmlRunner(html)}>
+          {t('devHtmlRun')}
+        </Button>
+        <Button size="s" variant="outlined" disabled={busy} onClick={() => void chooseFile()}>
+          {t('devHtmlChoose')}
+        </Button>
+        <Button size="s" variant="outlined" onClick={() => setHtml(HTML_RUNNER_MEMORY_DEMO)}>
+          {t('devHtmlReset')}
+        </Button>
+        <Button
+          size="s"
+          variant="outlined"
+          onClick={() => setHtml(HTML_RUNNER_CAPABILITIES_DEMO)}
+        >
+          {t('devHtmlDemoCapabilities')}
+        </Button>
+      </div>
+      <input
+        ref={inputRef}
+        type="file"
+        hidden
+        accept=".html,.htm,text/html"
+        onChange={(event) => {
+          const file = event.target.files?.[0] ?? null
+          event.target.value = ''
+          void applyFile(file)
         }}
       />
     </div>
