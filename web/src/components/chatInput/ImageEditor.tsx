@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { clsx } from '../../utils/clsx.js'
 import { createPortal } from 'react-dom'
 import { useTranslate } from '../../i18n/index.js'
 import { pushBackHandler } from '../../services/backStack.js'
@@ -7,6 +8,7 @@ import {
   IconCloseOutline20,
   IconCropOutline20,
   IconRedoOutline20,
+  IconRetakeOutline20,
   IconUndoOutline20,
 } from '../base/icons-extra.js'
 import { getRootZoom, hasStandardZoom } from '../../utils/layoutViewport.js'
@@ -31,17 +33,10 @@ const WIDTHS = { min: 2, max: 40 }
 const PEN_WIDTH = Math.round(WIDTHS.min + (WIDTHS.max - WIDTHS.min) * 0.25)
 /** base 图最长边，控制内存 */
 const MAX_SIDE = 1600
+/** 裁切快照各保存一份不可变底图画布，限制步数避免多张整图常驻内存 */
+const CROP_HISTORY_LIMIT = 6
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
-
-/** 画布深拷贝：裁切历史里存副本，避免后续操作改到快照 */
-const cloneCanvas = (source: HTMLCanvasElement): HTMLCanvasElement => {
-  const copy = document.createElement('canvas')
-  copy.width = source.width
-  copy.height = source.height
-  copy.getContext('2d')?.drawImage(source, 0, 0)
-  return copy
-}
 
 /** 两点之间的最小距离，避免单次移动堆积大量重复点 */
 const farEnough = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y) > 1.2
@@ -77,6 +72,12 @@ export const ImageEditor = ({ file, onDone, onCancel, onRetake }: Props) => {
   useEffect(
     () => () => {
       cancelledRef.current = true
+      baseRef.current = null
+      const visible = canvasRef.current
+      if (visible) {
+        visible.width = 0
+        visible.height = 0
+      }
     },
     []
   )
@@ -187,6 +188,9 @@ export const ImageEditor = ({ file, onDone, onCancel, onRetake }: Props) => {
     const image = new Image()
     setReady(false)
     setLoadFailed(false)
+    setCropHistory([])
+    setCropRedo([])
+    baseRef.current = null
     image.onload = () => {
       if (!cancelled) {
         loadImage(image, image.naturalWidth, image.naturalHeight)
@@ -408,18 +412,18 @@ export const ImageEditor = ({ file, onDone, onCancel, onRetake }: Props) => {
     }
   }
 
-  /** 当前状态快照：撤销/重做裁切时用来记录「另一侧」 */
+  /** 当前状态快照：底图画布从未被修改，直接引用即可，无需整图克隆 */
   const snapshotNow = (): Snapshot | null => {
     const base = baseRef.current
     if (!base) {
       return null
     }
-    return { base: cloneCanvas(base), strokes: [...strokes] }
+    return { base, strokes: [...strokes] }
   }
 
   /** 整体恢复到某个快照：底图、笔画、画布尺寸一起换掉 */
   const restoreSnapshot = (snap: Snapshot) => {
-    baseRef.current = cloneCanvas(snap.base)
+    baseRef.current = snap.base
     const visible = canvasRef.current
     if (visible) {
       visible.width = snap.base.width
@@ -473,7 +477,7 @@ export const ImageEditor = ({ file, onDone, onCancel, onRetake }: Props) => {
     if (!base || !crop) {
       return
     }
-    const before: Snapshot = { base: cloneCanvas(base), strokes: [...strokes] }
+    const before: Snapshot = { base, strokes: [...strokes] }
     const merged = document.createElement('canvas')
     merged.width = base.width
     merged.height = base.height
@@ -507,10 +511,9 @@ export const ImageEditor = ({ file, onDone, onCancel, onRetake }: Props) => {
     // loadImage 同步替换了 baseRef，用裁剪后的底图记 after；裁切会把笔画并进底图，所以 after 没有笔画
     const afterBase = baseRef.current
     if (afterBase) {
-      setCropHistory((stack) => [
-        ...stack,
-        { before, after: { base: cloneCanvas(afterBase), strokes: [] } },
-      ])
+      setCropHistory((stack) =>
+        [...stack, { before, after: { base: afterBase, strokes: [] } }].slice(-CROP_HISTORY_LIMIT)
+      )
       setCropRedo([])
     }
   }
@@ -648,7 +651,7 @@ export const ImageEditor = ({ file, onDone, onCancel, onRetake }: Props) => {
               >
                 {t('cancel')}
               </button>
-              <button type="button" className={styles.confirmButton} onClick={applyCrop}>
+              <button type="button" className={styles.applyButton} onClick={applyCrop}>
                 {t('editorCropApply')}
               </button>
             </>
@@ -657,17 +660,20 @@ export const ImageEditor = ({ file, onDone, onCancel, onRetake }: Props) => {
               {onRetake ? (
                 <button
                   type="button"
-                  className={styles.retakeButton}
+                  className={clsx(styles.iconButton, styles.retakeButton)}
+                  aria-label={t('editorRetake')}
+                  title={t('editorRetake')}
                   disabled={!ready}
                   onClick={onRetake}
                 >
-                  {t('editorRetake')}
+                  <IconRetakeOutline20 />
                 </button>
               ) : null}
               <button
                 type="button"
-                className={styles.confirmButton}
+                className={clsx(styles.iconButton, styles.confirmButton)}
                 aria-label={t('editorConfirm')}
+                title={t('editorConfirm')}
                 disabled={!ready}
                 onClick={handleDone}
               >

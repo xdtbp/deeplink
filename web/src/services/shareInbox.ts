@@ -177,6 +177,7 @@ const processItems = async (items: SharedItem[]) => {
       try {
         bridge()?.releaseSharedFiles?.(JSON.stringify(batches))
       } catch (_error) {
+        // 原生释放失败不影响已读完的分享文件
       }
     }
   }

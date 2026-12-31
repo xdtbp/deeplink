@@ -652,7 +652,13 @@ func (s *localAsrState) Transcribe(wavBase64, modelID, requestID string) {
 			fail(appText("本地模型尚未下载完成，请先在接口设置中下载模型", "Local model is not downloaded yet. Download it in API routing first"))
 			return
 		}
-		raw := stripBase64Space(wavBase64)
+		raw := wavBase64
+		for i := 0; i < len(raw); i++ {
+			if raw[i] <= 0x20 {
+				raw = stripBase64Space(raw)
+				break
+			}
+		}
 		wav, err := base64.StdEncoding.DecodeString(raw)
 		if err != nil {
 			if wav, err = base64.RawStdEncoding.DecodeString(raw); err != nil {
@@ -677,7 +683,7 @@ func (s *localAsrState) Transcribe(wavBase64, modelID, requestID string) {
 		s.mu.Lock()
 		if s.engine == engine {
 			s.stopIdleLocked()
-			s.idleTimer = time.AfterFunc(60*time.Second, func() {
+			s.idleTimer = time.AfterFunc(20*time.Second, func() {
 				s.mu.Lock()
 				eng := s.engine
 				s.engine = nil

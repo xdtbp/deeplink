@@ -1,4 +1,4 @@
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useAnchoredPosition, useDismiss } from './anchored.js'

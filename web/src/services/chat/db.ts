@@ -321,7 +321,10 @@ export type StorageUsage = {
 const collectLocalOnlyFileIds = async (): Promise<Set<string>> => {
   const db = await getDB()
   const keep = new Set<string>()
-  for (const session of await db.getAll('sessions')) {
+  const sessionTx = db.transaction('sessions', 'readonly')
+  let sessionCursor = await sessionTx.store.openCursor()
+  while (sessionCursor) {
+    const session = sessionCursor.value
     for (const message of session.messages) {
       if (message.role !== 'user') {
         continue
@@ -332,42 +335,65 @@ const collectLocalOnlyFileIds = async (): Promise<Set<string>> => {
         }
       }
     }
+    sessionCursor = await sessionCursor.continue()
   }
-  for (const file of await db.getAll('files')) {
-    if (file.localOnly === true) {
-      keep.add(file.id)
+  await sessionTx.done
+  const fileTx = db.transaction('files', 'readonly')
+  let fileCursor = await fileTx.store.openCursor()
+  while (fileCursor) {
+    if (fileCursor.value.localOnly === true) {
+      keep.add(fileCursor.value.id)
     }
+    fileCursor = await fileCursor.continue()
   }
+  await fileTx.done
   return keep
 }
 
 export const estimateStorage = async (): Promise<StorageUsage> => {
   const db = await getDB()
   const encoder = new TextEncoder()
-  const sessions = await db.getAll('sessions')
   let sessionsBytes = 0
-  for (const session of sessions) {
-    sessionsBytes += encoder.encode(JSON.stringify(session)).length
+  let sessionCount = 0
+  const sessionTx = db.transaction('sessions', 'readonly')
+  let sessionCursor = await sessionTx.store.openCursor()
+  while (sessionCursor) {
+    sessionCount += 1
+    sessionsBytes += encoder.encode(JSON.stringify(sessionCursor.value)).length
+    sessionCursor = await sessionCursor.continue()
   }
-  sessionsBytes += encoder.encode(JSON.stringify(await db.getAll('sessionSummaries'))).length
+  await sessionTx.done
+  const summaryTx = db.transaction('sessionSummaries', 'readonly')
+  let summaryCursor = await summaryTx.store.openCursor()
+  while (summaryCursor) {
+    sessionsBytes += encoder.encode(JSON.stringify(summaryCursor.value)).length
+    summaryCursor = await summaryCursor.continue()
+  }
+  await summaryTx.done
 
   const keep = await collectLocalOnlyFileIds()
-  const files = await db.getAll('files')
   let localFiles = 0
   let cachedFiles = 0
-  for (const file of files) {
+  let fileCount = 0
+  const fileTx = db.transaction('files', 'readonly')
+  let fileCursor = await fileTx.store.openCursor()
+  while (fileCursor) {
+    const file = fileCursor.value
+    fileCount += 1
     if (keep.has(file.id)) {
       localFiles += file.blob.size
     } else {
       cachedFiles += file.blob.size
     }
+    fileCursor = await fileCursor.continue()
   }
+  await fileTx.done
   return {
     sessions: sessionsBytes,
     localFiles,
     cachedFiles,
-    sessionCount: sessions.length,
-    fileCount: files.length,
+    sessionCount,
+    fileCount,
   }
 }
 
@@ -375,17 +401,18 @@ export const estimateStorage = async (): Promise<StorageUsage> => {
 export const clearCachedFiles = async (): Promise<{ removed: number; bytes: number }> => {
   const db = await getDB()
   const keep = await collectLocalOnlyFileIds()
-  const files = await db.getAll('files')
   let removed = 0
   let bytes = 0
   const tx = db.transaction('files', 'readwrite')
-  for (const file of files) {
-    if (keep.has(file.id)) {
-      continue
+  let cursor = await tx.store.openCursor()
+  while (cursor) {
+    const file = cursor.value
+    if (!keep.has(file.id)) {
+      removed += 1
+      bytes += file.blob.size
+      await cursor.delete()
     }
-    await tx.store.delete(file.id)
-    removed += 1
-    bytes += file.blob.size
+    cursor = await cursor.continue()
   }
   await tx.done
   return { removed, bytes }
@@ -402,15 +429,27 @@ export const clearLocalOnlyFiles = async (): Promise<{
   if (keep.size === 0) {
     return { removed: 0, bytes: 0, ids: [] }
   }
-  const files = await db.getAll('files')
-  const targets = files.filter((file) => keep.has(file.id))
-  if (targets.length === 0) {
+  const ids = new Set<string>()
+  let bytes = 0
+  const fileTx = db.transaction('files', 'readonly')
+  let fileCursor = await fileTx.store.openCursor()
+  while (fileCursor) {
+    const file = fileCursor.value
+    if (keep.has(file.id)) {
+      ids.add(file.id)
+      bytes += file.blob.size
+    }
+    fileCursor = await fileCursor.continue()
+  }
+  await fileTx.done
+  if (ids.size === 0) {
     return { removed: 0, bytes: 0, ids: [] }
   }
-  const ids = new Set(targets.map((file) => file.id))
-  const sessions = await db.getAll('sessions')
   const changed: Session[] = []
-  for (const session of sessions) {
+  const sessionTx = db.transaction('sessions', 'readonly')
+  let sessionCursor = await sessionTx.store.openCursor()
+  while (sessionCursor) {
+    const session = sessionCursor.value
     let touched = false
     const messages = session.messages.map((message) => {
       if (message.role !== 'user' || message.files.length === 0) {
@@ -426,10 +465,12 @@ export const clearLocalOnlyFiles = async (): Promise<{
     if (touched) {
       changed.push({ ...session, messages })
     }
+    sessionCursor = await sessionCursor.continue()
   }
+  await sessionTx.done
   const tx = db.transaction(['files', 'sessions', 'sessionSummaries'], 'readwrite')
   await Promise.all([
-    ...targets.map((file) => tx.objectStore('files').delete(file.id)),
+    ...[...ids].map((id) => tx.objectStore('files').delete(id)),
     ...changed.map((session) => tx.objectStore('sessions').put(session)),
     ...changed.map((session) =>
       tx.objectStore('sessionSummaries').put(storedSummary(session))
@@ -437,8 +478,8 @@ export const clearLocalOnlyFiles = async (): Promise<{
     tx.done,
   ])
   return {
-    removed: targets.length,
-    bytes: targets.reduce((total, file) => total + file.blob.size, 0),
+    removed: ids.size,
+    bytes,
     ids: [...ids],
   }
 }

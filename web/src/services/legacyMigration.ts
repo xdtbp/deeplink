@@ -144,8 +144,11 @@ const openNewDb = (): Promise<IDBDatabase> =>
           db.createObjectStore(name, { keyPath: 'id' })
         }
       }
+      const tx = request.transaction
       const summaries = db.objectStoreNames.contains('sessionSummaries')
-        ? request.transaction!.objectStore('sessionSummaries')
+        ? tx
+          ? tx.objectStore('sessionSummaries')
+          : db.createObjectStore('sessionSummaries', { keyPath: 'id' })
         : db.createObjectStore('sessionSummaries', { keyPath: 'id' })
       if (!summaries.indexNames.contains('fileIds')) {
         summaries.createIndex('fileIds', 'fileIds', { multiEntry: true })
@@ -237,7 +240,7 @@ const importLocalStorage = async (): Promise<number> => {
     try {
       const entry = JSON.parse(line) as { k?: string; v?: string }
       const key = entry.k ?? ''
-      if (!key.startsWith('chat-demo:')) continue
+      if (!key.startsWith('chat-demo:')) {continue}
       if (localStorage.getItem(key) === null) {
         localStorage.setItem(key, entry.v ?? '')
         count += 1
@@ -289,7 +292,7 @@ const importIndexedDb = async (onProgress?: (ratio: number) => void): Promise<vo
       )
       const fallbackSummaries: RawSummary[] = []
       for (const session of sessionRecords) {
-        if (!session.id || summaryIds.has(session.id)) continue
+        if (!session.id || summaryIds.has(session.id)) {continue}
         fallbackSummaries.push({
           id: session.id,
           title: session.title ?? '',
@@ -307,15 +310,15 @@ const importIndexedDb = async (onProgress?: (ratio: number) => void): Promise<vo
         const sessions = tx.objectStore('sessions')
         const summaries = tx.objectStore('sessionSummaries')
         for (const record of sessionRecords) {
-          if (!record.id) continue
+          if (!record.id) {continue}
           sessions.put(record)
         }
         for (const record of summaryRecords) {
-          if (!record.id) continue
+          if (!record.id) {continue}
           summaries.put(record)
         }
         for (const record of fallbackSummaries) {
-          if (!record.id) continue
+          if (!record.id) {continue}
           summaries.put(record)
         }
       })
@@ -337,15 +340,15 @@ const importIndexedDb = async (onProgress?: (ratio: number) => void): Promise<vo
         for (;;) {
           const index = cursor
           cursor += 1
-          if (index >= fileMetas.length) return
+          if (index >= fileMetas.length) {return}
           const meta = fileMetas[index]
           try {
-            if (!meta.id || !meta.file) continue
+            if (!meta.id || !meta.file) {continue}
             const res = await fetch(
               `${BRIDGE_BASE}/legacy-migration/files/${meta.file}?v=${Date.now()}`,
               { cache: 'no-store' }
             )
-            if (!res.ok) continue
+            if (!res.ok) {continue}
             const raw = await res.blob()
             const blob = meta.mime ? new Blob([raw], { type: meta.mime }) : raw
             blobs.set(meta.id, {
@@ -477,7 +480,6 @@ export const runLegacyWebMigration = async (): Promise<void> => {
       }
     }
   } catch (error) {
-    console.warn('旧版本数据迁移失败', error)
     clearOverlay()
   }
 }

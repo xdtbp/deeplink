@@ -6,6 +6,7 @@ import { classifyApiError, getUploadErrorInfo, isRetryableApiError } from './api
 import type { FilePurpose } from './api/types.js'
 import { ACCEPT_FILE_EXTS } from './uploadExts.js'
 import { archiveOriginal } from './relayFiles.js'
+import { beginKeepAlive, endKeepAlive } from './power.js'
 
 /** 允许上传的扩展名，按扩展名白名单过滤，清单见 uploadExts.ts */
 export const ACCEPTED_EXTS = ACCEPT_FILE_EXTS
@@ -167,6 +168,17 @@ const pending = new Map<string, { promise: Promise<string>; controller: AbortCon
 
 /** 附件 → 中继归档 id（进程内缓存，写进消息后即可不再需要） */
 const archivedStorageIds = new Map<string, string>()
+const ARCHIVED_ID_LIMIT = 256
+
+const rememberArchivedId = (id: string, storageId: string) => {
+  if (!archivedStorageIds.has(id) && archivedStorageIds.size >= ARCHIVED_ID_LIMIT) {
+    const oldest = archivedStorageIds.keys().next().value
+    if (oldest !== undefined) {
+      archivedStorageIds.delete(oldest)
+    }
+  }
+  archivedStorageIds.set(id, storageId)
+}
 
 /** 取某个附件的中继归档 id；没有归档（未配置中继/归档失败）返回 null */
 export const getArchivedStorageId = (id: string): string | null => archivedStorageIds.get(id) ?? null
@@ -185,22 +197,25 @@ export const uploadAttachment = (
   }
   const controller = new AbortController()
   setTask(id, { status: 'uploading' })
+  beginKeepAlive('upload')
   const promise = enqueueUpload(apiKey, blob, name, isImage, controller.signal)
     .then((serverId) => {
       setTask(id, { status: 'done', serverId })
       // 上传成功后把原件归档到中继：失败或无响应只降级，不阻塞发送
+      beginKeepAlive('upload')
       void archiveOriginal(blob, name)
         .then((storageId) => {
           if (!storageId) {
             return
           }
-          archivedStorageIds.set(id, storageId)
+          rememberArchivedId(id, storageId)
           const current = useUploads.getState().tasks[id]
           if (current?.status === 'done') {
             setTask(id, { ...current, storageId })
           }
         })
         .catch(() => undefined)
+        .finally(() => endKeepAlive())
       return serverId
     })
     .catch((error: unknown) => {
@@ -220,6 +235,7 @@ export const uploadAttachment = (
       throw error
     })
     .finally(() => {
+      endKeepAlive()
       if (pending.get(id)?.controller === controller) {
         pending.delete(id)
       }
@@ -241,6 +257,7 @@ export const uploadImageForProOcr = (
   }
   const controller = new AbortController()
   setTask(id, { status: 'uploading' })
+  beginKeepAlive('upload')
   const promise = (async () => {
     const imageFile = blob instanceof File ? blob : new File([blob], name, { type: blob.type || 'image/png' })
     const text = await ocrImage(apiKey, imageFile, controller.signal)
@@ -264,6 +281,7 @@ export const uploadImageForProOcr = (
       throw error
     })
     .finally(() => {
+      endKeepAlive()
       if (pending.get(id)?.controller === controller) {
         pending.delete(id)
       }

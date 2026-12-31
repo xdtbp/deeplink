@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react'
 import { createPortal } from 'react-dom'
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { useTranslate } from '../../i18n/index.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { pushBackHandler } from '../../services/backStack.js'

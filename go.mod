@@ -3,7 +3,7 @@ module github.com/xdtbp/deeplink-mygo
 go 1.27.3
 
 require (
-	github.com/egoist/mygo v1.0.0-beta.14
+	github.com/egoist/mygo v1.0.0-beta.19
 	github.com/gen2brain/folio v0.0.0
 	github.com/go-fast-docs/go-fast-core v0.15.0
 	github.com/go-fast-docs/go-fast-msbin v0.0.0

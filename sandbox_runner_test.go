@@ -9,7 +9,7 @@ import (
 
 func TestRunnerSandboxDocumentLifecycle(t *testing.T) {
 	html := "<!doctype html><html><body><p>sandbox</p></body></html>"
-	id := runnerPrepareDocument(html)
+	id := runnerPrepareDocument([]byte(html))
 	if id == "" {
 		t.Fatal("runnerPrepareDocument returned empty id")
 	}

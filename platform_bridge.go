@@ -193,7 +193,15 @@ func (s *runtimeBridgeState) AppMygoVersion() string {
 			}
 		}
 	}
-	return "v1.0.0-beta.14"
+	return "v1.0.0-beta.19"
+}
+
+func (s *runtimeBridgeState) AppWebviewVersion() string {
+	var version string
+	if err := dsnative.Call(context.Background(), "webviewVersion", map[string]any{}, &version); err != nil {
+		return ""
+	}
+	return version
 }
 
 func (s *runtimeBridgeState) AppSaveLog(name, b64 string) bool {
@@ -765,14 +773,18 @@ func (s *runtimeBridgeState) ThemeSetTextZoom(percent int) bool {
 	return true
 }
 
-func (s *runtimeBridgeState) PowerBegin() bool {
-	if err := dsnative.Call(context.Background(), "wakeBegin", map[string]any{}, nil); err == nil {
+func (s *runtimeBridgeState) PowerBegin(reason string) bool {
+	if err := dsnative.Call(context.Background(), "wakeBegin", map[string]any{"reason": reason}, nil); err == nil {
 		return true
 	}
 	s.mu.Lock()
 	if s.keepAwakeRelease == nil {
-		rel := mygo.Power.KeepAwake("streaming", false)
-		s.keepAwakeRelease = rel
+		keepAwake := mygo.Power.KeepAwake("streaming", false)
+		keepRunning := mygo.Power.KeepRunning("DeepLink background task")
+		s.keepAwakeRelease = func() {
+			keepAwake()
+			keepRunning()
+		}
 	}
 	s.mu.Unlock()
 	return true
@@ -780,6 +792,18 @@ func (s *runtimeBridgeState) PowerBegin() bool {
 
 func (s *runtimeBridgeState) PowerEnd() bool {
 	_ = dsnative.Call(context.Background(), "wakeEnd", map[string]any{}, nil)
+	s.mu.Lock()
+	rel := s.keepAwakeRelease
+	s.keepAwakeRelease = nil
+	s.mu.Unlock()
+	if rel != nil {
+		rel()
+	}
+	return true
+}
+
+func (s *runtimeBridgeState) PowerStopAll() bool {
+	_ = dsnative.Call(context.Background(), "wakeStopAll", map[string]any{}, nil)
 	s.mu.Lock()
 	rel := s.keepAwakeRelease
 	s.keepAwakeRelease = nil
@@ -2084,6 +2108,20 @@ func (s *runtimeBridgeState) MediaPhotoData(id string) string {
 		return ""
 	}
 	return out.DataURI
+}
+
+func (s *runtimeBridgeState) MediaPhotoFile(id string) string {
+	var out struct {
+		URL  string `json:"url"`
+		Name string `json:"name"`
+		Mime string `json:"mime"`
+		Size int64  `json:"size"`
+	}
+	if err := dsnative.Call(context.Background(), "photoFile", map[string]any{"id": id}, &out); err != nil {
+		return ""
+	}
+	raw, _ := json.Marshal(out)
+	return string(raw)
 }
 
 /* ---------- JSON 字符串返回辅助 ---------- */

@@ -6,9 +6,18 @@ import { bind, event } from "mygo-runtime";
 
 export const NativeBridge = {
   applyTheme: bind<[string, number, string, boolean], boolean>("NativeBridge.ApplyTheme", (epoch: string, seq: number, background: string, dark: boolean) => [epoch, seq, background, dark]),
+  fileAbortAlbum: bind<[], boolean>("NativeBridge.FileAbortAlbum", () => []),
+  fileAbortSave: bind<[], boolean>("NativeBridge.FileAbortSave", () => []),
+  fileAppendAlbum: bind<[string], boolean>("NativeBridge.FileAppendAlbum", (base64Data: string) => [base64Data]),
+  fileAppendSave: bind<[string], boolean>("NativeBridge.FileAppendSave", (base64Data: string) => [base64Data]),
+  fileBeginAlbum: bind<[string, string], boolean>("NativeBridge.FileBeginAlbum", (name: string, mime: string) => [name, mime]),
+  fileBeginSave: bind<[string, string], boolean>("NativeBridge.FileBeginSave", (name: string, mime: string) => [name, mime]),
+  fileEndAlbum: bind<[], boolean>("NativeBridge.FileEndAlbum", () => []),
+  fileEndSave: bind<[], boolean>("NativeBridge.FileEndSave", () => []),
   haptic: bind<[], boolean>("NativeBridge.Haptic", () => []),
   listRecentPhotos: bind<[number], string>("NativeBridge.ListRecentPhotos", (limit: number) => [limit]),
   photoData: bind<[string], string>("NativeBridge.PhotoData", (id: string) => [id]),
+  photoFile: bind<[string], string>("NativeBridge.PhotoFile", (id: string) => [id]),
   photoPreview: bind<[string, number], string>("NativeBridge.PhotoPreview", (id: string, size: number) => [id, size]),
   setComposerInputActive: bind<[string, number, boolean], boolean>("NativeBridge.SetComposerInputActive", (epoch: string, seq: number, active: boolean) => [epoch, seq, active]),
   setComposerNewlineAction: bind<[string, number, boolean, boolean], boolean>("NativeBridge.SetComposerNewlineAction", (epoch: string, seq: number, enabled: boolean, focused: boolean) => [epoch, seq, enabled, focused]),

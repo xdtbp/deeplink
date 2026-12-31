@@ -200,10 +200,11 @@ const initialThinkingDisplay = (): ThinkingDisplay => {
   return 'latest'
 }
 
-/** 界面元素显示：未保存过的项默认全部显示 */
+/** 界面元素显示：主界面右上角设置默认隐藏，其余默认显示 */
+const UI_ELEMENTS_VERSION = 2
 const initialUiElements = (): UiElements => {
   const defaults = Object.fromEntries(
-    UI_ELEMENT_KEYS.map((key) => [key, true])
+    UI_ELEMENT_KEYS.map((key) => [key, key !== 'mainSettings'])
   ) as UiElements
   try {
     const parsed = JSON.parse(read(KEYS.uiElements) ?? 'null') as unknown
@@ -215,6 +216,11 @@ const initialUiElements = (): UiElements => {
       if (typeof source[key] === 'boolean') {
         defaults[key] = source[key] as boolean
       }
+    }
+    // 旧版本默认展示设置入口；升级后默认隐藏一次，之后以用户手动开启为准
+    if (source.v !== UI_ELEMENTS_VERSION) {
+      defaults.mainSettings = false
+      write(KEYS.uiElements, JSON.stringify({ ...defaults, v: UI_ELEMENTS_VERSION }))
     }
     return defaults
   } catch {
@@ -583,7 +589,7 @@ export const setKeyCustomizationEnabled = (enabled: boolean) => {
 
 export const setUiElementVisible = (key: UiElementKey, visible: boolean) => {
   const next = { ...useSettings.getState().uiElements, [key]: visible }
-  write(KEYS.uiElements, JSON.stringify(next))
+  write(KEYS.uiElements, JSON.stringify({ ...next, v: UI_ELEMENTS_VERSION }))
   useSettings.setState({ uiElements: next })
 }
 

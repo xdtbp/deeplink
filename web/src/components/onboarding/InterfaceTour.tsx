@@ -213,16 +213,6 @@ export const InterfaceTour = () => {
         },
       },
       {
-        key: 'guide',
-        target: '[data-tour="guide"]',
-        title: 'tourGuideSettingTitle',
-        body: 'tourGuideSettingBody',
-        before: () => {
-          hideSider()
-          openSettings('general')
-        },
-      },
-      {
         key: 'routes',
         target: '[data-tour="routes"]',
         title: 'tourRoutesTitle',
@@ -272,17 +262,6 @@ export const InterfaceTour = () => {
           hideSider()
           openSettings('data')
           pushSettingsPage({ key: 'sync-attach' })
-        },
-      },
-      {
-        key: 'replay',
-        target: '[data-tour="guide-replay"]',
-        title: 'tourGuideTitle',
-        body: 'tourGuideBody',
-        before: () => {
-          hideSider()
-          openSettings('general')
-          pushSettingsPage({ key: 'guide' })
         },
       },
     ]
@@ -377,7 +356,7 @@ export const InterfaceTour = () => {
         window.clearTimeout(timer)
       }
     }
-  }, [step])
+  }, [step, index])
 
   const finish = () => {
     closeSettings()

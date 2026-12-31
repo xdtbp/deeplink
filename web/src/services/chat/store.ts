@@ -406,6 +406,8 @@ export const bindChatPersistence = () => {
   const onVisibilityChange = () => {
     if (document.visibilityState === 'hidden') {
       save()
+      // 退到后台时只保留当前会话，其余详情缓存释放，前台切回时再按需从本地库读取
+      evictSessionCache(1)
     }
   }
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -795,25 +797,42 @@ export const refreshSessionFromRemote = (id: string, delay = 300) => {
   if (existing) {
     window.clearTimeout(existing)
   }
+  const epoch = historyEpoch
   refreshTimers.set(
     id,
     window.setTimeout(() => {
       refreshTimers.delete(id)
       void (async () => {
-        if (get().importingHistory || getStreamController(id) || unsavedSessions.has(id)) {
+        if (
+          epoch !== historyEpoch ||
+          deletingSessions.has(id) ||
+          get().importingHistory ||
+          getStreamController(id) ||
+          unsavedSessions.has(id)
+        ) {
           return
         }
         const remote = await fetchRemoteSession(id)
-        if (!remote || getStreamController(id) || get().importingHistory) {
+        if (
+          !remote ||
+          epoch !== historyEpoch ||
+          deletingSessions.has(id) ||
+          getStreamController(id) ||
+          get().importingHistory
+        ) {
           return
         }
         const current = get().sessions.find((item) => item.id === id)
-        if (current && remote.updatedAt < current.updatedAt) {
+        // 拉取期间会话可能已被删除/清空，不能把已删除会话写回数据库
+        if (!current) {
+          return
+        }
+        if (remote.updatedAt < current.updatedAt) {
           // 拉取期间本地又更新了，别用旧内容覆盖
           return
         }
-        const title = current?.title || remote.title
-        const pinned = current?.pinned ?? remote.pinned
+        const title = current.title || remote.title
+        const pinned = current.pinned ?? remote.pinned
         const next: Session = { ...remote, title, pinned }
         await db.saveSession(next)
         set((state) => {
@@ -982,6 +1001,12 @@ const pruneChatCache = (keep: (session: Session) => boolean) => {
       sessionAccess.delete(id)
     }
   }
+  for (const [id, timer] of refreshTimers) {
+    if (!keepIds.has(id)) {
+      window.clearTimeout(timer)
+      refreshTimers.delete(id)
+    }
+  }
   set({
     sessionCache: Object.fromEntries(
       Object.entries(state.sessionCache).filter(([id]) => keepIds.has(id))
@@ -1047,6 +1072,9 @@ export const clearLocalChatMemory = () => {
   sessionAccess.clear()
   unsavedSessions.clear()
   pendingFiles.clear()
+  for (const timer of refreshTimers.values()) {
+    window.clearTimeout(timer)
+  }
   refreshTimers.clear()
   streamFlushes.clear()
   titleRequests.clear()
@@ -1174,15 +1202,17 @@ const migrateRemoteSession = (oldId: string, newId: string) => {
   })
   set((state) => {
     const session = state.sessionCache[oldId]
-    const cache = { ...state.sessionCache }
+    const cache = Object.fromEntries(
+      Object.entries(state.sessionCache).filter(([id]) => id !== oldId)
+    )
     if (session) {
-      delete cache[oldId]
       cache[newId] = { ...session, id: newId }
     }
-    const streaming = { ...state.streaming }
-    const controller = streaming[oldId]
+    const streaming = Object.fromEntries(
+      Object.entries(state.streaming).filter(([id]) => id !== oldId)
+    )
+    const controller = state.streaming[oldId]
     if (controller) {
-      delete streaming[oldId]
       streaming[newId] = controller
     }
     return {
@@ -1731,6 +1761,7 @@ const createReplyStream = (sessionId: string, initial: AssistantMessage) => {
   let currentId = sessionId
   let reply = initial
   let frame = 0
+  let frameIsTimer = false
   // DS 账号的官方流经常按字符推送；先攒到一帧再合并，避免每个字符都复制一遍 blocks
   const pendingParts: { kind: 'text' | 'thinking'; text: string }[] = []
   set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
@@ -1743,17 +1774,43 @@ const createReplyStream = (sessionId: string, initial: AssistantMessage) => {
       reply = appendReplyPart(reply, part.kind, part.text)
     }
   }
-  const flush = () => {
-    cancelAnimationFrame(frame)
+  const cancelScheduled = () => {
+    if (!frame) {
+      return
+    }
+    if (frameIsTimer) {
+      window.clearTimeout(frame)
+    } else {
+      cancelAnimationFrame(frame)
+    }
     frame = 0
+  }
+  const flush = () => {
+    cancelScheduled()
     applyPending()
     updateReply(currentId, reply)
   }
+  // 退到后台后 requestAnimationFrame 可能暂停；改用定时器继续刷新与落盘
   const schedule = () => {
-    if (!frame) {
+    if (frame) {
+      return
+    }
+    if (document.visibilityState === 'hidden') {
+      frameIsTimer = true
+      frame = window.setTimeout(flush, 40)
+    } else {
+      frameIsTimer = false
       frame = requestAnimationFrame(flush)
     }
   }
+  const onVisibilityChange = () => {
+    if (document.visibilityState === 'hidden' && frame && !frameIsTimer) {
+      cancelAnimationFrame(frame)
+      frame = 0
+      schedule()
+    }
+  }
+  document.addEventListener('visibilitychange', onVisibilityChange)
   let flushedFirst = false
   /** 新会话拿到服务端 id 后，后续增量继续写到真实 id 上 */
   const migrate = (nextId?: string) => {
@@ -1877,15 +1934,13 @@ const createReplyStream = (sessionId: string, initial: AssistantMessage) => {
       return
     }
     disposed = true
-    if (frame) {
-      cancelAnimationFrame(frame)
-      frame = 0
-    }
-    set((state) => {
-      const streaming = { ...state.streaming }
-      delete streaming[currentId]
-      return { streaming }
-    })
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+    cancelScheduled()
+    set((state) => ({
+      streaming: Object.fromEntries(
+        Object.entries(state.streaming).filter(([id]) => id !== currentId)
+      ),
+    }))
     endStreamKeepAlive()
   }
 
@@ -2007,9 +2062,7 @@ const streamRemoteReply = async (
     }
     refreshRemoteList(source)
   } catch (error) {
-    if (!isDsSource(source)) {
-      pendingRemoteNewSessions.delete(stream.id())
-    }
+    pendingRemoteNewSessions.delete(stream.id())
     refreshRemoteList(source)
     stream.fail(error, '远端发送失败')
   } finally {
@@ -2083,6 +2136,7 @@ const streamNativeDsReply = async (
     void refreshDsSessionFromOfficial(source, id)
     refreshRemoteList(source)
   } catch (error) {
+    pendingRemoteNewSessions.delete(stream.id())
     refreshRemoteList(source)
     stream.fail(error, 'DS 网页发送失败')
   } finally {
@@ -2349,7 +2403,7 @@ const streamNativeRegenerate = async (
       // 即使流失败也回源：官方可能已经生成成功，只是连接中断；
       // 但用户主动停止时不能回源，否则会把已停止的回答替换成官方继续生成后的完整内容。
       void refreshDsSessionAfterRegenerate(source, sessionId, chatMessageId, initial.id).then((ok) => {
-        if (!ok) removeFailedReply(sessionId, initial.id)
+        if (!ok) {removeFailedReply(sessionId, initial.id)}
       })
     }
   }
@@ -2453,41 +2507,41 @@ const streamRemoteRegenerate = async (
     }
   } finally {
     stream.dispose()
-    if (limited || stream.controller.signal.aborted) {
-      return
-    }
-    // 失败也回源一次：官方/服务端可能已完成，只是流中断；
-    // 用户主动停止时跳过快照刷新，避免停止结果被完整输出覆盖。
-    if (isDsSource(source)) {
-      void refreshDsSessionAfterRegenerate(source, sessionId, initial.remoteMessageId ?? '', initial.id).then((ok) => {
-        if (!ok) removeFailedReply(sessionId, initial.id)
-      })
-    } else {
-      const epoch = historyEpoch
-      void (async () => {
-        try {
-          const updated = await fetchClientSession(source, sessionId)
-          if (
-            epoch !== historyEpoch ||
-            activeSourceId() !== source ||
-            getStreamController(sessionId) ||
-            deletingSessions.has(sessionId)
-          ) {
-            return
-          }
-          const latest = getSession(sessionId)
-          if (!latest || !latest.messages.some((message) => message.id === initial.id)) {
-            return
-          }
-          replaceRemoteSession(updated)
-        } catch {
-          // 同步失败不影响已显示的新回答
+  }
+  if (limited || stream.controller.signal.aborted) {
+    return
+  }
+  // 失败也回源一次：官方/服务端可能已完成，只是流中断；
+  // 用户主动停止时跳过快照刷新，避免停止结果被完整输出覆盖。
+  if (isDsSource(source)) {
+    void refreshDsSessionAfterRegenerate(source, sessionId, initial.remoteMessageId ?? '', initial.id).then((ok) => {
+      if (!ok) {removeFailedReply(sessionId, initial.id)}
+    })
+  } else {
+    const epoch = historyEpoch
+    void (async () => {
+      try {
+        const updated = await fetchClientSession(source, sessionId)
+        if (
+          epoch !== historyEpoch ||
+          activeSourceId() !== source ||
+          getStreamController(sessionId) ||
+          deletingSessions.has(sessionId)
+        ) {
+          return
         }
-        if (epoch === historyEpoch && !getStreamController(sessionId)) {
-          removeFailedReply(sessionId, initial.id)
+        const latest = getSession(sessionId)
+        if (!latest || !latest.messages.some((message) => message.id === initial.id)) {
+          return
         }
-      })()
-    }
+        replaceRemoteSession(updated)
+      } catch {
+        // 同步失败不影响已显示的新回答
+      }
+      if (epoch === historyEpoch && !getStreamController(sessionId)) {
+        removeFailedReply(sessionId, initial.id)
+      }
+    })()
   }
 }
 
@@ -2606,9 +2660,9 @@ type VersionPrefs = Record<string, Record<string, string>>
 const loadVersionPrefs = (): VersionPrefs => {
   try {
     const raw = localStorage.getItem(REMOTE_VERSION_PREFS_KEY)
-    if (!raw) return {}
+    if (!raw) {return {}}
     const parsed = JSON.parse(raw) as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {return {}}
     return parsed as VersionPrefs
   } catch {
     return {}
@@ -2626,12 +2680,10 @@ const saveVersionPrefs = (prefs: VersionPrefs) => {
 const setVersionPref = (sessionId: string, questionKey: string, versionId: string | null) => {
   const prefs = loadVersionPrefs()
   const sessionPrefs = { ...(prefs[sessionId] ?? {}) }
-  if (versionId) {
-    sessionPrefs[questionKey] = versionId
-  } else {
-    delete sessionPrefs[questionKey]
-  }
-  prefs[sessionId] = sessionPrefs
+  const nextSessionPrefs = versionId
+    ? { ...sessionPrefs, [questionKey]: versionId }
+    : Object.fromEntries(Object.entries(sessionPrefs).filter(([key]) => key !== questionKey))
+  prefs[sessionId] = nextSessionPrefs
   saveVersionPrefs(prefs)
 }
 
@@ -2898,6 +2950,9 @@ const prepareFiles = async (
   signal: AbortSignal,
   proMode = false
 ) => {
+  if (signal.aborted) {
+    throw signal.reason ?? new DOMException('Aborted', 'AbortError')
+  }
   const epoch = historyEpoch
   // 服务端判定 file_id 失效时会清掉会话里的 serverId，先用最新消息替换请求快照，
   // 否则快照里仍是旧 id，补传会直接复用它。

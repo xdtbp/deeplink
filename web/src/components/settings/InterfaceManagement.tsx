@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { useTranslate } from '../../i18n/index.js'
 import { useSettings } from '../../services/settings.js'
 import { useSources } from '../../services/client/sources.js'

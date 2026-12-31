@@ -53,6 +53,9 @@ const PreviewPage = memo(function PreviewPage({
     const observer = new IntersectionObserver(
       (entries) => {
         const on = entries.some((entry) => entry.isIntersecting)
+        if (on) {
+          setFailed(false)
+        }
         setVisible(on)
       },
       { root, rootMargin: '1000px 0px' }
@@ -72,6 +75,12 @@ const PreviewPage = memo(function PreviewPage({
 
   const baseSrc = `${bridgeBase()}/preview/page?id=${encodeURIComponent(id)}&page=${index}`
   const src = `${baseSrc}&w=${renderWidth}`
+
+  useEffect(() => {
+    if (!visible) {
+      setSvg('')
+    }
+  }, [visible])
 
   useEffect(() => {
     if (!vector || !visible) {

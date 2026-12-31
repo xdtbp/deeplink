@@ -342,10 +342,10 @@ const installBlob = () => {
   })
   if (typeof ReadableStream === 'function') {
     define(proto, 'stream', function (this: Blob) {
-      const blob = this
+      const pending = read(this, 'buffer')
       return new ReadableStream<Uint8Array>({
         start(controller) {
-          read(blob, 'buffer')
+          pending
             .then((value) => {
               controller.enqueue(new Uint8Array(value as ArrayBuffer))
               controller.close()

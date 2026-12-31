@@ -94,7 +94,11 @@ func dsRequestJSON(target, method string, headers map[string]string, body any) (
 		return nil, &dsHTTPError{status: resp.StatusCode}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		text := strings.TrimSpace(string(raw))
+		head := raw
+		if len(head) > 512 {
+			head = head[:512]
+		}
+		text := strings.TrimSpace(string(head))
 		if len(text) > 160 {
 			text = truncateRunes(text, 160)
 		}
@@ -695,7 +699,18 @@ func (s *accountStore) DsUsage(accountID, requestID string) {
 		dayStart := dsStartOfTodaySeconds()
 		cacheKey := fmt.Sprintf("%s:%.0f", accountID, dayStart)
 		dsUsageCache.mu.Lock()
-		if entry, ok := dsUsageCache.m[cacheKey]; ok && time.Now().UnixMilli()-entry.at < 60_000 {
+		nowMs := time.Now().UnixMilli()
+		for key, entry := range dsUsageCache.m {
+			if nowMs-entry.at > 5*60_000 {
+				delete(dsUsageCache.m, key)
+			}
+		}
+		if len(dsUsageCache.m) > 32 {
+			for key := range dsUsageCache.m {
+				delete(dsUsageCache.m, key)
+			}
+		}
+		if entry, ok := dsUsageCache.m[cacheKey]; ok && nowMs-entry.at < 60_000 {
 			out := make(map[string]any, len(entry.out)+1)
 			for k, v := range entry.out {
 				out[k] = v

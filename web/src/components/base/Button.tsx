@@ -1,4 +1,4 @@
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import type { ButtonHTMLAttributes } from 'react'
 import styles from './Button.module.css'
 

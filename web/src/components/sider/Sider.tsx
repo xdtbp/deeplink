@@ -1,4 +1,4 @@
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
@@ -870,12 +870,14 @@ export const Sider = memo(function Sider({
     setPendingReveal(id)
   }
 
+  const locateActiveRef = useRef(locateActive)
+  locateActiveRef.current = locateActive
   // 搜索结果 / 跳转消息后，侧边栏也同步定位到当前会话
   useEffect(() => {
     if (!activeRowId) {
       return
     }
-    const timer = window.setTimeout(locateActive, 180)
+    const timer = window.setTimeout(() => locateActiveRef.current(), 180)
     return () => window.clearTimeout(timer)
   }, [activeRowId])
 

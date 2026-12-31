@@ -191,6 +191,9 @@ export const compressImage = async (blob: Blob, settings: CompressSettings | nul
   const sourceWidth = 'width' in bitmap ? bitmap.width : 0
   const sourceHeight = 'height' in bitmap ? bitmap.height : 0
   if (!sourceWidth || !sourceHeight) {
+    if (bitmap instanceof ImageBitmap) {
+      bitmap.close()
+    }
     return blob
   }
 
@@ -202,6 +205,9 @@ export const compressImage = async (blob: Blob, settings: CompressSettings | nul
   canvas.height = height
   const context = canvas.getContext('2d')
   if (!context) {
+    if (bitmap instanceof ImageBitmap) {
+      bitmap.close()
+    }
     return blob
   }
   context.drawImage(bitmap as CanvasImageSource, 0, 0, width, height)
@@ -220,6 +226,8 @@ export const compressImage = async (blob: Blob, settings: CompressSettings | nul
       mime === 'image/png' ? undefined : Math.min(1, Math.max(0.05, settings.quality / 100))
     )
   })
+  canvas.width = 0
+  canvas.height = 0
   if (bitmap instanceof ImageBitmap) {
     bitmap.close()
   }

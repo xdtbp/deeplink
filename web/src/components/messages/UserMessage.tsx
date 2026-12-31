@@ -1,6 +1,6 @@
 import { useTranslate } from '../../i18n/index.js'
 import { showToast } from '../base/toastState.js'
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { memo, useLayoutEffect, useRef, useState } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
 import { IconEditOutline16 } from '../base/icons.js'
@@ -73,7 +73,10 @@ export const UserMessage = memo(function UserMessage({
   }
 
   return (
-    <div className={clsx(styles.container, isFirst && styles.isFirst)} data-message-id={message.id}>
+    <div
+      className={clsx(styles.container, isFirst && styles.isFirst)}
+      data-ds-keep-mounted={editing ? '' : undefined}
+    >
       {message.files.length > 0 ? (
         <div
           className={clsx(

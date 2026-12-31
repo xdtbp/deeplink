@@ -1,4 +1,5 @@
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
+import appIcon from '../../assets/app-icon.png'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   IconCopyOutline16,
@@ -114,8 +115,6 @@ import {
   IconSettingMargin,
   IconSettingAccounts,
   IconSettingRoute,
-  IconSettingGuide,
-  IconSettingTour,
   IconSettingStorage,
   IconSettingModel,
   IconSettingMoon,
@@ -129,9 +128,7 @@ import {
   IconSettingWallet,
 } from './settingsIcons.js'
 import {
-  closeAbout,
   closeSettings,
-  openAbout,
   popSettingsPage,
   pushSettingsPage,
   setSettingsSection,
@@ -339,7 +336,6 @@ const SettingsContent = () => {
                 <ProfileSetting onOpen={() => pushSettingsPage({ key: 'profile' })} />
               )}
               <RoutesSetting onOpen={() => pushSettingsPage({ key: 'routes' })} />
-              <GuideSetting onOpen={() => pushSettingsPage({ key: 'guide' })} />
               <AboutSetting />
               <DeveloperSetting />
             </>
@@ -389,6 +385,7 @@ const SettingsContent = () => {
                 icon={<IconSettingStorage />}
                 label={t('settingsStorageUsage')}
                 status={null}
+                description={t('settingsStorageUsageDesc')}
                 action={<SubPageLink />}
                 onClick={() => pushSettingsPage({ key: 'storage' })}
               />
@@ -619,16 +616,16 @@ const SettingsContent = () => {
                 </SubPage>
               )
             }
-            if (page.key === 'guide') {
+            if (page.key === 'about') {
               return (
                 <SubPage
-                  key="guide"
-                  title={t('settingsGuide')}
+                  key="about"
+                  title={t('settingsAbout')}
                   onBack={popSettingsPage}
                   closing={closing}
                   zIndex={zIndex}
                 >
-                  <GuideActions />
+                  <AboutPage />
                 </SubPage>
               )
             }
@@ -830,6 +827,7 @@ const ThemeSetting = () => {
   const themePreference = useSettings((state) => state.themePreference)
   const desktopMode = useSettings((state) => state.desktopMode)
   const tabletUiScale = useSettings((state) => state.tabletUiScale)
+  const fontScale = useSettings((state) => state.fontScale)
   const label = t('settingsDarkMode')
   const groupRef = useRef<HTMLDivElement>(null)
   const [indicator, setIndicator] = useState<{ left: number; width: number } | null>(null)
@@ -864,6 +862,27 @@ const ThemeSetting = () => {
       window.removeEventListener('orientationchange', measure)
     }
   }, [themePreference, t, desktopMode, tabletUiScale])
+  // 大字体下分段控件太宽，改用普通下拉列表，避免挤压标题或溢出
+  if (fontScale >= 1.3) {
+    return (
+      <SettingCell
+        icon={<IconSettingMoon />}
+        label={label}
+        status={null}
+        action={
+          <Select
+            ariaLabel={label}
+            value={themePreference}
+            options={themeOptions.map((option) => ({
+              value: option.value,
+              label: t(option.label),
+            }))}
+            onChange={setThemePreference}
+          />
+        }
+      />
+    )
+  }
   return (
     <SettingCell
       icon={<IconSettingMoon />}
@@ -1361,25 +1380,19 @@ const DEV_AVATAR = `https://github.com/${GITHUB_OWNER}.png`
 type UpdateState = 'idle' | 'checking' | 'latest' | 'available' | 'error'
 
 /** WebView 调试：默认关闭，开启前必须确认风险 */
-/** 关于软件：通用设置最底部，弹窗展示开发者、项目、版本与免责声明，可检查更新 */
+/** 关于软件：通用设置入口，点击进入二级页面 */
 const AboutSetting = () => {
   const t = useTranslate()
-  const aboutOpen = useSettingsDialog((state) => state.aboutOpen)
   return (
-    <>
-      <SettingCell
-        icon={<IconSettingInfo />}
-        label={t('settingsAbout')}
-        dataTour="about"
-        status={null}
-        action={
-          <Button variant="outlined" size="m" className={styles.cellButton} onClick={openAbout}>
-            {t('about')}
-          </Button>
-        }
-      />
-      {aboutOpen ? <AboutDialog onClose={closeAbout} /> : null}
-    </>
+    <SettingCell
+      icon={<IconSettingInfo />}
+      label={t('settingsAbout')}
+      dataTour="about"
+      status={null}
+      description={t('settingsAboutDesc')}
+      action={<SubPageLink />}
+      onClick={() => pushSettingsPage({ key: 'about' })}
+    />
   )
 }
 
@@ -1401,20 +1414,47 @@ const DeveloperSetting = () => {
   )
 }
 
-const AboutDialog = ({ onClose }: { onClose: () => void }) => {
+const readWebviewVersion = (): string => {
+  try {
+    const bridge = (
+      window as unknown as { AndroidApp?: { webviewVersion?: () => string } }
+    ).AndroidApp
+    const value = bridge?.webviewVersion?.()
+    if (value) {
+      return String(value)
+    }
+  } catch {
+    // ignore
+  }
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
+  const match = /(?:Edg|Chrome)\/([\d.]+)/.exec(ua)
+  return match ? match[1] : '—'
+}
+
+const readMygoVersion = (): string => {
+  try {
+    const bridge = (window as unknown as { AndroidApp?: { mygoVersion?: () => string } }).AndroidApp
+    const value = bridge?.mygoVersion?.()
+    return value ? String(value) : '—'
+  } catch {
+    return '—'
+  }
+}
+
+/** 关于软件二级页面：软件/框架/WebView 版本、作者、项目链接、更新与日志导出 */
+const AboutPage = () => {
   const t = useTranslate()
   const [update, setUpdate] = useState<UpdateState>('idle')
   const [latestVersion, setLatestVersion] = useState('')
-  // 两个下载入口：Gitee 在前（国内可达），GitHub 兜底；未检查前指向各自首页
   const [downloads, setDownloads] = useState<UpdateLink[]>([
     { source: 'gitee', url: GITEE_HOME },
     { source: 'github', url: GITHUB_HOME },
   ])
-  // 发行版里的 APK 直链：外壳支持时才走应用内下载，否则只给浏览器下载页
   const [apkTarget, setApkTarget] = useState<{ url: string; name: string; size: number } | null>(null)
   const apk = useApkDownload()
-  // 打开时及时刷新作者头像：通过可用的 api.github.com 解析真实头像地址，避免 github.com 直链加载失败
   const [avatarUrl, setAvatarUrl] = useState(DEV_AVATAR)
+  const [mygoVersion] = useState(readMygoVersion)
+  const [webviewVersion] = useState(readWebviewVersion)
 
   useEffect(() => {
     let cancelled = false
@@ -1433,7 +1473,7 @@ const AboutDialog = ({ onClose }: { onClose: () => void }) => {
     }
   }, [])
 
-  // 连点作者头像 5 次解锁开发者选项（通用设置 → 关于软件下方出现入口）
+  // 连点作者头像 5 次解锁开发者选项
   const taps = useRef(0)
   const tapTimer = useRef<number | null>(null)
   const onAvatarTap = () => {
@@ -1452,7 +1492,6 @@ const AboutDialog = ({ onClose }: { onClose: () => void }) => {
       }
       useDeveloper.getState().unlockDeveloper()
       showToast({ key: 'developerUnlockedToast' })
-      closeAbout()
     }
   }
 
@@ -1471,7 +1510,6 @@ const AboutDialog = ({ onClose }: { onClose: () => void }) => {
     }
   }
 
-  // 日志在写入时就已脱敏，这里直接把文件交给系统分享（选微信 / 邮件发出去）
   const onExportLog = () => {
     try {
       if (exportLogFile() === 'failed') {
@@ -1482,92 +1520,149 @@ const AboutDialog = ({ onClose }: { onClose: () => void }) => {
     }
   }
 
+  const updateStatusText =
+    apk.phase === 'downloading'
+      ? t('updateDownloadingSize', {
+          percent: apk.percent,
+          size: formatBytes(apk.total || apkTarget?.size || 0),
+        })
+      : apk.phase === 'permission'
+        ? t('updateNeedPermission')
+        : apk.phase === 'error'
+          ? t('updateFailed')
+          : apk.phase === 'install'
+            ? t('updateInstalling')
+            : apk.phase === 'ready'
+              ? t('updateReady')
+              : ''
+
   return (
-    <>
-      <Modal title={t('settingsAbout')} closable className={styles.aboutDialog} onClose={onClose}>
-        <div className={styles.about}>
-          {/* 点头像进入调试面板（避免普通用户误触，入口不做提示） */}
-          <img
-            className={styles.aboutAvatar}
-            src={avatarUrl}
-            referrerPolicy="no-referrer"
-            alt=""
-            onClick={onAvatarTap}
-          />
-        <div className={styles.aboutName}>{t('aboutDeveloperName')}</div>
-        <a className={styles.aboutProject} href={GITEE_HOME} target="_blank" rel="noreferrer">
-          {t('aboutProject')}
-        </a>
-        <div className={styles.aboutVersion}>{t('aboutVersion', { version: getAppVersion() })}</div>
-        <p className={styles.aboutDisclaimer}>{t('aboutDisclaimer')}</p>
-        <Button
-          variant="outlined"
-          size="m"
-          className={styles.aboutCheckButton}
-          disabled={update === 'checking'}
-          onClick={() => void onCheck()}
-        >
-          {update === 'checking' ? t('aboutChecking') : t('aboutCheckUpdate')}
-        </Button>
-        <Button variant="outlined" size="m" className={styles.aboutCheckButton} onClick={onExportLog}>
-          {t('aboutExportLog')}
-        </Button>
-        <div className={styles.aboutLogHint}>{t('aboutExportLogHint')}</div>
-        {update === 'latest' ? (
-          <div className={styles.aboutUpdate}>
-            {t('aboutLatest', { version: latestVersion || getAppVersion() })}
-          </div>
-        ) : null}
-        {update === 'available' ? (
-          <div className={styles.aboutUpdate}>
-            <div>{t('aboutAvailable', { version: latestVersion })}</div>
-            {apkTarget && canDownloadApk() ? (
-              apk.phase === 'idle' ? (
-                <Button
-                  variant="outlined"
-                  size="m"
-                  className={styles.aboutCheckButton}
-                  onClick={() => apk.start(apkTarget.url, apkTarget.name)}
-                >
-                  {t('updateNow')}
-                </Button>
-              ) : (
-                <>
-                  <div className={styles.aboutLogHint}>
-                    {apk.phase === 'downloading'
-                      ? t('updateDownloadingSize', {
-                          percent: apk.percent,
-                          size: formatBytes(apk.total || apkTarget.size),
-                        })
-                      : apk.phase === 'permission'
-                        ? t('updateNeedPermission')
-                        : apk.phase === 'error'
-                          ? t('updateFailed')
-                          : apk.phase === 'install'
-                            ? t('updateInstalling')
-                            : t('updateReady')}
+    <div className={styles.aboutPage}>
+      <div className={styles.aboutHero}>
+        <img
+          className={styles.aboutHeroAvatar}
+          src={appIcon}
+          alt=""
+        />
+        <div className={styles.aboutHeroText}>
+          <div className={styles.aboutHeroName}>DeepLink</div>
+          <div className={styles.aboutHeroSub}>{t('aboutDeveloperName')}</div>
+        </div>
+      </div>
+
+      <SettingCell
+        icon={<IconSettingInfo />}
+        label={t('aboutAppName')}
+        status={null}
+        action={<span className={styles.aboutValue}>DeepLink</span>}
+      />
+      <SettingCell
+        icon={<IconSettingInfo />}
+        label={t('aboutVersionLabel')}
+        status={null}
+        action={<span className={styles.aboutValue}>{getAppVersion()}</span>}
+      />
+      <SettingCell
+        icon={<IconSettingBolt />}
+        label={t('aboutMygoVersion')}
+        status={null}
+        action={<span className={styles.aboutValue}>{mygoVersion}</span>}
+      />
+      <SettingCell
+        icon={<IconSettingGlobe />}
+        label={t('aboutWebviewVersion')}
+        status={null}
+        action={<span className={styles.aboutValue}>{webviewVersion}</span>}
+      />
+      <SettingCell
+        icon={<IconSettingPerson />}
+        label={t('aboutAuthor')}
+        status={null}
+        action={
+          <span className={styles.aboutAuthor}>
+            <img
+              className={styles.aboutAuthorAvatar}
+              src={avatarUrl}
+              referrerPolicy="no-referrer"
+              alt=""
+              onClick={onAvatarTap}
+            />
+            <span className={styles.aboutValue}>xdtbp</span>
+          </span>
+        }
+      />
+      <SettingCell
+        icon={<IconSettingGlobe />}
+        label={t('aboutGithubRepo')}
+        status={null}
+        action={
+          <a className={styles.aboutLink} href={GITHUB_HOME} target="_blank" rel="noreferrer">
+            {GITHUB_HOME.replace(/^https?:\/\//, '')}
+          </a>
+        }
+      />
+      <SettingCell
+        icon={<IconSettingGlobe />}
+        label={t('aboutGiteeRepo')}
+        status={null}
+        action={
+          <a className={styles.aboutLink} href={GITEE_HOME} target="_blank" rel="noreferrer">
+            {GITEE_HOME.replace(/^https?:\/\//, '')}
+          </a>
+        }
+      />
+      <SettingCell
+        icon={<IconRefreshOutline16 />}
+        label={t('aboutCheckUpdate')}
+        status={null}
+        action={
+          <Button
+            variant="outlined"
+            size="m"
+            className={styles.cellButton}
+            disabled={update === 'checking'}
+            onClick={() => void onCheck()}
+          >
+            {update === 'checking' ? t('aboutChecking') : t('aboutCheckUpdate')}
+          </Button>
+        }
+      />
+      {update === 'latest' ? (
+        <div className={styles.aboutUpdate}>
+          {t('aboutLatest', { version: latestVersion || getAppVersion() })}
+        </div>
+      ) : null}
+      {update === 'available' ? (
+        <div className={styles.aboutUpdate}>
+          <div>{t('aboutAvailable', { version: latestVersion })}</div>
+          {apkTarget && canDownloadApk() ? (
+            apk.phase === 'idle' ? (
+              <Button
+                variant="outlined"
+                size="m"
+                className={styles.aboutCheckButton}
+                onClick={() => apk.start(apkTarget.url, apkTarget.name)}
+              >
+                {t('updateNow')}
+              </Button>
+            ) : (
+              <>
+                <div className={styles.aboutLogHint}>{updateStatusText}</div>
+                {apk.phase === 'downloading' ? (
+                  <div className={styles.aboutProgress} aria-hidden>
+                    <span style={{ width: `${apk.percent > 0 ? apk.percent : 8}%` }} />
                   </div>
-                  {apk.phase === 'permission' ? (
-                    <>
-                      <Button
-                        variant="outlined"
-                        size="m"
-                        className={styles.aboutCheckButton}
-                        onClick={apk.openSettings}
-                      >
-                        {t('updateGrantPermission')}
-                      </Button>
-                      <Button
-                        variant="outlined"
-                        size="m"
-                        className={styles.aboutCheckButton}
-                        onClick={apk.retryInstall}
-                      >
-                        {t('updateRetryInstall')}
-                      </Button>
-                    </>
-                  ) : null}
-                  {apk.phase === 'install' ? (
+                ) : null}
+                {apk.phase === 'permission' ? (
+                  <>
+                    <Button
+                      variant="outlined"
+                      size="m"
+                      className={styles.aboutCheckButton}
+                      onClick={apk.openSettings}
+                    >
+                      {t('updateGrantPermission')}
+                    </Button>
                     <Button
                       variant="outlined"
                       size="m"
@@ -1576,31 +1671,52 @@ const AboutDialog = ({ onClose }: { onClose: () => void }) => {
                     >
                       {t('updateRetryInstall')}
                     </Button>
-                  ) : null}
-                </>
-              )
-            ) : null}
-            <div className={styles.aboutDownloads}>
-              {downloads.map((link) => (
-                <a
-                  key={link.source}
-                  className={styles.aboutDownloadLink}
-                  href={link.url}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  {link.source === 'gitee' ? t('updateViaGitee') : t('updateViaGithub')}
-                </a>
-              ))}
-            </div>
+                  </>
+                ) : null}
+                {apk.phase === 'install' ? (
+                  <Button
+                    variant="outlined"
+                    size="m"
+                    className={styles.aboutCheckButton}
+                    onClick={apk.retryInstall}
+                  >
+                    {t('updateRetryInstall')}
+                  </Button>
+                ) : null}
+              </>
+            )
+          ) : null}
+          <div className={styles.aboutDownloads}>
+            {downloads.map((link) => (
+              <a
+                key={link.source}
+                className={styles.aboutDownloadLink}
+                href={link.url}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {link.source === 'gitee' ? t('updateViaGitee') : t('updateViaGithub')}
+              </a>
+            ))}
           </div>
-        ) : null}
-        {update === 'error' ? (
-          <div className={styles.aboutUpdate}>{t('aboutCheckFailed')}</div>
-        ) : null}
         </div>
-      </Modal>
-    </>
+      ) : null}
+      {update === 'error' ? (
+        <div className={styles.aboutUpdate}>{t('aboutCheckFailed')}</div>
+      ) : null}
+      <SettingCell
+        icon={<IconDownloadOutline16 />}
+        label={t('aboutExportLog')}
+        description={t('aboutExportLogHint')}
+        status={null}
+        action={
+          <Button variant="outlined" size="m" className={styles.cellButton} onClick={onExportLog}>
+            {t('aboutExport')}
+          </Button>
+        }
+      />
+      <p className={styles.aboutPageDisclaimer}>{t('aboutDisclaimer')}</p>
+    </div>
   )
 }
 
@@ -1977,58 +2093,6 @@ const ProfileSetting = ({ onOpen }: { onOpen: () => void }) => {
       action={<SubPageLink />}
       onClick={onOpen}
     />
-  )
-}
-
-/** 通用设置 → 引导：重新首次引导或启动界面高亮指引 */
-const GuideSetting = ({ onOpen }: { onOpen: () => void }) => {
-  const t = useTranslate()
-  return (
-    <SettingCell
-      icon={<IconSettingGuide />}
-      label={t('settingsGuide')}
-      dataTour="guide"
-      status={null}
-      description={t('settingsGuideDesc')}
-      action={<SubPageLink />}
-      onClick={onOpen}
-    />
-  )
-}
-
-const GuideActions = () => {
-  const t = useTranslate()
-  const desktopMode = useSettings((state) => state.desktopMode)
-  const startOnboarding = useGuide((state) => state.startOnboarding)
-  const startTour = useGuide((state) => state.startTour)
-  return (
-    <div className={styles.subPageList}>
-      <SettingCell
-        icon={<IconSettingGuide />}
-        label={t('settingsGuideFirst')}
-        status={null}
-        description={t('settingsGuideFirstDesc')}
-        action={<SubPageLink />}
-        onClick={() => {
-          closeSettings()
-          startOnboarding()
-        }}
-      />
-      {!desktopMode ? (
-        <SettingCell
-          icon={<IconSettingTour />}
-          label={t('settingsGuideTour')}
-          dataTour="guide-replay"
-          status={null}
-          description={t('settingsGuideTourDesc')}
-          action={<SubPageLink />}
-          onClick={() => {
-            closeSettings()
-            window.setTimeout(startTour, 60)
-          }}
-        />
-      ) : null}
-    </div>
   )
 }
 
@@ -2549,7 +2613,7 @@ const SettingCell = ({
           </div>
         ) : null}
       </div>
-      {action}
+      {action ? <div className={styles.action}>{action}</div> : null}
     </>
   )
   if (onClick && !disabled) {

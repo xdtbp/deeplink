@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { useDeveloper } from '../../services/developer.js'
 import {
@@ -16,6 +16,8 @@ import { HTML_RUNNER_MEMORY_DEMO } from '../../services/htmlRunnerDemo.js'
 import { HTML_RUNNER_CAPABILITIES_DEMO } from '../../services/htmlRunnerCapabilitiesDemo.js'
 import { hasNativeFilePicker, pickFilesNative } from '../../services/nativePicker.js'
 import { useSources } from '../../services/client/sources.js'
+import { useGuide } from '../../services/guide.js'
+import { useSettings } from '../../services/settings.js'
 import { useChatStore } from '../../services/chat/store.js'
 import { useClientUi } from '../../services/client/ui.js'
 import { showToast } from '../base/toastState.js'
@@ -29,7 +31,7 @@ import { BalanceCard, RelayBalanceCard } from './BalanceCard.js'
 import { SourceCard } from '../search/SourceCard.js'
 import type { AssistantMessage } from '../../services/chat/types.js'
 import type { Source } from '../../services/chat/view.js'
-import { openAbout, pushSettingsPage } from './settingsDialogState.js'
+import { pushSettingsPage } from './settingsDialogState.js'
 import { closeSettings, openSettings } from './settingsDialogState.js'
 import { useShareSelection } from '../../services/client/shareSelection.js'
 import { FileCard } from '../files/FileCard.js'
@@ -63,6 +65,9 @@ const Switch = ({
 /** 开发者选项主页面 */
 export const DeveloperMainPage = () => {
   const t = useTranslate()
+  const startOnboarding = useGuide((state) => state.startOnboarding)
+  const startTour = useGuide((state) => state.startTour)
+  const desktopMode = useSettings((state) => state.desktopMode)
   const supported = webviewDebugSupported()
   const [debugOn, setDebugOn] = useState(() => webviewDebugEnabled())
   const perfEnabled = usePerfTest((state) => state.enabled)
@@ -102,7 +107,7 @@ export const DeveloperMainPage = () => {
   }, [])
 
   const format = (value: unknown): string => {
-    if (typeof value === 'string') return value
+    if (typeof value === 'string') {return value}
     try {
       return JSON.stringify(value, null, 2)
     } catch {
@@ -111,7 +116,7 @@ export const DeveloperMainPage = () => {
   }
 
   const run = async () => {
-    if (running) return
+    if (running) {return}
     setRunning(true)
     setOutput('…')
     try {
@@ -126,7 +131,7 @@ export const DeveloperMainPage = () => {
   }
 
   const toggleDebug = () => {
-    if (!supported) return
+    if (!supported) {return}
     const next = !debugOn
     setWebviewDebug(next)
     setDebugOn(next)
@@ -247,6 +252,39 @@ export const DeveloperMainPage = () => {
         <span className={styles.chevron}>›</span>
       </button>
 
+      <div className={styles.sectionTitle}>{t('devGuideSection')}</div>
+      <button
+        type="button"
+        className={styles.row}
+        style={{ cursor: 'pointer', textAlign: 'left', color: 'inherit' }}
+        onClick={() => {
+          closeSettings()
+          startOnboarding()
+        }}
+      >
+        <div className={styles.rowText}>
+          <div className={styles.label}>{t('settingsGuideFirst')}</div>
+          <div className={styles.hint}>{t('settingsGuideFirstDesc')}</div>
+        </div>
+        <span className={styles.chevron}>›</span>
+      </button>
+      {!desktopMode ? (
+        <button
+          type="button"
+          className={styles.row}
+          style={{ cursor: 'pointer', textAlign: 'left', color: 'inherit' }}
+          onClick={() => {
+            closeSettings()
+            window.setTimeout(startTour, 60)
+          }}
+        >
+          <div className={styles.rowText}>
+            <div className={styles.label}>{t('settingsGuideTour')}</div>
+            <div className={styles.hint}>{t('settingsGuideTourDesc')}</div>
+          </div>
+          <span className={styles.chevron}>›</span>
+        </button>
+      ) : null}
       <div className={styles.sectionTitle}>{t('devOtherSection')}</div>
       <div className={styles.row}>
         <div className={styles.rowText}>
@@ -665,7 +703,7 @@ export const DevPreviewsPage = () => {
           key: 'about',
           label: 'previewAboutTitle',
           desc: 'previewAboutDesc',
-          onOpen: () => openAbout(),
+          onOpen: () => openSettingsPage({ key: 'about' }),
         },
         {
           key: 'usage',

@@ -1,6 +1,7 @@
+import { translate } from '../i18n/index.js'
 import { clientFetch, clientServer } from './client/api.js'
 import { normalizeUrl } from './relay.js'
-import { downloadDsWebUrl } from './client/dsChat.js'
+import { downloadDsWebUrl, hasDsDownloadBridge } from './client/dsChat.js'
 
 const withTimeoutSignal = <T>(ms: number, fn: (signal: AbortSignal) => Promise<T>): Promise<T> => {
   const controller = new AbortController()
@@ -48,6 +49,14 @@ const fetchRemoteBlobInner = async (url: string): Promise<Blob> => {
       // 没有中继密钥等情况：继续走普通 fetch / 原生兜底
     }
   }
+  const preferNative = /^https?:/i.test(url) && hasDsDownloadBridge() && !(base && url.startsWith(base))
+  if (preferNative) {
+    try {
+      return await downloadDsWebUrl(url)
+    } catch {
+      // 原生下载失败时再尝试 WebView fetch
+    }
+  }
   try {
     const response = await withTimeoutSignal(15_000, (signal) => fetch(url, { signal }))
     if (response.ok) {
@@ -55,6 +64,9 @@ const fetchRemoteBlobInner = async (url: string): Promise<Blob> => {
     }
   } catch {
     // 继续走原生兜底
+  }
+  if (preferNative) {
+    throw new Error(translate('dsChatDownloadFailed'))
   }
   return downloadDsWebUrl(url)
 }

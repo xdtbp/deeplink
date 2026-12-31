@@ -1,4 +1,4 @@
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import {
   lazy,
   memo,
@@ -6,7 +6,6 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -184,19 +183,18 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
   useEffect(() => {
     syncDraftUploadsForActiveSource()
   }, [activeSource])
-  // 只有 Flash 系模型支持服务端工具（搜索 / 读链接），按当前源/账号实际模型判断
-  const modelForSearch = useMemo(
-    () => activeChatModel(),
-    [
-      activeSource,
-      settingModel,
-      chatRelayId,
-      sourceModelSettings,
-      sourceModelsState,
-      relayModelsState,
-      localAccountsTick,
-    ]
-  )
+  // 只有 Flash 系模型支持服务端工具（搜索 / 读链接），按当前源/账号实际模型判断；
+  // 上述 store 订阅保证模型/账号切换时此处重新计算
+  const modelForSearch = (() => {
+    void activeSource
+    void settingModel
+    void chatRelayId
+    void sourceModelSettings
+    void sourceModelsState
+    void relayModelsState
+    void localAccountsTick
+    return activeChatModel()
+  })()
   const modelCannotSearch = !isFlashLikeModel(modelForSearch)
   const importingHistory = useChatStore((state) => state.importingHistory)
   const isMobile = useIsMobile()
@@ -359,6 +357,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     getRecentPhotos?: (limit: number) => string
     getPhotoData?: (id: string) => string
     getPhotoDataAsync?: (id: string) => Promise<string>
+    getPhotoFileAsync?: (id: string) => Promise<string>
   }
 
   // 相册缓存：常驻比对，新照片静默进缓存；面板里直接用缓存渲染
@@ -401,6 +400,27 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
   /** 取相册原图并转成 File */
   const readRecentPhoto = async (id: string): Promise<File | null> => {
     const bridge = (window as unknown as { AndroidMedia?: NativeBridge }).AndroidMedia
+    // 优先走原生临时文件 URL：原图直接流式写入共享目录，由本地协议提供，
+    // fetch 成 Blob 即可，避免整图 base64 穿过桥并在 WebView 主线程逐字节解码。
+    if (bridge?.getPhotoFileAsync) {
+      try {
+        const raw = await bridge.getPhotoFileAsync(id)
+        if (raw) {
+          const info = JSON.parse(raw) as { url?: string; mime?: string }
+          if (info.url) {
+            const response = await fetch(`${info.url}?v=${Date.now()}`, { cache: 'no-store' })
+            if (response.ok) {
+              const blob = await response.blob()
+              return new File([blob], photoName(id), {
+                type: info.mime || blob.type || 'image/jpeg',
+              })
+            }
+          }
+        }
+      } catch {
+        // 新通道不可用时回退旧 data URI 通道
+      }
+    }
     let dataUri = ''
     try {
       if (bridge?.getPhotoDataAsync) {
@@ -429,6 +449,12 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
    * 选中态直接由草稿附件推导，删除缩略图后这里也会同步取消。
    */
   const recentPhotoBusyRef = useRef<Set<string>>(new Set())
+  const [recentPhotoBusyIds, setRecentPhotoBusyIds] = useState<string[]>([])
+  const setRecentPhotoBusy = (id: string, busy: boolean) => {
+    setRecentPhotoBusyIds((prev) =>
+      busy ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((item) => item !== id)
+    )
+  }
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
@@ -451,27 +477,28 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
       return
     }
     recentPhotoBusyRef.current.add(id)
-    let file: File | null = null
+    setRecentPhotoBusy(id, true)
     try {
-      file = await readRecentPhoto(id)
+      const file = await readRecentPhoto(id)
+      if (!mountedRef.current || useChatStore.getState().importingHistory) {
+        return
+      }
+      if (!file) {
+        // 相册里存在已被删除的残留条目，缩略图还在但原图读不到
+        showToast({ key: 'photoReadFailed' })
+        return
+      }
+      // 等待读取期间可能已经被其他入口加入草稿，避免重复附件
+      if (getDraft(sessionId).attachments.some((item) => isSamePhoto(item.file.name, id))) {
+        return
+      }
+      const error = addDraftFiles(sessionId, [file], useSettings.getState().apiKey ?? '')
+      if (error) {
+        showToast(error)
+      }
     } finally {
       recentPhotoBusyRef.current.delete(id)
-    }
-    if (!mountedRef.current || useChatStore.getState().importingHistory) {
-      return
-    }
-    if (!file) {
-      // 相册里存在已被删除的残留条目，缩略图还在但原图读不到
-      showToast({ key: 'photoReadFailed' })
-      return
-    }
-    // 等待读取期间可能已经被其他入口加入草稿，避免重复附件
-    if (getDraft(sessionId).attachments.some((item) => isSamePhoto(item.file.name, id))) {
-      return
-    }
-    const error = addDraftFiles(sessionId, [file], useSettings.getState().apiKey ?? '')
-    if (error) {
-      showToast(error)
+      setRecentPhotoBusy(id, false)
     }
   }
 
@@ -532,7 +559,6 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
         showToast({ key: 'attachFilesSkippedTooLarge', params: { count: skipped } })
       }
     } catch (error) {
-      console.error('原生选择器失败', error)
       const message = error instanceof Error ? error.message : ''
       const internal =
         !message ||
@@ -865,7 +891,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
     wrapper.addEventListener('transitionend', onEnd)
     timer = window.setTimeout(cleanup, 700)
     return cleanup
-  }, [])
+  }, [sessionId])
 
   const retryFile = useCallback(
     (id: string) => {
@@ -1956,7 +1982,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
               aria-disabled={!voice.available}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
-                if (!voice.available) return
+                if (!voice.available) {return}
                 haptic()
                 prepareVoiceServiceOnUse()
                 closePanel()
@@ -1994,14 +2020,17 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
             <div className={clsx(styles.recentRow, rowShift && styles.recentRowShift)}>
               {(tourActive ? TOUR_DEMO_PHOTOS : recentPhotos).map((photo) => {
                 const selected = attachments.some((item) => isSamePhoto(item.file.name, photo.id))
+                const busy = recentPhotoBusyIds.includes(photo.id)
                 return (
                   <button
                     key={photo.id}
                     type="button"
                     aria-pressed={selected}
+                    aria-busy={busy || undefined}
                     className={clsx(
                       styles.recentItem,
                       selected && styles.recentItemSelected,
+                      busy && styles.recentItemBusy,
                       freshPhotos.includes(photo.id) && styles.recentItemNew
                     )}
                     onClick={() => {
@@ -2011,6 +2040,7 @@ const Input = ({ sessionId, autoFocusComposer }: { sessionId: string | null; aut
                     }}
                   >
                     <img src={photo.preview} alt="" decoding="async" />
+                    {busy ? <span className={styles.recentSpinner} aria-hidden /> : null}
                     <span className={styles.recentCheck} aria-hidden>
                       <IconCheckOutline20 />
                     </span>

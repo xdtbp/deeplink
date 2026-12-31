@@ -14,12 +14,20 @@ export const MermaidDiagram = memo(function MermaidDiagram({
   const t = useTranslate()
   const dark = useTheme() === 'dark'
   const [result, setResult] = useState({ svg: '', failedCode: null as string | null })
+  // 滚出视口较远时卸载 SVG DOM，只留同高占位；滚回附近再从保存的字符串恢复
+  const [shell, setShell] = useState<HTMLDivElement | null>(null)
+  const [nearViewport, setNearViewport] = useState(true)
+  const heightRef = useRef(0)
   const latestCodeRef = useRef(code)
   latestCodeRef.current = code
   // 流式阶段从 ref 取最新文本，避免每个片段都取消绘制；结束后立即绘制完整内容。
   const finalCode = loading ? null : code
 
   useEffect(() => {
+    // 距离视口较远时不绘制、不保留 SVG 字符串；滚回附近时重新绘制
+    if (!nearViewport) {
+      return
+    }
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | undefined
     let previousCode: string | undefined
@@ -74,9 +82,43 @@ export const MermaidDiagram = memo(function MermaidDiagram({
       cancelled = true
       clearTimeout(timer)
     }
-  }, [dark, loading, finalCode])
+  }, [dark, loading, finalCode, nearViewport])
+
+  useEffect(() => {
+    if (!shell || typeof IntersectionObserver === 'undefined') {
+      return
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1]
+        if (!entry) {
+          return
+        }
+        if (entry.isIntersecting) {
+          setNearViewport(true)
+          return
+        }
+        heightRef.current = shell.offsetHeight
+        setNearViewport(false)
+        setResult({ svg: '', failedCode: null })
+      },
+      { rootMargin: '1200px 0px' }
+    )
+    observer.observe(shell)
+    return () => observer.disconnect()
+  }, [shell])
 
   if (!code.trim() || !result.svg) {
+    if (nearViewport && heightRef.current > 0 && code.trim()) {
+      return (
+        <div
+          ref={setShell}
+          className="md-mermaid-diagram"
+          style={{ height: heightRef.current, boxSizing: 'border-box' }}
+          aria-hidden
+        />
+      )
+    }
     return (
       <div className="md-mermaid-status" role="status">
         {!loading && !code.trim()
@@ -88,5 +130,21 @@ export const MermaidDiagram = memo(function MermaidDiagram({
     )
   }
 
-  return <div className="md-mermaid-diagram" dangerouslySetInnerHTML={{ __html: result.svg }} />
+  if (!nearViewport) {
+    return (
+      <div
+        ref={setShell}
+        className="md-mermaid-diagram"
+        style={{ height: heightRef.current || undefined, boxSizing: 'border-box' }}
+      />
+    )
+  }
+
+  return (
+    <div
+      ref={setShell}
+      className="md-mermaid-diagram"
+      dangerouslySetInnerHTML={{ __html: result.svg }}
+    />
+  )
 })

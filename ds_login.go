@@ -170,18 +170,10 @@ func (s *accountStore) LoginDs(accountID string) {
 				PreloadScript:        dsLocalePreloadScript(appLocaleTag()),
 			},
 		})
-		// 手机上压入主窗口的导航栈：原生标题栏带返回箭头，再补一个「退出」按钮；
+		// 手机上压入主窗口的导航栈：原生标题栏自带返回按钮，不再额外放退出按钮；
 		// 桌面端 Push 会直接作为独立窗口显示（自带关闭按钮）。
 		if parent := appWindow; parent != nil && !parent.IsDestroyed() {
 			parent.Push(win)
-			mygo.SetBarItems(win, mygo.BarItem{
-				Title: appText("退出", "Exit"),
-				OnClick: func() {
-					if win != nil && !win.IsDestroyed() {
-						win.Close()
-					}
-				},
-			})
 		} else {
 			win.Show()
 		}

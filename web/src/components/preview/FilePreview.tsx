@@ -5,13 +5,16 @@ import { pushBackHandler } from '../../services/backStack.js'
 import { saveBlob } from '../../services/fileDownload.js'
 import {
   closeFilePreview,
+  fileExtension,
   hasNativePreviewBridge,
   openNativePreviewWindow,
   previewModeForFile,
   useFilePreview,
   type FilePreviewSource,
 } from '../../services/filePreview.js'
+import { isRunnableHtmlLanguage, openHtmlRunner } from '../../services/htmlRunner.js'
 import { useDeveloper } from '../../services/developer.js'
+import { fetchRemoteBlob } from '../../services/remoteFiles.js'
 import { showToast } from '../base/toastState.js'
 import { IconCloseOutline20 } from '../base/icons-extra.js'
 import { IconDownloadOutline16 } from '../base/icons.js'
@@ -29,6 +32,30 @@ type SessionInfo = {
   sheets?: string[]
 }
 
+const RunIcon = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden>
+    <path
+      d="M4.5 2.8v10.4a.6.6 0 0 0 .92.51l8.3-5.2a.6.6 0 0 0 0-1.02l-8.3-5.2a.6.6 0 0 0-.92.51Z"
+      fill="currentColor"
+    />
+  </svg>
+)
+
+/** HTML 文件及内容类似 HTML 的文本都允许直接运行 */
+const isRunnableHtmlFile = (name: string, mime: string | undefined, content: string): boolean => {
+  if (!content.trim()) {
+    return false
+  }
+  if (isRunnableHtmlLanguage(fileExtension(name), content)) {
+    return true
+  }
+  const lowerMime = (mime || '').toLowerCase()
+  if (lowerMime === 'text/html' || lowerMime === 'application/xhtml+xml') {
+    return true
+  }
+  return /^\s*(?:<\?xml[^>]*>\s*)?(?:<!doctype\s+html\b|<html[\s>])/i.test(content.slice(0, 4096))
+}
+
 const bridgeBase = () =>
   location.protocol === 'https:' ? 'https://bridge.localhost' : 'http://bridge.localhost'
 
@@ -39,11 +66,25 @@ const fetchSourceBlob = async (source: FilePreviewSource, signal: AbortSignal): 
   if (!source.url) {
     throw new Error('missing source')
   }
-  const response = await fetch(source.url, { signal, cache: 'no-store' })
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`)
+  if (!/^https?:/i.test(source.url)) {
+    const response = await fetch(source.url, { signal, cache: 'no-store' })
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`)
+    }
+    return response.blob()
   }
-  return response.blob()
+  try {
+    const response = await fetch(source.url, { signal, cache: 'no-store' })
+    if (response.ok) {
+      return await response.blob()
+    }
+  } catch (error) {
+    if (signal.aborted) {
+      throw error
+    }
+  }
+  // 跨域直链在 WebView 里可能被 CORS 拦截，回退到中继客户端 / 原生下载通道
+  return fetchRemoteBlob(source.url)
 }
 
 const blobToText = (blob: Blob): Promise<string> =>
@@ -136,6 +177,36 @@ export const FilePreview = () => {
       closeFilePreview()
       return true
     })
+  }, [source])
+
+  // 预览期间禁止双指手势/组合滚轮把缩放传递到外层 WebView，避免整个应用界面一起缩放
+  useEffect(() => {
+    if (!source) {
+      return
+    }
+    const blockMultiTouch = (event: TouchEvent) => {
+      if (event.touches.length > 1) {
+        event.preventDefault()
+      }
+    }
+    const blockZoomWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault()
+      }
+    }
+    const blockGesture = (event: Event) => {
+      event.preventDefault()
+    }
+    document.addEventListener('touchstart', blockMultiTouch, { passive: false })
+    document.addEventListener('touchmove', blockMultiTouch, { passive: false })
+    document.addEventListener('wheel', blockZoomWheel, { passive: false })
+    document.addEventListener('gesturestart', blockGesture, { passive: false })
+    return () => {
+      document.removeEventListener('touchstart', blockMultiTouch)
+      document.removeEventListener('touchmove', blockMultiTouch)
+      document.removeEventListener('wheel', blockZoomWheel)
+      document.removeEventListener('gesturestart', blockGesture)
+    }
   }, [source])
 
   // Go 原生预览窗口关闭时同步关闭 WebView 侧预览状态并释放会话
@@ -292,9 +363,13 @@ export const FilePreview = () => {
         if (controller.signal.aborted || runRef.current !== run) {
           return
         }
-        setErrorMessage(error instanceof Error && error.message && error.message !== 'unsupported'
-          ? error.message
-          : t('filePreviewFailed'))
+        const rawMessage = error instanceof Error ? error.message : ''
+        const meaningful =
+          rawMessage &&
+          rawMessage !== 'unsupported' &&
+          rawMessage !== 'missing source' &&
+          !/failed to fetch|networkerror|load failed|aborted|source fetch failed|http \d+/i.test(rawMessage)
+        setErrorMessage(meaningful ? rawMessage : t('filePreviewFailed'))
         setPhase('error')
       }
     }
@@ -314,6 +389,8 @@ export const FilePreview = () => {
   if (phase === 'native') {
     return null
   }
+
+  const runnableHtml = phase === 'text' && isRunnableHtmlFile(visible.name, visible.mime, text)
 
   const download = async () => {
     if (!blob || downloading) {
@@ -350,6 +427,17 @@ export const FilePreview = () => {
           <span className={styles.title} title={visible.name}>
             {visible.name}
           </span>
+          {runnableHtml ? (
+            <button
+              type="button"
+              className={styles.runButton}
+              aria-label={t('filePreviewRunHtml')}
+              title={t('filePreviewRunHtml')}
+              onClick={() => openHtmlRunner(text)}
+            >
+              <RunIcon />
+            </button>
+          ) : null}
           <button
             type="button"
             className={styles.downloadButton}

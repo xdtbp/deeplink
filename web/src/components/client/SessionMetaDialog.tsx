@@ -1,4 +1,4 @@
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { useEffect, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { clientErrorMessage, clientRequest } from '../../services/client/api.js'

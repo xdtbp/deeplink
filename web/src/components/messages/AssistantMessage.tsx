@@ -1,6 +1,6 @@
 import { useTranslate } from '../../i18n/index.js'
-import clsx from 'clsx'
-import { memo, useState } from 'react'
+import { clsx } from '../../utils/clsx.js'
+import { memo, useEffect, useRef, useState } from 'react'
 import { IconRefreshOutline16, IconWarningOutline16, IconDataOutline16 } from '../base/icons.js'
 import {
   IconDislikeFill16,
@@ -17,7 +17,12 @@ import { isDsSource } from '../../services/client/dsWeb.js'
 import { useShareSelection } from '../../services/client/shareSelection.js'
 import { writeFeedback } from '../../services/client/feedbackCache.js'
 import { showToast } from '../base/toastState.js'
-import { stopReadAloud } from '../../services/speech/readAloud.js'
+import {
+  describeReadAloudError,
+  stopReadAloud,
+  toggleReadAloud,
+  useAutoReadAloud,
+} from '../../services/speech/readAloud.js'
 import type { AssistantMessage as AssistantMessageType } from '../../services/chat/types.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { useUiElementVisible } from '../../services/settings.js'
@@ -96,6 +101,22 @@ export const AssistantMessage = memo(function AssistantMessage({
   const showReadAloud = useUiElementVisible('readAloud')
   const showShare = useUiElementVisible('share')
   const showRegenerate = useUiElementVisible('regenerate')
+  const autoReadEnabled = useAutoReadAloud((state) => state.enabled)
+  // AI 回复从流式结束变为完成时，按开关自动朗读一次
+  const wasStreamingRef = useRef(streaming)
+  useEffect(() => {
+    const wasStreaming = wasStreamingRef.current
+    wasStreamingRef.current = streaming
+    if (!wasStreaming || streaming) {
+      return
+    }
+    if (!autoReadEnabled || refused || !responseText || message.status !== 'done') {
+      return
+    }
+    toggleReadAloud(message.id, responseText, (error) => {
+      showToast(describeReadAloudError(error))
+    })
+  }, [streaming, autoReadEnabled, refused, responseText, message.id, message.status])
 
   const toggleFeedback = async (type: 'like' | 'dislike') => {
     const remoteId = message.remoteMessageId
@@ -134,7 +155,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         shareMode && styles.shareMode,
         shareMode && shareSelected && styles.shareSelected
       )}
-      data-message-id={message.id}
+      data-ds-keep-mounted={usageOpen ? '' : undefined}
       onClickCapture={
         shareMode
           ? (event) => {

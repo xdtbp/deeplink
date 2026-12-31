@@ -142,7 +142,6 @@ const BalanceSheetDialog = ({ source }: { source: string }) => {
               <span className={styles.balanceFieldValue}>{usage.rounds}</span>
             </div>
           </div>
-          <div className={styles.balanceNote}>{t('dsUsageNote')}</div>
           <div className={styles.balanceMeta}>
             {t('dsUsageUpdated')} {formatStamp(usage.fetchedAt)}
           </div>

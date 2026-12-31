@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { closeTopModal } from '../components/base/Modal.js'
-import clsx from 'clsx'
+import { clsx } from '../utils/clsx.js'
 import { useTranslate } from '../i18n/index.js'
 import { haptic } from '../services/haptics.js'
 import { isVoiceInputActive } from '../services/voiceInputState.js'
@@ -33,7 +33,6 @@ import { closeSearchPanel, useSearchPanel } from '../components/search/searchPan
 import { MobileHeader } from '../components/session/MobileHeader.js'
 import { Welcome } from '../components/session/Welcome.js'
 import {
-  closeAbout,
   closeSettings,
   ensureApiKey,
   popSettingsPage,
@@ -915,12 +914,6 @@ export const App = () => {
       }
       // 锚定下拉菜单/气泡叠在当前层之上，先收起它们再处理弹窗或返回
       if (runPopoverBackHandler()) {
-        return true
-      }
-      // 「关于软件」叠在设置之上，先关它再关设置
-      if (useSettingsDialog.getState().aboutOpen) {
-        log.info('ui', '返回键：关闭关于')
-        closeAbout()
         return true
       }
       // 叠在设置/主界面之上的通用弹窗（转存、会话详情、余额、更新、确认等）

@@ -334,8 +334,8 @@ export const shareGroupsFromSession = (
         continue
       }
       for (const entry of block.content) {
-        if (!entry || entry.type !== 'web_search_result') continue
-        if (!entry.url) continue
+        if (!entry || entry.type !== 'web_search_result') {continue}
+        if (!entry.url) {continue}
         results.push({
           title: entry.title,
           url: entry.url,

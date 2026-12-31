@@ -75,6 +75,20 @@ const parseList = (raw: string): { id: string }[] => {
   }
 }
 
+const releasePhotoPreviews = () => {
+  queue.length = 0
+  usePhotoCache.setState({ photos: [], fresh: [], ready: false })
+}
+
+if (typeof window !== 'undefined') {
+  const memoryHolder = window as unknown as { __dsMemoryTrim?: () => void }
+  const previousTrim = memoryHolder.__dsMemoryTrim
+  memoryHolder.__dsMemoryTrim = () => {
+    previousTrim?.()
+    releasePhotoPreviews()
+  }
+}
+
 /** 待解码的预览：异步逐张来，别在启动时一口气解 12 张，也不阻塞主线程 */
 const queue: string[] = []
 let pumping = false
@@ -94,7 +108,7 @@ const pump = () => {
         break
       }
       const preview = await readPreview(id)
-      if (!preview) {
+      if (!preview || document.hidden) {
         continue
       }
       const { photos, ready, fresh } = usePhotoCache.getState()
@@ -108,7 +122,7 @@ const pump = () => {
         ready: true,
       })
     }
-    if (queue.length > 0) {
+    if (queue.length > 0 && !document.hidden) {
       window.setTimeout(() => {
         void step()
       }, 8)
@@ -158,6 +172,13 @@ const refreshPhotosInner = async (): Promise<boolean> => {
   }
   const ids = parseList(rawList).map((item) => item.id)
   if (ids.length === 0) {
+    const current = usePhotoCache.getState()
+    if (current.photos.length > 0 || current.fresh.length > 0) {
+      usePhotoCache.setState({ photos: [], fresh: [] })
+    }
+    if (!current.ready) {
+      usePhotoCache.setState({ ready: true })
+    }
     return false
   }
 
@@ -272,9 +293,12 @@ export const startPhotoWatcher = (intervalMs = 8_000) => {
     }
   }, intervalMs)
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) {
-      void refreshPhotos()
+    if (document.hidden) {
+      // 退到后台时释放已解码的预览图（data URI），回前台由刷新逻辑按需重新填充
+      releasePhotoPreviews()
+      return
     }
+    void refreshPhotos()
   })
   window.addEventListener('focus', () => {
     void refreshPhotos()

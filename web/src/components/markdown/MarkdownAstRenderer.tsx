@@ -1,5 +1,5 @@
 import { createElement, memo, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react'
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import type {
   BlockContent,
   DefinitionContent,

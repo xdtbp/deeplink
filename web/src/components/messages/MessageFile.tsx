@@ -1,4 +1,4 @@
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { useUploads } from '../../services/attachments.js'
@@ -55,9 +55,10 @@ const loadRemoteAttachment = (
     }
     return {}
   })()
-    .then(async (result) => {
+    .then((result) => {
+      // 落库缓存放到后台，避免先等待 IndexedDB 写入再展示附件
       if (result.blob) {
-        await saveFiles([{ id, blob: result.blob }]).catch(() => undefined)
+        void saveFiles([{ id, blob: result.blob }]).catch(() => undefined)
       }
       return result
     })
@@ -78,21 +79,26 @@ const useFileUrl = (
   active = true,
   remoteUrl?: string
 ) => {
-  const [fileUrl, setFileUrl] = useState<{ key: string; url: string | null; mime: string } | null>(
-    null
-  )
+  const [fileUrl, setFileUrl] = useState<{
+    key: string
+    url: string | null
+    mime: string
+    blob?: Blob
+  } | null>(null)
   const key = `${id}:${storageId ?? ''}:${remoteUrl ?? ''}`
   useEffect(() => {
     if (!active) {
+      setFileUrl(null)
       return
     }
+    setFileUrl((prev) => (prev ? null : prev))
     let objectUrl: string | null = null
     let cancelled = false
     let timer = 0
     let retries = 0
     const applyBlob = (blob: Blob) => {
       objectUrl = URL.createObjectURL(blob)
-      setFileUrl({ key, url: objectUrl, mime: blob.type || '' })
+      setFileUrl({ key, url: objectUrl, mime: blob.type || '', blob })
     }
     const load = async (): Promise<void> => {
       const blob = await loadFile(id)
@@ -334,7 +340,7 @@ export const MessageFile = ({
                 openFilePreview({
                   name: file.name,
                   mime: file.mimeType || fetchedMime,
-                  url,
+                  ...(resource?.blob ? { blob: resource.blob } : { url }),
                 })
                 return
               }

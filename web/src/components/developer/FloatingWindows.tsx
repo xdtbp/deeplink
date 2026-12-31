@@ -101,7 +101,7 @@ const useDraggable = (
   }
 
   const startDrag = (event: React.PointerEvent<HTMLElement>) => {
-    if (event.button !== 0) return
+    if (event.button !== 0) {return}
     event.preventDefault()
     event.currentTarget.setPointerCapture(event.pointerId)
     didMoveRef.current = false
@@ -116,7 +116,7 @@ const useDraggable = (
 
   const moveDrag = (event: React.PointerEvent<HTMLElement>) => {
     const drag = dragRef.current
-    if (!drag || drag.id !== event.pointerId) return
+    if (!drag || drag.id !== event.pointerId) {return}
     const point = toLayoutPoint(event.clientX, event.clientY)
     const nextLeft = point.x - drag.dx
     const nextTop = point.y - drag.dy
@@ -130,7 +130,7 @@ const useDraggable = (
 
   const endDrag = (event: React.PointerEvent<HTMLElement>) => {
     const drag = dragRef.current
-    if (!drag || drag.id !== event.pointerId) return
+    if (!drag || drag.id !== event.pointerId) {return}
     dragRef.current = null
     try {
       if (event.currentTarget.hasPointerCapture(event.pointerId)) {
@@ -145,13 +145,13 @@ const useDraggable = (
 }
 
 const normalizeKey = (key: string) => {
-  if (key === ' ') return 'Space'
-  if (key === 'Control') return 'Ctrl'
-  if (key === 'Meta') return 'Meta'
-  if (key === 'Alt') return 'Alt'
-  if (key === 'Shift') return 'Shift'
-  if (key === 'Escape') return 'Esc'
-  if (key.length === 1) return key.toUpperCase()
+  if (key === ' ') {return 'Space'}
+  if (key === 'Control') {return 'Ctrl'}
+  if (key === 'Meta') {return 'Meta'}
+  if (key === 'Alt') {return 'Alt'}
+  if (key === 'Shift') {return 'Shift'}
+  if (key === 'Escape') {return 'Esc'}
+  if (key.length === 1) {return key.toUpperCase()}
   return key
 }
 
@@ -164,7 +164,7 @@ export const KeyFloatWindow = () => {
   const drag = useDraggable(initialPosition(220, 96), { width: 220, height: 200 })
 
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled) {return}
     const domDown = new Map<string, string>()
     const nativeDown = new Map<number, string>()
     const refresh = () => {
@@ -174,7 +174,7 @@ export const KeyFloatWindow = () => {
     const onDown = (event: KeyboardEvent) => {
       const code = event.code || event.key
       const label = normalizeKey(event.key)
-      if (!code) return
+      if (!code) {return}
       const existing = domDown.get(code)
       if (existing && existing !== label) {
         domDown.set(code, label)
@@ -186,7 +186,7 @@ export const KeyFloatWindow = () => {
     }
     const onUp = (event: KeyboardEvent) => {
       const code = event.code || event.key
-      if (domDown.delete(code)) refresh()
+      if (domDown.delete(code)) {refresh()}
     }
     const clear = () => {
       domDown.clear()
@@ -217,7 +217,7 @@ export const KeyFloatWindow = () => {
     }
   }, [enabled])
 
-  if (!enabled) return null
+  if (!enabled) {return null}
   return (
     <div
       ref={(node) => {

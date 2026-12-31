@@ -3,7 +3,11 @@
     "id": "dsnative",
     "android": {
       "sources": ["android/*.kt"],
-      "class": "DsNativePlugin"
+      "class": "DsNativePlugin",
+      "permissions": ["FOREGROUND_SERVICE", "FOREGROUND_SERVICE_DATA_SYNC"],
+      "application": [
+        "        <service android:name=\"dev.mygo.DsKeepAliveService\" android:exported=\"false\" android:foregroundServiceType=\"dataSync\" />"
+      ]
     }
   }
 }

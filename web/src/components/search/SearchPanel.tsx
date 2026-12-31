@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { useTranslate } from '../../i18n/index.js'
 import { IconCloseOutline16 } from '../base/icons.js'
 import { IconButton } from '../base/IconButton.js'
@@ -17,6 +17,8 @@ export const SearchPanel = ({ onOpenChange }: { onOpenChange?: (open: boolean) =
   const [snapshot, setSnapshot] = useState<{ entry: string; sources: typeof sources } | null>(null)
   const [closing, setClosing] = useState(false)
   const timer = useRef(0)
+  const snapshotRef = useRef(snapshot)
+  snapshotRef.current = snapshot
 
   useEffect(() => {
     if (timer.current) {
@@ -28,7 +30,7 @@ export const SearchPanel = ({ onOpenChange }: { onOpenChange?: (open: boolean) =
       setClosing(false)
       return
     }
-    if (!snapshot) {
+    if (!snapshotRef.current) {
       return
     }
     setClosing(true)

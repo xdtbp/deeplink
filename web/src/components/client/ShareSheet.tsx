@@ -132,7 +132,6 @@ export const ShareSheet = () => {
             clearShareImageFallback()
           } catch (error) {
             clearShareImageFallback()
-            console.error('原生分享图片启动失败，使用画布兜底', error)
           }
           if (!started) {
             await renderCanvasImage(url, session, capturedSelected)
@@ -176,7 +175,6 @@ export const ShareSheet = () => {
         showToast({ key: 'shareFailed', type: 'error' })
       }
     } catch (error) {
-      console.error('分享失败', error)
       showToast({ key: 'shareFailed', type: 'error' })
     } finally {
       useShareSelection.getState().setBusy(false)

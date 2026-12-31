@@ -1,13 +1,19 @@
 /**
- * 生成期间的唤醒锁：安卓壳在回答流式输出时持有 PARTIAL_WAKE_LOCK，
- * 退到后台也不会因为 CPU 休眠把连接掐断。
+ * 后台任务保活：回答流式输出、附件上传/下载期间，安卓壳持有 CPU 唤醒锁并启动
+ * 前台服务通知，退到后台后仍保持连接与任务完成；全部任务结束后释放。
  */
 
-type PowerBridge = { begin?: () => void; end?: () => void }
+type PowerBridge = {
+  begin?: (reason?: string) => void
+  end?: () => void
+  stopAll?: () => void
+}
 
 const bridge = () => (window as unknown as { AndroidPower?: PowerBridge }).AndroidPower
 
-let activeStreams = 0
+export type KeepAliveReason = 'chat' | 'upload' | 'download'
+
+let activeTasks = 0
 let pageHideBound = false
 
 const bindPageHide = () => {
@@ -16,34 +22,39 @@ const bindPageHide = () => {
   }
   pageHideBound = true
   window.addEventListener('pagehide', () => {
-    activeStreams = 0
+    activeTasks = 0
     try {
-      bridge()?.end?.()
+      const api = bridge()
+      if (api?.stopAll) {
+        api.stopAll()
+      } else {
+        api?.end?.()
+      }
     } catch {
       // ignore
     }
   })
 }
 
-export const beginStreamKeepAlive = () => {
+export const beginKeepAlive = (reason: KeepAliveReason = 'chat') => {
   bindPageHide()
-  activeStreams += 1
-  if (activeStreams !== 1) {
+  activeTasks += 1
+  if (activeTasks !== 1) {
     return
   }
   try {
-    bridge()?.begin?.()
+    bridge()?.begin?.(reason)
   } catch {
     /* 浏览器里没有原生桥，忽略 */
   }
 }
 
-export const endStreamKeepAlive = () => {
-  if (activeStreams <= 0) {
+export const endKeepAlive = () => {
+  if (activeTasks <= 0) {
     return
   }
-  activeStreams -= 1
-  if (activeStreams !== 0) {
+  activeTasks -= 1
+  if (activeTasks !== 0) {
     return
   }
   try {
@@ -52,3 +63,7 @@ export const endStreamKeepAlive = () => {
     /* 同上 */
   }
 }
+
+export const beginStreamKeepAlive = () => beginKeepAlive('chat')
+
+export const endStreamKeepAlive = endKeepAlive

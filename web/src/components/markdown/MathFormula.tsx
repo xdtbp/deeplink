@@ -38,6 +38,12 @@ const useMathHtml = (input: string, isInline: boolean): MathHtmlResult => {
   )
 
   useEffect(() => {
+    if (!streaming) {
+      lastHtmlRef.current = null
+    }
+  }, [streaming])
+
+  useEffect(() => {
     let cancelled = false
     let timer = 0
     let attempts = 0
@@ -90,7 +96,9 @@ const useMathHtml = (input: string, isInline: boolean): MathHtmlResult => {
       const html = katex
         .renderToString(input, { throwOnError: true, strict: false, displayMode: !isInline })
         .slice(prefix.length, -suffix.length)
-      lastHtmlRef.current = { html, input, inline: isInline }
+      if (streaming) {
+        lastHtmlRef.current = { html, input, inline: isInline }
+      }
       return { renderMode: 'katex', html }
     } catch {
       const last = lastHtmlRef.current

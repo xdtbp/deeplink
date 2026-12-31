@@ -33,6 +33,8 @@ const RUNNABLE_HTML_LANGS = new Set([
   'htm',
   'html5',
   'xhtml',
+  'xht',
+  'shtml',
   'text/html',
   'application/xhtml+xml',
   'html+xml',

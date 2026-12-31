@@ -10,12 +10,14 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/protocol"
 )
 
 //go:embed native_bridge.js
@@ -32,6 +34,8 @@ var webRecoveryTimes []time.Time
 
 func requestWebPageRecovery(reason string) {
 	nativeLogf("webview", "render process gone reason=%s", reason)
+	// 页面渲染进程已丢失，后台任务与唤醒锁不再有页面承载，立即释放避免残留
+	go runtimeBridge.PowerStopAll()
 	webRecoveryMu.Lock()
 	webRecoveryPending = true
 	webRecoveryMu.Unlock()
@@ -142,7 +146,11 @@ func drainNativeFallback() {
 			return
 		}
 		code := q.pending[0]
+		q.pending[0] = ""
 		q.pending = q.pending[1:]
+		if len(q.pending) == 0 {
+			q.pending = nil
+		}
 		q.mu.Unlock()
 		evalBridgeJS(code)
 	}
@@ -178,7 +186,9 @@ func enqueueNativeFallback(code string) {
 		return
 	}
 	if !q.useEvent {
-		q.pending = append(q.pending, code)
+		if len(q.pending) < 4096 {
+			q.pending = append(q.pending, code)
+		}
 		if !q.draining {
 			q.draining = true
 			go drainNativeFallback()
@@ -263,9 +273,11 @@ func nativeBridgeDispatch(method string, args []json.RawMessage) (any, error) {
 	case "ping":
 		return "pong", nil
 	case "app.version":
-		return "2.0.7", nil
+		return "2.0.8", nil
 	case "app.mygoVersion":
 		return runtimeBridge.AppMygoVersion(), nil
+	case "app.webviewVersion":
+		return runtimeBridge.AppWebviewVersion(), nil
 	case "app.safeArea":
 		return runtimeBridge.AppSafeArea(), nil
 	case "app.setEventMode":
@@ -424,9 +436,11 @@ func nativeBridgeDispatch(method string, args []json.RawMessage) (any, error) {
 	case "theme.setTextZoom":
 		return runtimeBridge.ThemeSetTextZoom(int(numVal(bridgeStr(args, 0)))), nil
 	case "power.begin":
-		return runtimeBridge.PowerBegin(), nil
+		return runtimeBridge.PowerBegin(bridgeStr(args, 0)), nil
 	case "power.end":
 		return runtimeBridge.PowerEnd(), nil
+	case "power.stopAll":
+		return runtimeBridge.PowerStopAll(), nil
 	case "file.storageInfo":
 		runtimeBridge.FileStorageInfo(bridgeStr(args, 0))
 		return true, nil
@@ -553,6 +567,8 @@ func nativeBridgeDispatch(method string, args []json.RawMessage) (any, error) {
 		return runtimeBridge.MediaPhotoPreview(bridgeStr(args, 0), int(numVal(bridgeStr(args, 1)))), nil
 	case "media.getPhotoData":
 		return runtimeBridge.MediaPhotoData(bridgeStr(args, 0)), nil
+	case "media.getPhotoFile":
+		return runtimeBridge.MediaPhotoFile(bridgeStr(args, 0)), nil
 	case "auth.cached":
 		return dshAuth.Cached(), nil
 	case "auth.token":
@@ -578,7 +594,7 @@ func shouldLogBridgeCall(method string) bool {
 	switch method {
 	case "ping", "app.updateImeCursorAnchor", "app.setComposerInputActive",
 		"app.setComposerNewlineAction", "app.setKeyFloatActive", "app.setKeyTestActive",
-		"app.haptic", "theme.applyTheme", "media.getPhotoPreview", "media.getPhotoData",
+		"app.haptic", "theme.applyTheme", "media.getPhotoPreview", "media.getPhotoData", "media.getPhotoFile",
 		"voice.hasPermission", "app.permissionState", "app.webviewDebugEnabled",
 		"app.clipboardWrite", "app.clipboardRead", "app.micStreamStart", "app.micStreamStop":
 		return false
@@ -587,7 +603,9 @@ func shouldLogBridgeCall(method string) bool {
 }
 
 type bridgeUpload struct {
-	data      strings.Builder
+	file      *os.File
+	path      string
+	size      int64
 	updatedAt time.Time
 }
 
@@ -600,42 +618,76 @@ const (
 	bridgeUploadTTL        = 10 * time.Minute
 )
 
+func bridgeUploadDropLocked(up *bridgeUpload) {
+	if up == nil {
+		return
+	}
+	if up.file != nil {
+		_ = up.file.Close()
+		up.file = nil
+	}
+	if up.path != "" {
+		_ = os.Remove(up.path)
+		up.path = ""
+	}
+}
+
 func bridgeUploadBegin(args []json.RawMessage) error {
 	id := bridgeStr(args, 0)
 	if id == "" {
 		return fmt.Errorf("missing upload id")
+	}
+	f, err := os.CreateTemp(cacheDataDir(), "bridge-upload-*")
+	if err != nil {
+		return err
 	}
 	bridgeUploadMu.Lock()
 	defer bridgeUploadMu.Unlock()
 	now := time.Now()
 	for key, up := range bridgeUploads {
 		if now.Sub(up.updatedAt) > bridgeUploadTTL {
+			bridgeUploadDropLocked(up)
 			delete(bridgeUploads, key)
 		}
 	}
-	if len(bridgeUploads) >= maxBridgeUploadEntries {
+	if old := bridgeUploads[id]; old != nil {
+		bridgeUploadDropLocked(old)
+	} else if len(bridgeUploads) >= maxBridgeUploadEntries {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
 		return fmt.Errorf("too many uploads")
 	}
-	up := &bridgeUpload{updatedAt: now}
-	up.data.Grow(64 * 1024)
-	bridgeUploads[id] = up
+	bridgeUploads[id] = &bridgeUpload{file: f, path: f.Name(), updatedAt: now}
 	return nil
 }
 
 func bridgeUploadChunk(args []json.RawMessage) error {
 	id := bridgeStr(args, 0)
 	chunk := bridgeStr(args, 1)
+	raw, err := base64.StdEncoding.DecodeString(chunk)
+	if err != nil {
+		return err
+	}
 	bridgeUploadMu.Lock()
 	defer bridgeUploadMu.Unlock()
 	up := bridgeUploads[id]
 	if up == nil {
 		return fmt.Errorf("unknown upload id")
 	}
-	if up.data.Len()+len(chunk) > maxBridgeUploadBytes {
+	if up.size+int64(len(chunk)) > maxBridgeUploadBytes {
+		bridgeUploadDropLocked(up)
 		delete(bridgeUploads, id)
 		return fmt.Errorf("upload too large")
 	}
-	up.data.WriteString(chunk)
+	if up.file == nil {
+		return fmt.Errorf("upload closed")
+	}
+	if _, err := up.file.Write(raw); err != nil {
+		bridgeUploadDropLocked(up)
+		delete(bridgeUploads, id)
+		return err
+	}
+	up.size += int64(len(chunk))
 	up.updatedAt = time.Now()
 	return nil
 }
@@ -649,18 +701,37 @@ func bridgeUploadFinish(args []json.RawMessage) (bridgeRequest, error) {
 	if up == nil {
 		return bridgeRequest{}, fmt.Errorf("unknown upload id")
 	}
-	raw, err := base64.StdEncoding.DecodeString(up.data.String())
+	path := up.path
+	if up.file != nil {
+		_ = up.file.Close()
+		up.file = nil
+	}
+	defer func() {
+		if path != "" {
+			_ = os.Remove(path)
+		}
+	}()
+	f, err := os.Open(path)
 	if err != nil {
 		return bridgeRequest{}, err
 	}
+	defer f.Close()
 	var req bridgeRequest
-	if err := json.Unmarshal(raw, &req); err != nil {
+	if err := json.NewDecoder(f).Decode(&req); err != nil {
 		return bridgeRequest{}, err
 	}
 	if req.Method == "" || strings.HasPrefix(req.Method, "bridge.upload") {
 		return bridgeRequest{}, fmt.Errorf("invalid upload method")
 	}
 	return req, nil
+}
+
+func bridgeUploadAbort(id string) {
+	bridgeUploadMu.Lock()
+	up := bridgeUploads[id]
+	delete(bridgeUploads, id)
+	bridgeUploadMu.Unlock()
+	bridgeUploadDropLocked(up)
 }
 
 func appOriginAllowed(origin string) bool {
@@ -764,9 +835,7 @@ func serveNativeBridge(w http.ResponseWriter, r *http.Request) {
 			case "bridge.uploadChunk":
 				uploadErr = bridgeUploadChunk(req.Args)
 			case "bridge.uploadAbort":
-				bridgeUploadMu.Lock()
-				delete(bridgeUploads, bridgeStr(req.Args, 0))
-				bridgeUploadMu.Unlock()
+				bridgeUploadAbort(bridgeStr(req.Args, 0))
 			case "bridge.uploadFinish":
 				var inner bridgeRequest
 				inner, uploadErr = bridgeUploadFinish(req.Args)
@@ -962,6 +1031,44 @@ func (NativeBridge) PhotoData(id string) string {
 	return runtimeBridge.MediaPhotoData(id)
 }
 
+func (NativeBridge) PhotoFile(id string) string {
+	return runtimeBridge.MediaPhotoFile(id)
+}
+
+func (NativeBridge) FileBeginSave(name, mime string) bool {
+	return runtimeBridge.FileBeginSave(name, mime)
+}
+
+func (NativeBridge) FileAppendSave(base64Data string) bool {
+	return runtimeBridge.FileAppendSave(base64Data)
+}
+
+func (NativeBridge) FileEndSave() bool {
+	return runtimeBridge.FileEndSave()
+}
+
+func (NativeBridge) FileAbortSave() bool {
+	runtimeBridge.FileAbortSave()
+	return true
+}
+
+func (NativeBridge) FileBeginAlbum(name, mime string) bool {
+	return runtimeBridge.FileBeginAlbum(name, mime)
+}
+
+func (NativeBridge) FileAppendAlbum(base64Data string) bool {
+	return runtimeBridge.FileAppendAlbum(base64Data)
+}
+
+func (NativeBridge) FileEndAlbum() bool {
+	return runtimeBridge.FileEndAlbum()
+}
+
+func (NativeBridge) FileAbortAlbum() bool {
+	runtimeBridge.FileAbortAlbum()
+	return true
+}
+
 func setupBridgeMethodGuard() {
 	mygo.Intercept(func(ctx context.Context, call mygo.CallInfo, next func(context.Context) (any, error)) (any, error) {
 		caller := mygo.CallerWindow(ctx)
@@ -975,7 +1082,7 @@ func setupBridgeMethodGuard() {
 func main() {
 	// 收紧 Go 堆上限并提高 GC 频率，降低原生进程常驻内存
 	debug.SetGCPercent(50)
-	debug.SetMemoryLimit(96 << 20)
+	debug.SetMemoryLimit(80 << 20)
 	mygo.Bind(NativeBridge{})
 	setupBridgeMethodGuard()
 	go dsChatEventLoop()
@@ -985,8 +1092,8 @@ func main() {
 		emitNativeCall("__dsMemoryTrim", map[string]any{})
 		go debug.FreeOSMemory()
 	})
-	_ = mygo.Protocol.HandleFunc("bridge", serveNativeBridge)
-	_ = mygo.Protocol.HandleFunc("sandbox", serveRunnerSandbox)
+	_ = protocol.HandleFunc("bridge", serveNativeBridge)
+	_ = protocol.HandleFunc("sandbox", serveRunnerSandbox)
 	setupNativePluginEvents()
 	setupNativeCameraEvents()
 	runtimeBridge.loadSettings()
@@ -996,10 +1103,13 @@ func main() {
 		previewCleanupOrphans()
 	}()
 	go migrateLegacyAsrModels()
-	nativeLogf("app", "DeepLink Go bridge starting version=2.0.7")
+	nativeLogf("app", "DeepLink Go bridge starting version=2.0.8")
 	mygo.App.WhenReady(func() {
 		syncNativeLocale()
-		pageOpts := mygo.PageOptions{Autoplay: mygo.AutoplayAllow}
+		pageOpts := mygo.PageOptions{
+			Autoplay:             mygo.AutoplayAllow,
+			BackgroundThrottling: mygo.ThrottlingOff,
+		}
 		if runtimeBridge.WebviewDebugEnabledValue() {
 			pageOpts.DevTools = mygo.DevToolsEnabled
 			// 偏好开启调试时必须在创建 WebView 前同步打开系统 WebView 调试开关，

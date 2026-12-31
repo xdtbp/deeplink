@@ -54,28 +54,6 @@ const boot = async () => {
   installImeHook()
   installKeyboardPolicy()
   setupTheme()
-  // 公式引擎体积较大：空闲时再预加载，避免无公式页面启动阶段抢占解析与带宽
-  const prefetchKatex = () => {
-    try {
-      void import('./services/markdown/katex.js')
-        .then(({ ensureKatex }) => ensureKatex())
-        .catch(() => {})
-    } catch {
-      // 预加载失败不影响启动，真正渲染公式时仍会按需加载
-    }
-  }
-  const idle = (
-    window as unknown as {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
-    }
-  ).requestIdleCallback
-  window.setTimeout(() => {
-    if (typeof idle === 'function') {
-      idle(prefetchKatex, { timeout: 2000 })
-    } else {
-      prefetchKatex()
-    }
-  }, 5000)
   applyLayoutModeAttributes()
   const root = createRoot(document.getElementById('root') as HTMLElement)
   root.render(<App />)

@@ -136,8 +136,8 @@ const secondsOf = (message: Extract<Session['messages'][number], { role: 'assist
     : []
   for (let index = blocks.length - 1; index >= 0; index -= 1) {
     const block = blocks[index]
-    if (block.type !== 'thinking') continue
-    if (block.elapsedSeconds) return Math.max(1, Math.round(block.elapsedSeconds))
+    if (block.type !== 'thinking') {continue}
+    if (block.elapsedSeconds) {return Math.max(1, Math.round(block.elapsedSeconds))}
     if (block.startedAt && block.endedAt) {
       return Math.max(1, Math.round((block.endedAt - block.startedAt) / 1000))
     }

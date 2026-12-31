@@ -938,6 +938,36 @@ html:not([data-desktop-mode]) {
   transform: scale(1);
 }
 
+/* 读取原图期间立即给出点击反馈：缩略图压暗并显示旋转指示 */
+.recentItemBusy img {
+  opacity: 0.55;
+}
+
+.recentItemBusy .recentCheck {
+  opacity: 0;
+}
+
+.recentSpinner {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 24px;
+  height: 24px;
+  margin: -12px 0 0 -12px;
+  box-sizing: border-box;
+  border: 2.5px solid rgba(255, 255, 255, 0.45);
+  border-top-color: #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.35);
+  animation: recentPhotoSpin 0.8s linear infinite;
+}
+
+@keyframes recentPhotoSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 /* 缩略图上的整块点击区：点图先看大图（删除按钮层级更高，不受影响） */
 .previewHit {
   position: absolute;

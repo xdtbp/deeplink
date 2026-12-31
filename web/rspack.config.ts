@@ -82,6 +82,12 @@ export const createConfig = ({
         enforce: 'pre',
         loader: path.resolve(root, 'scripts/legacy-regex-loader.cjs'),
       },
+      // KaTeX 字体只保留 woff2，去掉重复的 woff / ttf 回退
+      {
+        test: /katex[\\/]dist[\\/]katex\.min\.css$/,
+        enforce: 'pre',
+        loader: path.resolve(root, 'scripts/katex-woff2-loader.cjs'),
+      },
       { test: /\.(woff2?|ttf)$/, type: 'asset/resource' },
       { test: /\.(png|jpe?g|webp|gif|svg)$/, type: 'asset/resource' },
     ],

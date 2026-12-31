@@ -111,3 +111,22 @@ export const IconCheckOutline20 = () => (
     />
   </svg>
 )
+
+/** 重拍：环形箭头 */
+export const IconRetakeOutline20 = () => (
+  <svg width={20} height={20} viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path
+      d="M15.8 8.2A6.2 6.2 0 0 0 4.4 7.4M4.2 11.8a6.2 6.2 0 0 0 11.4.8"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+    />
+    <path
+      d="M15.5 4.6v3.8h-3.8M4.5 15.4v-3.8h3.8"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+)

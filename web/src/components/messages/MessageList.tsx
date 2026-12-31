@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
 import { useTranslate } from '../../i18n/index.js'
 import {
@@ -49,6 +49,73 @@ const STICKY_THRESHOLD = 40
 /** 从底部向上多少像素输入框完全收起 */
 const COMPOSER_EXPAND_DISTANCE = 320
 const EMPTY_VERSIONS: MessageVersions = { ids: [], index: -1 }
+
+/**
+ * 离屏较远的消息卸载内容、保留等高占位；首次渲染仍完整挂载以保证长对话
+ * 初始滚动位置与跳转定位精确，随后 IntersectionObserver 再把远端内容卸掉。
+ */
+const LazyMessage = memo(function LazyMessage({
+  messageId,
+  pinned,
+  children,
+}: {
+  messageId: string
+  pinned: boolean
+  children: ReactNode
+}) {
+  const [mounted, setMounted] = useState(true)
+  const holderRef = useRef<HTMLDivElement>(null)
+  const heightRef = useRef(0)
+  const pinnedRef = useRef(pinned)
+  pinnedRef.current = pinned
+
+  useEffect(() => {
+    const node = holderRef.current
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      return
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1]
+        if (!entry) {
+          return
+        }
+        if (entry.isIntersecting || pinnedRef.current) {
+          setMounted(true)
+          return
+        }
+        if (
+          node.contains(document.activeElement) ||
+          node.querySelector('[data-ds-keep-mounted]') !== null
+        ) {
+          return
+        }
+        const height = node.getBoundingClientRect().height
+        if (height <= 0) {
+          return
+        }
+        heightRef.current = height
+        setMounted(false)
+      },
+      { rootMargin: '1400px 0px' }
+    )
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [pinned])
+
+  const style =
+    !mounted && heightRef.current > 0 ? { height: `${heightRef.current}px` } : undefined
+  return (
+    <div
+      ref={holderRef}
+      className={styles.lazyMessage}
+      data-message-id={messageId}
+      style={style}
+    >
+      {mounted ? children : null}
+    </div>
+  )
+})
 
 export const MessageList = ({
   session,
@@ -614,7 +681,7 @@ export const MessageList = ({
     const map = new Map<string, number>()
     let previous = 0
     for (const message of messages) {
-      if (message.role !== 'assistant') continue
+      if (message.role !== 'assistant') {continue}
       const total = message.accumulatedTokenUsage ?? 0
       if (total > 0) {
         map.set(message.id, Math.max(0, total - previous))
@@ -638,38 +705,42 @@ export const MessageList = ({
             className={styles.column}
             data-ds-selection-scope=""
           >
-            {messages.map((message, index) =>
-              message.role === 'user' ? (
-                <UserMessage
-                  key={message.id}
-                  sessionId={session.id}
-                  message={message}
-                  readOnly={readOnly}
-                  canEdit={!readOnly || isDsSource(session.source ?? '')}
-                  retryUploadId={uploadRetryMap.get(message.id) ?? null}
-                  isFirst={index === 0}
-                  isLast={index === lastIndex || index === lastIndex - 1}
-                  busy={streaming}
-                  versions={versions.get(message.id) ?? EMPTY_VERSIONS}
-                  onSelectVersion={selectVersion}
-                />
-              ) : (
-                <AssistantMessage
-                  key={message.id}
-                  sessionId={session.id}
-                  message={message}
-                  source={session.source ?? 'local'}
-                  turnTokens={turnTokens.get(message.id)}
-                  readOnly={readOnly}
-                  canRegenerate={canRegenerate}
-                  isLast={index === lastIndex}
-                  streaming={streaming && index === lastIndex}
-                  busy={streaming}
-                  versions={versions.get(message.id) ?? EMPTY_VERSIONS}
-                  onSelectVersion={selectVersion}
-                />
-              )
-            )}
+            {messages.map((message, index) => (
+              <LazyMessage
+                key={message.id}
+                messageId={message.id}
+                pinned={index === lastIndex}
+              >
+                {message.role === 'user' ? (
+                  <UserMessage
+                    sessionId={session.id}
+                    message={message}
+                    readOnly={readOnly}
+                    canEdit={!readOnly || isDsSource(session.source ?? '')}
+                    retryUploadId={uploadRetryMap.get(message.id) ?? null}
+                    isFirst={index === 0}
+                    isLast={index === lastIndex || index === lastIndex - 1}
+                    busy={streaming}
+                    versions={versions.get(message.id) ?? EMPTY_VERSIONS}
+                    onSelectVersion={selectVersion}
+                  />
+                ) : (
+                  <AssistantMessage
+                    sessionId={session.id}
+                    message={message}
+                    source={session.source ?? 'local'}
+                    turnTokens={turnTokens.get(message.id)}
+                    readOnly={readOnly}
+                    canRegenerate={canRegenerate}
+                    isLast={index === lastIndex}
+                    streaming={streaming && index === lastIndex}
+                    busy={streaming}
+                    versions={versions.get(message.id) ?? EMPTY_VERSIONS}
+                    onSelectVersion={selectVersion}
+                  />
+                )}
+              </LazyMessage>
+            ))}
           </div>
         </div>
         {showScrollButton ? (

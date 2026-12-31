@@ -49,6 +49,19 @@ const emptyDocMetrics = (): DocMetrics => ({
 const DARK_BG = '#1b1b1c'
 const DARK_TEXT = '#e8e8ea'
 
+/** 预览文档内部禁用浏览器 pinch-zoom，双指缩放只交给预览层自己的手势处理 */
+const ensurePreviewTouchStyle = (doc: Document) => {
+  if (doc.getElementById('ds-preview-touch-style')) {
+    return
+  }
+  const style = doc.createElement('style')
+  style.id = 'ds-preview-touch-style'
+  style.textContent =
+    'html,body{touch-action:pan-x pan-y!important;overscroll-behavior:contain!important;}' +
+    '*{touch-action:pan-x pan-y!important;}'
+  ;(doc.head || doc.documentElement).appendChild(style)
+}
+
 const ensurePreviewThemeStyle = (doc: Document): HTMLStyleElement => {
   let style = doc.getElementById('ds-preview-theme-style') as HTMLStyleElement | null
   if (!style) {
@@ -89,7 +102,6 @@ export const HtmlViewer = ({ sessionId, layout, sheets }: Props) => {
   const rootRef = useRef<HTMLDivElement>(null)
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const [viewportWidth, setViewportWidth] = useState(() => Math.max(240, window.innerWidth))
-  const [html, setHtml] = useState('')
   const [blobUrl, setBlobUrl] = useState('')
   const [scale, setScale] = useState(1)
   const [sheetIndex, setSheetIndex] = useState(0)
@@ -163,9 +175,9 @@ export const HtmlViewer = ({ sessionId, layout, sheets }: Props) => {
   useEffect(() => {
     const controller = new AbortController()
     let cancelled = false
+    let createdUrl = ''
     setLoading(true)
     setError('')
-    setHtml('')
     setBlobUrl('')
     loadedUrlRef.current = ''
     if (layout !== 'sheet') {
@@ -185,7 +197,8 @@ export const HtmlViewer = ({ sessionId, layout, sheets }: Props) => {
         if (cancelled) {
           return
         }
-        setHtml(text)
+        createdUrl = URL.createObjectURL(new Blob([text], { type: 'text/html;charset=utf-8' }))
+        setBlobUrl(createdUrl)
       })
       .catch(() => {
         if (cancelled || controller.signal.aborted) {
@@ -199,19 +212,11 @@ export const HtmlViewer = ({ sessionId, layout, sheets }: Props) => {
     return () => {
       cancelled = true
       controller.abort()
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl)
+      }
     }
   }, [sessionId, layoutWidth, sheetIndex, layout, t])
-
-  useEffect(() => {
-    if (!html) {
-      return
-    }
-    const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }))
-    setBlobUrl(url)
-    return () => {
-      URL.revokeObjectURL(url)
-    }
-  }, [html])
 
   useEffect(
     () => () => {
@@ -561,6 +566,7 @@ export const HtmlViewer = ({ sessionId, layout, sheets }: Props) => {
     }
     loadedUrlRef.current = blobUrl
     cleanupFrame()
+    ensurePreviewTouchStyle(doc)
     if (layout === 'slides') {
       setupSlides(doc)
       applySlidesFrame(scaleRef.current)

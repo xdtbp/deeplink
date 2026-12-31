@@ -1,4 +1,4 @@
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { memo, useEffect, useRef, type CSSProperties } from 'react'
 import { useAdaptiveChatPageMargin, useIsMobile } from '../../app/viewport.js'
 import { useTranslate } from '../../i18n/index.js'

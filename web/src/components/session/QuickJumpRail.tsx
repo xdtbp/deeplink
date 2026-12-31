@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { translate, useTranslate } from '../../i18n/index.js'
 import type { Message } from '../../services/chat/types.js'
 import { useDismiss } from '../base/anchored.js'

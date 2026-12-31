@@ -10,7 +10,7 @@
  */
 
 import { Fragment, useEffect, useRef, useState } from 'react'
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 
 import styles from './ReadingBars.module.css'
 

@@ -1063,6 +1063,9 @@ html:not([data-desktop-mode]) {
   z-index: 60;
   box-sizing: border-box;
   padding: 6px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 14px;
   background: var(--dsw-alias-bg-layer-2);
@@ -1103,11 +1106,19 @@ html:not([data-desktop-mode]) {
 }
 
 /* 一级 / 二级内容切换：前进从右滑入，返回从左滑入 */
-.sourceMenuList[data-level-dir] {
+.sourceMenuLevel {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.sourceMenuLevel[data-level-dir] {
   animation: sourceLevelIn 0.16s var(--ds-ease-in-out) both;
 }
 
-.sourceMenuList[data-level-dir='back'] {
+.sourceMenuLevel[data-level-dir='back'] {
   animation-name: sourceLevelBackIn;
 }
 
@@ -1175,9 +1186,10 @@ html:not([data-desktop-mode]) {
 
 .sourceMenuList {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
-  /* 最长约 6 行账号；超出后滚动，但不显示滚动条 */
-  max-height: 336px;
+  min-height: 0;
+  /* 账号过多时只在中间区域滚动，返回栏与刷新栏固定在上下两端 */
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
@@ -1190,6 +1202,7 @@ html:not([data-desktop-mode]) {
 
 .sourceRow {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 8px;
   box-sizing: border-box;
@@ -1281,6 +1294,7 @@ html:not([data-desktop-mode]) {
 
 .sourceRefreshRow {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 6px;
   box-sizing: border-box;
@@ -1335,6 +1349,7 @@ html:not([data-desktop-mode]) {
 
 .sourceBackRow {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 6px;
   box-sizing: border-box;

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -203,7 +204,7 @@ func dshRequestOnce(method, target string, body map[string]any, token string) (m
 	var reader io.Reader
 	if body != nil {
 		raw, _ := json.Marshal(body)
-		reader = strings.NewReader(string(raw))
+		reader = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequest(method, target, reader)
 	if err != nil {

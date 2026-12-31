@@ -94,6 +94,9 @@ export const toggleReadAloud = (
   }
   const controller = new AbortController()
   const context = new AudioContext({ sampleRate: TTS_SAMPLE_RATE })
+  if (context.state === 'suspended') {
+    void context.resume().catch(() => undefined)
+  }
   current = { controller, context }
   useReadAloud.setState({ messageId, status: 'loading' })
   // 音色在开始朗读时读取，设置中切换后下一次朗读生效
@@ -147,3 +150,38 @@ export const toggleReadAloud = (
     }
   })()
 }
+
+const AUTO_READ_KEY = 'chat-demo:auto-read-aloud'
+
+const readAutoReadFlag = (): boolean => {
+  try {
+    return localStorage.getItem(AUTO_READ_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+type AutoReadState = {
+  enabled: boolean
+  setEnabled: (enabled: boolean) => void
+}
+
+/** 自动朗读开关：开启后每条 AI 回复生成完成时默认朗读 */
+export const useAutoReadAloud = create<AutoReadState>((set) => ({
+  enabled: readAutoReadFlag(),
+  setEnabled: (enabled) => {
+    try {
+      if (enabled) {
+        localStorage.setItem(AUTO_READ_KEY, 'true')
+      } else {
+        localStorage.removeItem(AUTO_READ_KEY)
+      }
+    } catch {
+      // 存储不可用时仅本次会话生效
+    }
+    if (!enabled) {
+      stopReadAloud()
+    }
+    set({ enabled })
+  },
+}))

@@ -190,41 +190,46 @@
   transform: scale(0.95);
 }
 
-/* 左下角重拍按钮 */
+/* 左下角重拍：与顶部角落一致的圆形图标按钮 */
 .retakeButton {
   margin-right: auto;
-  height: 42px;
-  padding: 0 20px;
-  border: none;
-  border-radius: 999px;
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
-  font: inherit;
-  font-size: 14px;
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    transform 0.14s var(--ds-ease-in-out),
-    opacity 0.14s var(--ds-ease-in-out);
 }
 
-.retakeButton:not(:disabled):active {
-  transform: scale(0.95);
+/* 左右下角两个按钮显式保持同一尺寸 */
+.retakeButton,
+.confirmButton {
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  padding: 0;
+  border-radius: 50%;
 }
 
-.retakeButton:disabled {
+/* 右下角确认：标准圆形主色按钮 */
+.confirmButton {
+  background: var(--dsw-alias-button-primary-fill, #4d6bfe);
+  color: #fff;
+  box-shadow: 0 4px 12px rgba(77, 107, 254, 0.24);
+}
+
+.confirmButton:not(:disabled):active {
+  transform: scale(0.94);
+  background: var(--dsw-alias-button-primary-hover, #3f5ef0);
+}
+
+.confirmButton:disabled {
   opacity: 0.45;
   cursor: default;
 }
 
-/* 右下角确认：圆形主色按钮 */
-.confirmButton {
+/* 裁切模式的应用按钮：文字胶囊 */
+.applyButton {
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 52px;
-  min-width: 52px;
-  padding: 0 22px;
+  height: 42px;
+  padding: 0 20px;
   border: none;
   border-radius: 999px;
   background: var(--dsw-alias-button-primary-fill, #4d6bfe);
@@ -239,11 +244,11 @@
     opacity 0.14s var(--ds-ease-in-out);
 }
 
-.confirmButton:not(:disabled):active {
+.applyButton:not(:disabled):active {
   transform: scale(0.94);
 }
 
-.confirmButton:disabled {
+.applyButton:disabled {
   opacity: 0.45;
   cursor: default;
 }

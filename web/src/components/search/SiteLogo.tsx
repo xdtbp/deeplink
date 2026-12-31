@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react'
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { FallbackImage } from './FallbackImage.js'
 import { IconLinkOutline14 } from '../base/icons.js'
 import type { Source } from '../../services/chat/view.js'

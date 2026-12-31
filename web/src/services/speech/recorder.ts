@@ -82,15 +82,21 @@ export const startRecording = async (onLimit: () => void): Promise<Recording> =>
     analyser = context.createAnalyser()
     analyser.fftSize = 512
     analyser.smoothingTimeConstant = 0.2
-    const chunks: Float32Array[] = []
+    const chunks: Int16Array[] = []
     let length = 0
     let limited = false
     processor.onaudioprocess = (event) => {
       if (limited) {
         return
       }
-      chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)))
-      length += BUFFER_SIZE
+      const input = event.inputBuffer.getChannelData(0)
+      const pcm = new Int16Array(input.length)
+      for (let i = 0; i < input.length; i++) {
+        const sample = Math.max(-1, Math.min(1, input[i]))
+        pcm[i] = Math.round(sample < 0 ? sample * 0x8000 : sample * 0x7fff)
+      }
+      chunks.push(pcm)
+      length += pcm.length
       if (length >= MAX_SECONDS * rate) {
         limited = true
         onLimit()
@@ -111,8 +117,11 @@ export const startRecording = async (onLimit: () => void): Promise<Recording> =>
         if (length === 0) {
           return null
         }
+        if (rate === SAMPLE_RATE) {
+          return encodeWavPcm16(chunks, length)
+        }
         const samples = mergeChunks(chunks, length)
-        return encodeWav(rate === SAMPLE_RATE ? samples : resample(samples, rate, SAMPLE_RATE))
+        return encodeWav(resample(samples, rate, SAMPLE_RATE))
       },
       cancel: release,
       analyser,
@@ -123,12 +132,14 @@ export const startRecording = async (onLimit: () => void): Promise<Recording> =>
   }
 }
 
-/** 把分块 PCM 拼成一整段 */
-const mergeChunks = (chunks: Float32Array[], length: number) => {
+/** 分块 16-bit PCM 合并为 Float32（仅非 16kHz 回退重采样时使用） */
+const mergeChunks = (chunks: Int16Array[], length: number) => {
   const out = new Float32Array(length)
   let offset = 0
   for (const chunk of chunks) {
-    out.set(chunk, offset)
+    for (let i = 0; i < chunk.length; i++) {
+      out[offset + i] = chunk[i] / 32768
+    }
     offset += chunk.length
   }
   return out
@@ -152,11 +163,7 @@ const resample = (input: Float32Array, from: number, to: number) => {
   return out
 }
 
-const encodeWav = (samples: Float32Array) => {
-  const limited = samples.subarray(0, Math.min(samples.length, MAX_SECONDS * SAMPLE_RATE))
-  const count = limited.length
-  const buffer = new ArrayBuffer(44 + count * 2)
-  const view = new DataView(buffer)
+const writeWavHeader = (view: DataView, count: number) => {
   const writeString = (offset: number, text: string) => {
     for (let i = 0; i < text.length; i++) {
       view.setUint8(offset + i, text.charCodeAt(i))
@@ -167,14 +174,44 @@ const encodeWav = (samples: Float32Array) => {
   writeString(8, 'WAVE')
   writeString(12, 'fmt ')
   view.setUint32(16, 16, true)
-  view.setUint16(20, 1, true) // PCM
-  view.setUint16(22, 1, true) // 单声道
+  view.setUint16(20, 1, true)
+  view.setUint16(22, 1, true)
   view.setUint32(24, SAMPLE_RATE, true)
   view.setUint32(28, SAMPLE_RATE * 2, true)
   view.setUint16(32, 2, true)
   view.setUint16(34, 16, true)
   writeString(36, 'data')
   view.setUint32(40, count * 2, true)
+}
+
+/** 直接把 16-bit PCM 分块写入 WAV，避免再并存一份完整的 Float32 样本 */
+const encodeWavPcm16 = (chunks: Int16Array[], length: number) => {
+  const count = Math.min(length, MAX_SECONDS * SAMPLE_RATE)
+  const buffer = new ArrayBuffer(44 + count * 2)
+  const view = new DataView(buffer)
+  writeWavHeader(view, count)
+  let offset = 44
+  let remaining = count
+  for (const chunk of chunks) {
+    if (remaining <= 0) {
+      break
+    }
+    const take = Math.min(chunk.length, remaining)
+    for (let i = 0; i < take; i++) {
+      view.setInt16(offset, chunk[i], true)
+      offset += 2
+    }
+    remaining -= take
+  }
+  return new Blob([buffer], { type: 'audio/wav' })
+}
+
+const encodeWav = (samples: Float32Array) => {
+  const limited = samples.subarray(0, Math.min(samples.length, MAX_SECONDS * SAMPLE_RATE))
+  const count = limited.length
+  const buffer = new ArrayBuffer(44 + count * 2)
+  const view = new DataView(buffer)
+  writeWavHeader(view, count)
   let offset = 44
   for (let i = 0; i < count; i++) {
     const sample = Math.max(-1, Math.min(1, limited[i]))

@@ -1,4 +1,4 @@
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { memo, useRef, useState, type PointerEvent } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {

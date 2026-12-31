@@ -42,7 +42,6 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.CountDownLatch
@@ -426,9 +425,9 @@ internal class NativeCameraView(
         if (!file.isFile || file.length() == 0L) {
             return
         }
-        val bmp = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull() ?: return
+        val targetW = 720
+        val bmp = decodeSampledBitmap(file, targetW) ?: return
         try {
-            val targetW = 720
             val targetH = max(1, bmp.height * targetW / bmp.width)
             val blurred = gaussianBlurBitmap(bmp, targetW, targetH)
             placeholder.animate().cancel()
@@ -444,6 +443,21 @@ internal class NativeCameraView(
         } finally {
             runCatching { bmp.recycle() }
         }
+    }
+
+    /** 先按目标宽度降采样解码，避免为了 720px 占位图解码整张千万像素照片。 */
+    private fun decodeSampledBitmap(file: File, targetW: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            return null
+        }
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= targetW && sample < 64) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return runCatching { BitmapFactory.decodeFile(file.absolutePath, opts) }.getOrNull()
     }
 
     /** 三遍盒式模糊近似高斯模糊，幅度平滑而非马赛克块。 */
@@ -1254,23 +1268,21 @@ internal class NativeCameraView(
             val h = image.height
             val nv21 = yuv420ToNv21(image, w, h)
             val yuv = YuvImage(nv21, ImageFormat.NV21, w, h, null)
-            val out = ByteArrayOutputStream(nv21.size)
-            if (!yuv.compressToJpeg(Rect(0, 0, w, h), 92, out)) {
-                capturing = false
-                cancelCaptureTimeout()
-                emitError("save", host.tr("拍照失败", "Failed to take photo"))
-                return
-            }
-            val bytes = out.toByteArray()
-            if (bytes.isEmpty()) {
-                capturing = false
-                cancelCaptureTimeout()
-                emitError("save", host.tr("拍照失败", "Failed to take photo"))
-                return
-            }
             val ts = System.currentTimeMillis()
             val file = File(host.sharedDir(), "camera-$ts.jpg")
-            FileOutputStream(file).use { it.write(bytes) }
+            // 直接流式写入文件，避免再复制出整张 JPEG 的 ByteArrayOutputStream 和数组
+            val compressed = try {
+                FileOutputStream(file).use { yuv.compressToJpeg(Rect(0, 0, w, h), 92, it) }
+            } catch (_: Throwable) {
+                false
+            }
+            if (!compressed || file.length() == 0L) {
+                runCatching { file.delete() }
+                capturing = false
+                cancelCaptureTimeout()
+                emitError("save", host.tr("拍照失败", "Failed to take photo"))
+                return
+            }
             val orientation = activePlan?.lens?.let { jpegOrientation(it) } ?: 0
             if (orientation != 0) {
                 runCatching {

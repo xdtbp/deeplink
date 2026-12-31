@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type HTMLAttributes, type MutableRefObject, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { useAnchoredPosition, useDelayedOpen, useDismiss } from '../base/anchored.js'
 import styles from './HoverCard.module.css'
 

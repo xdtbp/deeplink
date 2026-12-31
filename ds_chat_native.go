@@ -204,7 +204,11 @@ func dsRequestJSONCtx(ctx context.Context, target, method string, headers map[st
 		return nil, &dsHTTPError{status: resp.StatusCode}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		text := strings.TrimSpace(string(raw))
+		head := raw
+		if len(head) > 512 {
+			head = head[:512]
+		}
+		text := strings.TrimSpace(string(head))
 		if len(text) > 160 {
 			text = truncateRunes(text, 160)
 		}
@@ -1135,6 +1139,7 @@ type dsUploadBuffer struct {
 	mime     string
 	path     string
 	file     *os.File
+	started  time.Time
 	closed   bool
 	canceled bool
 }
@@ -1182,11 +1187,22 @@ func (s *accountStore) DsChatUploadBegin(requestID, accountID, name, mime string
 		enqueueDsChatEvent(dsChatEvent{"uploadError", requestID, appText("附件上传失败", "Attachment upload failed"), ""})
 		return false
 	}
-	buf := &dsUploadBuffer{token: token, name: name, mime: mime, path: f.Name(), file: f}
+	now := time.Now()
+	buf := &dsUploadBuffer{token: token, name: name, mime: mime, path: f.Name(), file: f, started: now}
 	dsUploadBufsMu.Lock()
+	var stale []*dsUploadBuffer
+	for key, old := range dsUploadBufs {
+		if !old.started.IsZero() && now.Sub(old.started) > 15*time.Minute {
+			delete(dsUploadBufs, key)
+			stale = append(stale, old)
+		}
+	}
 	old := dsUploadBufs[requestID]
 	dsUploadBufs[requestID] = buf
 	dsUploadBufsMu.Unlock()
+	for _, item := range stale {
+		item.discard()
+	}
 	if old != nil {
 		old.discard()
 	}

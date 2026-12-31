@@ -286,9 +286,9 @@ export const addDsAccount = (
   const list = webLoad()
   const existing = list.find((item) => item.type === 'ds' && item.token === token)
   if (existing) {
-    if (!existing.name && name) existing.name = name
-    if (!existing.avatar && avatar) existing.avatar = avatar
-    if (uid) existing.uid = uid
+    if (!existing.name && name) {existing.name = name}
+    if (!existing.avatar && avatar) {existing.avatar = avatar}
+    if (uid) {existing.uid = uid}
     webSave(list)
     return { ok: true, account: existing }
   }

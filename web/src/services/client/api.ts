@@ -104,7 +104,11 @@ export const clientRequest = async <T>(path: string, options: RequestOptions = {
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), options.timeoutMs ?? 15000)
   const onOuterAbort = () => controller.abort()
-  options.signal?.addEventListener('abort', onOuterAbort, { once: true })
+  if (options.signal?.aborted) {
+    controller.abort()
+  } else {
+    options.signal?.addEventListener('abort', onOuterAbort, { once: true })
+  }
   try {
     let response: Response
     try {
@@ -121,7 +125,10 @@ export const clientRequest = async <T>(path: string, options: RequestOptions = {
         signal: controller.signal,
       })
     } catch (error) {
-      if (controller.signal.aborted && !options.signal?.aborted) {
+      if (options.signal?.aborted) {
+        throw error
+      }
+      if (controller.signal.aborted) {
         throw new ClientApiError({ code: 'timeout', message: translate('clientTimeout'), retryable: true })
       }
       throw new ClientApiError({

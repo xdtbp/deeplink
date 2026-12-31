@@ -4,6 +4,8 @@
   z-index: 2300;
   display: flex;
   flex-direction: column;
+  /* 预览层自行处理缩放，禁止浏览器把双指手势升级为整页缩放 */
+  touch-action: pan-x pan-y;
   background: var(--dsw-alias-bg-layer-2, #f4f5f7);
   color: var(--dsw-alias-label-primary, #1a1a1a);
   animation: previewSlideIn 0.26s cubic-bezier(0.22, 0.8, 0.28, 1);
@@ -28,7 +30,8 @@
 }
 
 .closeButton,
-.downloadButton {
+.downloadButton,
+.runButton {
   display: flex;
   flex-shrink: 0;
   align-items: center;
@@ -44,7 +47,8 @@
 }
 
 .closeButton:active,
-.downloadButton:active {
+.downloadButton:active,
+.runButton:active {
   background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.06));
 }
 
@@ -249,8 +253,13 @@
   overflow: auto;
   box-sizing: border-box;
   overscroll-behavior: contain;
-  touch-action: pan-y;
+  touch-action: pan-x pan-y;
   -webkit-overflow-scrolling: touch;
+}
+
+.textSentinel {
+  width: 100%;
+  height: 1px;
 }
 
 .textContent {
@@ -300,6 +309,7 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  touch-action: pan-x pan-y;
 }
 
 .htmlFrame {

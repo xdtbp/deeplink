@@ -167,3 +167,49 @@
     transform: translateY(-6px) scaleY(0.96);
   }
 }
+
+/* 自动朗读开关：两套图标缩放旋转切换，声波略有错峰 */
+.autoReadIcon {
+  overflow: visible;
+}
+
+.autoReadOnLayer,
+.autoReadOffLayer {
+  transform-origin: 12px 12px;
+  transition:
+    opacity 0.22s ease,
+    transform 0.28s cubic-bezier(0.22, 1.2, 0.36, 1);
+}
+
+.autoReadOnLayer {
+  opacity: 0;
+  transform: scale(0.72) rotate(-8deg);
+}
+
+.autoReadIconOn .autoReadOnLayer {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+
+.autoReadOffLayer {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+
+.autoReadIconOn .autoReadOffLayer {
+  opacity: 0;
+  transform: scale(0.72) rotate(8deg);
+}
+
+.autoReadWave {
+  transform-origin: 12px 12px;
+  transition: transform 0.26s cubic-bezier(0.22, 1.2, 0.36, 1);
+}
+
+.autoReadWave0 {
+  transition-delay: 0.03s;
+}
+
+.autoReadOn {
+  color: var(--dsw-alias-brand-text, #4d6bfe);
+}

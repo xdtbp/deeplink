@@ -1,5 +1,5 @@
 import { useTranslate } from '../../i18n/index.js'
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   IconBrowseOutline16,

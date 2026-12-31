@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { translate, useTranslate, type TranslationKey } from '../../i18n/index.js'
 import {
   appPermissionGranted,
@@ -17,7 +17,6 @@ import {
 } from '../../services/localAccounts.js'
 import { useSources } from '../../services/client/sources.js'
 import { useGuide } from '../../services/guide.js'
-import { useSettings } from '../../services/settings.js'
 import {
   normalizeUrl,
   SYNC_DISABLED,
@@ -93,10 +92,12 @@ export const Onboarding = ({ onDone }: { onDone: () => void }) => {
   const activeRelayId =
     syncServerId === SYNC_DISABLED ? '' : syncServerId || relayServers[0]?.id || ''
 
+  const confirmHistoryImportRef = useRef(historyImport.confirm)
+  confirmHistoryImportRef.current = historyImport.confirm
   useEffect(() => {
     if (historyImport.file) {
       setImporting(true)
-      void historyImport.confirm()
+      void confirmHistoryImportRef.current()
     }
   }, [historyImport.file])
 
@@ -106,24 +107,9 @@ export const Onboarding = ({ onDone }: { onDone: () => void }) => {
     }
   }, [importing, historyImport.busy, historyImport.status])
 
-  const [askTour, setAskTour] = useState(false)
-  const desktopMode = useSettings((state) => state.desktopMode)
-
   const finish = () => {
-    if (desktopMode) {
-      complete(false)
-      return
-    }
-    setAskTour(true)
-  }
-
-  const complete = (withTour: boolean) => {
     markOnboarded()
-    if (withTour) {
-      useGuide.getState().startTour()
-    } else {
-      useGuide.getState().finishOnboarding()
-    }
+    useGuide.getState().finishOnboarding()
     onDone()
   }
 
@@ -498,24 +484,6 @@ export const Onboarding = ({ onDone }: { onDone: () => void }) => {
         </Modal>
       ) : null}
 
-      {askTour ? (
-        <Modal
-          title={t('onboardingTourAskTitle')}
-          onClose={() => complete(false)}
-          footer={
-            <>
-              <Button variant="outlined" size="m" onClick={() => complete(false)}>
-                {t('onboardingTourAskSkip')}
-              </Button>
-              <Button size="m" onClick={() => complete(true)}>
-                {t('onboardingTourAskStart')}
-              </Button>
-            </>
-          }
-        >
-          <p className={styles.modalText}>{t('onboardingTourAskBody')}</p>
-        </Modal>
-      ) : null}
     </div>
   )
 }

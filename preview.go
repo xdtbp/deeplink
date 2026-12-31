@@ -33,10 +33,10 @@ import (
 
 const (
 	maxPreviewUploadBytes = 100 << 20
-	maxPreviewSessions    = 2
+	maxPreviewSessions    = 1
 	previewSessionTTL     = 10 * time.Minute
-	previewMaxSidePx      = 4096
-	previewMaxWidthPx     = 2800
+	previewMaxSidePx      = 3600
+	previewMaxWidthPx     = 2400
 )
 
 type previewSession struct {

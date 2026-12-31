@@ -1,4 +1,4 @@
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { avatarUrl, hasClientServer } from '../../services/client/api.js'
@@ -171,7 +171,7 @@ export const SourceSwitcher = () => {
   }
   const inLocal = activeSource === 'local' || isNativeDsSource(activeSource)
 
-  const current = useMemo(() => {
+  const current = (() => {
     if (tourActive) {
       return {
         label: t('tourDemoAccount'),
@@ -220,7 +220,7 @@ export const SourceSwitcher = () => {
       source: activeInfo,
       avatar: relayDsAvatar(activeInfo),
     }
-  }, [tourActive, activeSource, activeLocalAccount, activeLocalDs, activeInfo, relayName, t])
+  })()
 
   // 除当前账号外的其它账号：给头像右下角的药丸缩略图提示“可切换账号”
   const otherAccounts: { id: string; name: string; avatar: string }[] = []
@@ -426,9 +426,10 @@ export const SourceSwitcher = () => {
           {level === 'root' ? (
             <div
               key="root"
-              className={styles.sourceMenuList}
+              className={styles.sourceMenuLevel}
               data-level-dir={levelDir === 'back' ? 'back' : undefined}
             >
+              <div className={styles.sourceMenuList}>
               <button
                 type="button"
                 role="menuitem"
@@ -480,24 +481,11 @@ export const SourceSwitcher = () => {
               ) : canRefresh && !sourcesLoading ? (
                 <div className={styles.sourceMenuHint}>{t('sourceMenuEmpty')}</div>
               ) : null}
-              {canSwitch ? (
-                <button
-                  type="button"
-                  className={styles.sourceRefreshRow}
-                  disabled={busy}
-                  aria-busy={busy}
-                  data-busy={busy ? 'true' : undefined}
-                  onClick={() => void refresh(true)}
-                >
-                  <span className={styles.sourceRefreshIcon} data-busy={busy ? 'true' : undefined}>
-                    <IconRefreshOutline16 />
-                  </span>
-                  <span>{busy ? t('sourceLoading') : t('sourceMenuRefresh')}</span>
-                </button>
-              ) : null}
+            
+              </div>
             </div>
           ) : level === 'local' ? (
-            <div key="local" className={styles.sourceMenuList} data-level-dir={levelDir}>
+            <div key="local" className={styles.sourceMenuLevel} data-level-dir={levelDir}>
               <button
                 type="button"
                 className={styles.sourceBackRow}
@@ -512,6 +500,7 @@ export const SourceSwitcher = () => {
                 <span>{t('sourceMenuBack')}</span>
                 <span className={styles.sourceBackName}>{t('sourceMenuLocalAccountsSection')}</span>
               </button>
+              <div className={styles.sourceMenuList}>
               {/* 所有 DSH / 官方 API 共用同一份本地历史，合并成一个「本地」入口 */}
               <button
                 type="button"
@@ -568,24 +557,11 @@ export const SourceSwitcher = () => {
               {localChatList.length === 0 && localDsSources.length === 0 ? (
                 <div className={styles.sourceMenuHint}>{t('sourceMenuLocalEmpty')}</div>
               ) : null}
-              {canSwitch ? (
-                <button
-                  type="button"
-                  className={styles.sourceRefreshRow}
-                  disabled={busy}
-                  aria-busy={busy}
-                  data-busy={busy ? 'true' : undefined}
-                  onClick={() => void refresh(true)}
-                >
-                  <span className={styles.sourceRefreshIcon} data-busy={busy ? 'true' : undefined}>
-                    <IconRefreshOutline16 />
-                  </span>
-                  <span>{busy ? t('sourceLoading') : t('sourceMenuRefresh')}</span>
-                </button>
-              ) : null}
+            
+              </div>
             </div>
           ) : (
-            <div key="relay" className={styles.sourceMenuList} data-level-dir={levelDir}>
+            <div key="relay" className={styles.sourceMenuLevel} data-level-dir={levelDir}>
               <button
                 type="button"
                 className={styles.sourceBackRow}
@@ -600,6 +576,7 @@ export const SourceSwitcher = () => {
                 <span>{t('sourceMenuBack')}</span>
                 <span className={styles.sourceBackName}>{relayName}</span>
               </button>
+              <div className={styles.sourceMenuList}>
               <div className={styles.sourceMenuSection}>{t('sourceMenuRelaySection')}</div>
               <button
                 type="button"
@@ -664,21 +641,23 @@ export const SourceSwitcher = () => {
               {dsSources.length === 0 ? (
                 <div className={styles.sourceMenuHint}>{t('sourceMenuEmpty')}</div>
               ) : null}
-              {canRefresh ? (
-                <button
-                  type="button"
-                  className={styles.sourceRefreshRow}
-                  disabled={busy}
-                  aria-busy={busy}
-                  data-busy={busy ? 'true' : undefined}
-                  onClick={() => void refresh(true)}
-                >
-                  <span className={styles.sourceRefreshIcon} data-busy={busy ? 'true' : undefined}>
-                    <IconRefreshOutline16 />
-                  </span>
-                  <span>{busy ? t('sourceLoading') : t('sourceMenuRefresh')}</span>
-                </button>
-              ) : null}
+            
+              </div>
+                {canRefresh ? (
+                  <button
+                    type="button"
+                    className={styles.sourceRefreshRow}
+                    disabled={busy}
+                    aria-busy={busy}
+                    data-busy={busy ? 'true' : undefined}
+                    onClick={() => void refresh(true)}
+                  >
+                    <span className={styles.sourceRefreshIcon} data-busy={busy ? 'true' : undefined}>
+                      <IconRefreshOutline16 />
+                    </span>
+                    <span>{busy ? t('sourceLoading') : t('sourceMenuRefresh')}</span>
+                  </button>
+                ) : null}
             </div>
           )}
         </div>

@@ -23,11 +23,11 @@ import (
 const (
 	runnerDocTTL     = 10 * time.Minute
 	runnerDocMaxSize = 8 << 20
-	runnerDocMax     = 8
+	runnerDocMax     = 2
 )
 
 type runnerDocument struct {
-	html      string
+	html      []byte
 	updatedAt time.Time
 }
 
@@ -50,7 +50,7 @@ func runnerDocID(raw string) string {
 	return raw
 }
 
-func runnerPrepareDocument(html string) string {
+func runnerPrepareDocument(html []byte) string {
 	var buf [8]byte
 	if _, err := rand.Read(buf[:]); err != nil {
 		return ""
@@ -110,7 +110,7 @@ func (s *runtimeBridgeState) RunnerPrepare(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "document too large", http.StatusRequestEntityTooLarge)
 		return
 	}
-	id := runnerPrepareDocument(string(body))
+	id := runnerPrepareDocument(body)
 	if id == "" {
 		http.Error(w, "prepare failed", http.StatusInternalServerError)
 		return
@@ -167,7 +167,7 @@ func serveRunnerSandbox(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_, _ = io.WriteString(w, doc.html)
+	_, _ = w.Write(doc.html)
 }
 
 func (s *runtimeBridgeState) AppClipboardWrite(text string) bool {

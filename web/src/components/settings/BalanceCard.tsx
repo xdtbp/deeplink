@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { useTranslate } from '../../i18n/index.js'
 import {
   listLocalAccounts,
@@ -19,10 +19,10 @@ const amountOf = (entry: BalanceEntry | undefined): number => {
   let total = 0
   for (const field of fields) {
     // 只累计可用/账户余额，跳过充值、赠送与说明行
-    if (!/余额|available/i.test(field.label)) continue
-    if (/赠送|充值|bonus|topped/i.test(field.label)) continue
+    if (!/余额|available/i.test(field.label)) {continue}
+    if (/赠送|充值|bonus|topped/i.test(field.label)) {continue}
     const value = Number(String(field.value).replace(/[^0-9.-]/g, ''))
-    if (Number.isFinite(value)) total += value
+    if (Number.isFinite(value)) {total += value}
   }
   return total
 }

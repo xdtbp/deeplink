@@ -71,8 +71,13 @@ html:not([data-desktop-mode]) {
   padding-bottom: 24px;
 
   > * {
-    /* 不启用 content-visibility：避免预估高度在首帧后重排，造成切换会话时页面重新滚动 */
+    /* 离屏消息内容由 LazyMessage 卸载并保留等高占位，避免用 content-visibility 预估高度 */
   }
+}
+
+.lazyMessage {
+  display: flow-root;
+  flex: none;
 }
 
 .scrollButton {

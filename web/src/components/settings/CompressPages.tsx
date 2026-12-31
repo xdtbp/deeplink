@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { useTranslate } from '../../i18n/index.js'
 import { Hint } from '../base/Hint.js'
 import { Modal } from '../base/Modal.js'

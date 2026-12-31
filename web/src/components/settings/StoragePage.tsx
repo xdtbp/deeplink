@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import {
   clearCachedFiles,
@@ -179,16 +179,18 @@ const RingChart = ({
       return segment
     })
   return (
-    <div className={styles.ringWrap}>
-      <svg className={styles.ring} viewBox="0 0 120 120" aria-hidden>
-        <circle cx="60" cy="60" r={radius} fill="none" stroke="var(--dsw-alias-border-l2)" strokeWidth="14" />
-        {segments}
-      </svg>
-      <div className={styles.ringCenter}>
+    <>
+      <div className={styles.ringWrap}>
+        <svg className={styles.ring} viewBox="0 0 120 120" aria-hidden>
+          <circle cx="60" cy="60" r={radius} fill="none" stroke="var(--dsw-alias-border-l2)" strokeWidth="14" />
+          {segments}
+        </svg>
+      </div>
+      <div className={styles.totalBlock}>
         <strong>{formatBytes(total)}</strong>
         <span>{totalLabel}</span>
       </div>
-    </div>
+    </>
   )
 }
 

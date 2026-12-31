@@ -14,8 +14,9 @@
 
 .row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
   padding: 12px 14px;
   border-radius: 14px;
   background: var(--dsw-alias-bg-layer-2, rgba(120, 130, 150, 0.08));
@@ -24,14 +25,19 @@
 }
 
 .rowText {
-  flex: 1;
+  flex: 1 1 12em;
   min-width: 0;
+}
+
+.row > :not(.rowText) {
+  margin-left: auto;
 }
 
 .label {
   font-size: 14px;
   font-weight: 500;
   color: var(--dsw-alias-label-primary, #111);
+  overflow-wrap: anywhere;
 }
 
 .hint {
@@ -39,6 +45,7 @@
   font-size: 12px;
   line-height: 17px;
   color: var(--dsw-alias-label-tertiary, #888);
+  overflow-wrap: anywhere;
 }
 
 .actions {

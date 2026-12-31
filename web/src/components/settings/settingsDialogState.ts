@@ -23,7 +23,7 @@ export type SettingsPage =
   | { key: 'relay-edit'; relayId: string | null }
   | { key: 'storage' }
   | { key: 'interfaces' }
-  | { key: 'guide' }
+  | { key: 'about' }
   | { key: 'dev' }
   | { key: 'dev-tokens' }
   | { key: 'dev-keyboard' }
@@ -35,19 +35,29 @@ export type SettingsPage =
 export const useSettingsDialog = create(() => ({
   open: false,
   section: 'data' as SettingsSection,
-  /** 「关于软件」弹窗叠在设置之上，返回时先关它 */
-  aboutOpen: false,
   /** 二级页面栈：栈顶在最上面，返回逐层弹出 */
   pages: [] as SettingsPage[],
   /** 正在播放退出动画的页面（已经从栈里移除，但仍留在 DOM 240ms） */
   closingPage: null as SettingsPage | null,
 }))
 
-export const openSettings = (section: SettingsSection) =>
-  useSettingsDialog.setState({ open: true, section, pages: [] })
+let closeTimer: ReturnType<typeof setTimeout> | null = null
+const clearCloseTimer = () => {
+  if (closeTimer) {
+    clearTimeout(closeTimer)
+    closeTimer = null
+  }
+}
 
-export const closeSettings = () =>
-  useSettingsDialog.setState({ open: false, aboutOpen: false, pages: [], closingPage: null })
+export const openSettings = (section: SettingsSection) => {
+  clearCloseTimer()
+  useSettingsDialog.setState({ open: true, section, pages: [], closingPage: null })
+}
+
+export const closeSettings = () => {
+  clearCloseTimer()
+  useSettingsDialog.setState({ open: false, pages: [], closingPage: null })
+}
 
 /** 切换分组会清空二级页面：顶栏是一级导航 */
 export const setSettingsSection = (section: SettingsSection) => {
@@ -57,34 +67,31 @@ export const setSettingsSection = (section: SettingsSection) => {
     useSettingsDialog.setState({ section, pages: [], closingPage: state.closingPage })
     return
   }
-  if (closeTimer) {
-    clearTimeout(closeTimer)
-  }
+  clearCloseTimer()
   useSettingsDialog.setState({ section, pages: [], closingPage: top })
-  closeTimer = setTimeout(() => useSettingsDialog.setState({ closingPage: null }), 240)
+  closeTimer = setTimeout(() => {
+    closeTimer = null
+    useSettingsDialog.setState({ closingPage: null })
+  }, 240)
 }
 
 export const pushSettingsPage = (page: SettingsPage) =>
   useSettingsDialog.setState((state) => ({ pages: [...state.pages, page], closingPage: null }))
 
 /** 弹出栈顶：先把页面留给退出动画，再从栈里移除 */
-let closeTimer: ReturnType<typeof setTimeout> | null = null
 export const popSettingsPage = () => {
   const { pages } = useSettingsDialog.getState()
   const top = pages.at(-1)
   if (!top) {
     return
   }
-  if (closeTimer) {
-    clearTimeout(closeTimer)
-  }
+  clearCloseTimer()
   useSettingsDialog.setState({ pages: pages.slice(0, -1), closingPage: top })
-  closeTimer = setTimeout(() => useSettingsDialog.setState({ closingPage: null }), 240)
+  closeTimer = setTimeout(() => {
+    closeTimer = null
+    useSettingsDialog.setState({ closingPage: null })
+  }, 240)
 }
-
-export const openAbout = () => useSettingsDialog.setState({ aboutOpen: true })
-
-export const closeAbout = () => useSettingsDialog.setState({ aboutOpen: false })
 
 /**
  * 发消息前确认「有可用的凭据」：

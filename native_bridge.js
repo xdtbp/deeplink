@@ -57,7 +57,9 @@
     var body = '{"method":' + JSON.stringify(String(method || "")) + ',"args":' + argsJson + "}";
     var encoded = base64Utf8(body);
     // 同步 XHR 不能像异步 XHR 那样由 MyGo 的 body 脚本代存请求体；
-    // 直接把请求体放进 MyGo 的 body 表，再通过 X-MyGo-Body 头让协议处理取回。
+    // 只有旧的同步 putBody 接口能安全配合同步 XHR。beta17+ 的 WebMessageListener
+    // postMessage 是异步投递，会在同步 XHR 阻塞主线程时无法送达导致挂死，
+    // 因此直接走下面的分块 GET 后备通道。
     var native = window.mygoAndroid;
     if (native && typeof native.putBody === "function") {
       var xhr = null;
@@ -87,7 +89,7 @@
     // 兜底：把 base64 载荷切成小块，用普通 GET /call 逐块上传后在 Go 侧重组成完整请求
     var uploadId = "u" + Date.now().toString(36) + Math.random().toString(36).slice(2);
     call("bridge.uploadBegin", [uploadId]);
-    var chunk = 6000;
+    var chunk = 12000;
     try {
       for (var offset = 0; offset < encoded.length; offset += chunk) {
         call("bridge.uploadChunk", [uploadId, encoded.slice(offset, offset + chunk)]);
@@ -221,26 +223,29 @@
   var app = window.AndroidApp || (window.AndroidApp = {});
   app.version = function () { return call("app.version"); };
   app.mygoVersion = function () { return call("app.mygoVersion"); };
+  app.webviewVersion = function () { return call("app.webviewVersion"); };
   app.safeArea = function () { return call("app.safeArea"); };
   app.renderShareImage = function (payload, requestId) {
     var data = String(payload || "");
     var rid = String(requestId || "");
-    var chunk = 256 * 1024;
     if (data.length <= 16 * 1024) return call("app.renderShareImage", [data, rid]);
-    var b64;
-    try {
-      b64 = btoa(unescape(encodeURIComponent(data)));
-    } catch (err) {
-      return callPost("app.renderShareImage", [data, rid]);
-    }
     if (!call("share.begin", [])) return false;
     try {
-      for (var offset = 0; offset < b64.length; offset += chunk) {
-        // 大载荷用 POST 传输，避免超长 URL 在同步 XHR 里被截断/拒绝
-        if (!callPost("share.append", [b64.slice(offset, offset + chunk)])) {
+      // 按块做 UTF-8 + base64，避免先把整份长对话载荷编码成一份超长 base64 常驻内存
+      var chunkChars = 144 * 1024;
+      var offset = 0;
+      while (offset < data.length) {
+        var end = Math.min(data.length, offset + chunkChars);
+        if (end < data.length) {
+          var last = data.charCodeAt(end - 1);
+          if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+        }
+        var chunkB64 = base64Utf8(data.slice(offset, end));
+        if (!callPost("share.append", [chunkB64])) {
           call("share.abort", []);
           return false;
         }
+        offset = end;
       }
       return call("share.end", [rid]);
     } catch (err) {
@@ -330,8 +335,9 @@
   window.AndroidTheme.isSystemDark = function () { return call("theme.isSystemDark"); };
 
   window.AndroidPower = window.AndroidPower || {};
-  window.AndroidPower.begin = function () { return call("power.begin"); };
+  window.AndroidPower.begin = function (reason) { return call("power.begin", [String(reason || "")]); };
   window.AndroidPower.end = function () { return call("power.end"); };
+  window.AndroidPower.stopAll = function () { return call("power.stopAll"); };
 
   var file = window.AndroidFile || (window.AndroidFile = {});
   file.openFile = function (base64, name, mime) { return call("file.openFile", [String(base64 || ""), String(name || ""), String(mime || "")]); };
@@ -452,6 +458,13 @@
       return rt.call("NativeBridge.PhotoData", String(id || ""));
     }
     return callAsync("media.getPhotoData", [String(id || "")]);
+  };
+  window.AndroidMedia.getPhotoFileAsync = function (id) {
+    var rt = window.mygo;
+    if (rt && typeof rt.call === "function") {
+      return rt.call("NativeBridge.PhotoFile", String(id || ""));
+    }
+    return callAsync("media.getPhotoFile", [String(id || "")]);
   };
 
   window.AndroidAccounts = window.AndroidAccounts || {};

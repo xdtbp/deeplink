@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createId } from '../../utils/id.js'
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { useTranslate } from '../../i18n/index.js'
 import {
   findServer,

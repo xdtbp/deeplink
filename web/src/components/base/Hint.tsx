@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import styles from './Hint.module.css'
 import { getLayoutRect, getRootZoom, type LayoutRect } from '../../utils/layoutViewport.js'
 

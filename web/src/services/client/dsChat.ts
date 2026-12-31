@@ -77,7 +77,7 @@ let seq = 0
 
 const finish = (requestId: string) => {
   const waiter = waiters.get(requestId)
-  if (!waiter) return
+  if (!waiter) {return}
   waiters.delete(requestId)
   window.clearTimeout(waiter.timer)
   waiter.resolve()
@@ -85,7 +85,7 @@ const finish = (requestId: string) => {
 
 const fail = (requestId: string, message: string) => {
   const waiter = waiters.get(requestId)
-  if (!waiter) return
+  if (!waiter) {return}
   waiters.delete(requestId)
   window.clearTimeout(waiter.timer)
   waiter.reject(new Error(message))
@@ -104,9 +104,9 @@ const installSinks = () => {
   }
   holder.__dsChatDelta = (payload) => {
     const waiter = waiters.get(payload.requestId)
-    if (!waiter) return
-    if (payload.kind === 'THINK') waiter.handlers.onThinking?.(payload.text)
-    else waiter.handlers.onDelta?.(payload.text)
+    if (!waiter) {return}
+    if (payload.kind === 'THINK') {waiter.handlers.onThinking?.(payload.text)}
+    else {waiter.handlers.onDelta?.(payload.text)}
   }
   holder.__dsChatSearch = (payload) => {
     const raw = payload.fragment
@@ -254,6 +254,8 @@ const blobToBase64 = (blob: Blob): Promise<string> =>
   })
 
 /** 通过原生层下载附件（绕开 WebView 的跨域限制） */
+export const hasDsDownloadBridge = (): boolean => Boolean(bridge()?.download)
+
 export const downloadDsWebUrl = async (url: string): Promise<Blob> => {
   const api = bridge()
   if (!api?.download) {

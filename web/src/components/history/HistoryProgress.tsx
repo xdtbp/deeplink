@@ -1,4 +1,4 @@
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { useTranslate } from '../../i18n/index.js'
 import { useProgress } from '../../services/chat/progress.js'
 import styles from '../settings/Settings.module.css'

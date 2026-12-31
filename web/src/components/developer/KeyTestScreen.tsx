@@ -179,9 +179,9 @@ const readNative = () => {
 }
 
 const normalizeLabel = (key: string) => {
-  if (key === ' ') return 'Space'
-  if (key === 'Control') return 'Ctrl'
-  if (key === 'Escape') return 'Esc'
+  if (key === ' ') {return 'Space'}
+  if (key === 'Control') {return 'Ctrl'}
+  if (key === 'Escape') {return 'Esc'}
   return key
 }
 
@@ -268,12 +268,12 @@ export const KeyTestScreen = ({ onClose }: { onClose: () => void }) => {
       if (code) {
         setPressed((prev) => {
           if (payload.action === 0) {
-            if (prev.has(code)) return prev
+            if (prev.has(code)) {return prev}
             const next = new Set(prev)
             next.add(code)
             return next
           }
-          if (!prev.has(code)) return prev
+          if (!prev.has(code)) {return prev}
           const next = new Set(prev)
           next.delete(code)
           return next
@@ -288,7 +288,7 @@ export const KeyTestScreen = ({ onClose }: { onClose: () => void }) => {
     const onDown = (event: KeyboardEvent) => {
       const code = event.code || event.key
       setPressed((prev) => {
-        if (prev.has(code)) return prev
+        if (prev.has(code)) {return prev}
         const next = new Set(prev)
         next.add(code)
         return next
@@ -305,7 +305,7 @@ export const KeyTestScreen = ({ onClose }: { onClose: () => void }) => {
     const onUp = (event: KeyboardEvent) => {
       const code = event.code || event.key
       setPressed((prev) => {
-        if (!prev.has(code)) return prev
+        if (!prev.has(code)) {return prev}
         const next = new Set(prev)
         next.delete(code)
         return next
@@ -373,14 +373,14 @@ export const KeyTestScreen = ({ onClose }: { onClose: () => void }) => {
       data-ds-no-swipe=""
       onTouchStart={(event) => {
         const touch = event.touches[0]
-        if (!touch) return
+        if (!touch) {return}
         swipeRef.current = { id: touch.identifier, x: touch.clientX, y: touch.clientY, edge: touch.clientX <= 36 }
       }}
       onTouchMove={(event) => {
         const start = swipeRef.current
-        if (!start || !start.edge) return
+        if (!start || !start.edge) {return}
         const touch = Array.from(event.touches).find((item) => item.identifier === start.id)
-        if (!touch) return
+        if (!touch) {return}
         const dx = touch.clientX - start.x
         const dy = Math.abs(touch.clientY - start.y)
         if (dx > 90 && dx > dy * 1.5) {

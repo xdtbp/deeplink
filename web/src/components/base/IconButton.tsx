@@ -1,4 +1,4 @@
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import { Tooltip, type TooltipPlacement } from './Tooltip.js'
 import styles from './IconButton.module.css'

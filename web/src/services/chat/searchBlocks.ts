@@ -252,16 +252,16 @@ const NATIVE_BLOCK_TYPES = new Set([
 
 /** 只有字段也符合原生结构才算原生；{type:'thinking', text} 这类简化块要交给 normalizeHistoryBlocks */
 const isNativeBlock = (block: unknown): boolean => {
-  if (!block || typeof block !== 'object') return false
+  if (!block || typeof block !== 'object') {return false}
   const item = block as Record<string, unknown>
   const type = String(item.type ?? '')
-  if (!NATIVE_BLOCK_TYPES.has(type)) return false
-  if (type === 'text') return typeof item.text === 'string'
-  if (type === 'thinking') return typeof item.thinking === 'string'
-  if (type === 'note') return typeof item.text === 'string'
-  if (type === 'server_tool_use') return typeof item.id === 'string'
-  if (type === 'web_search_tool_result') return Array.isArray(item.content)
-  if (type === 'web_fetch_tool_result') return typeof item.content === 'object'
+  if (!NATIVE_BLOCK_TYPES.has(type)) {return false}
+  if (type === 'text') {return typeof item.text === 'string'}
+  if (type === 'thinking') {return typeof item.thinking === 'string'}
+  if (type === 'note') {return typeof item.text === 'string'}
+  if (type === 'server_tool_use') {return typeof item.id === 'string'}
+  if (type === 'web_search_tool_result') {return Array.isArray(item.content)}
+  if (type === 'web_fetch_tool_result') {return typeof item.content === 'object'}
   return true
 }
 

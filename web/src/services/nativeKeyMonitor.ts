@@ -17,7 +17,7 @@ export type NativeKeyPayload = {
 const listeners = new Set<(payload: NativeKeyPayload) => void>()
 
 export const isNativeKeyPayload = (value: unknown): value is NativeKeyPayload => {
-  if (!value || typeof value !== 'object') return false
+  if (!value || typeof value !== 'object') {return false}
   const raw = value as Record<string, unknown>
   return typeof raw.action === 'number' && typeof raw.keyCode === 'number'
 }
@@ -29,7 +29,7 @@ export const subscribeNativeKeyEvents = (
   const target = window as unknown as { __dsNativeKeyInput?: (value: unknown) => void }
   if (!target.__dsNativeKeyInput) {
     target.__dsNativeKeyInput = (value: unknown) => {
-      if (!isNativeKeyPayload(value)) return
+      if (!isNativeKeyPayload(value)) {return}
       for (const current of [...listeners]) {
         try {
           current(value)

@@ -1,4 +1,4 @@
-import clsx from 'clsx'
+import { clsx } from '../../utils/clsx.js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { absoluteUrl, clientErrorMessage, fetchJobResult, hasClientServer } from '../../services/client/api.js'
@@ -552,7 +552,6 @@ const TransferContent = ({ transfer }: { transfer: TransferRequestState }) => {
       const { blob, name } = await fetchJobResult(job.id, explicitUrl)
       await saveBlob(blob, name, blob.type || 'application/octet-stream')
     } catch (error) {
-      console.warn('transfer download failed', error)
       showToast({ key: 'downloadFailed', type: 'error' })
     }
   }
